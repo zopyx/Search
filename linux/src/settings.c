@@ -2,6 +2,7 @@
 #include "translate.h"
 
 #include <glib/gstdio.h>
+#include <string.h>
 
 static const Engine engines[] = {
     ENGINE_GOOGLE, ENGINE_DUCKDUCKGO, ENGINE_BING, ENGINE_ECOSIA,
@@ -71,6 +72,164 @@ WindowLayout settings_layout_from_name(const char *name) {
     return LAYOUT_SIDEBAR;
 }
 
+const char *settings_newtab_bg_name(NewTabBackground bg) {
+    switch (bg) {
+    case NEWTAB_BG_PLAIN: return "plain";
+    case NEWTAB_BG_COLOR: return "color";
+    case NEWTAB_BG_GRADIENT: return "gradient";
+    case NEWTAB_BG_MURAL: return "mural";
+    case NEWTAB_BG_IMAGE: return "image";
+    }
+    return "plain";
+}
+
+NewTabBackground settings_newtab_bg_from_name(const char *name) {
+    if (g_strcmp0(name, "color") == 0) return NEWTAB_BG_COLOR;
+    if (g_strcmp0(name, "gradient") == 0) return NEWTAB_BG_GRADIENT;
+    if (g_strcmp0(name, "mural") == 0) return NEWTAB_BG_MURAL;
+    if (g_strcmp0(name, "image") == 0) return NEWTAB_BG_IMAGE;
+    return NEWTAB_BG_PLAIN;
+}
+
+gboolean settings_valid_hex_color(const char *color) {
+    if (color == NULL || color[0] != '#' || strlen(color) != 7) return FALSE;
+    for (int i = 1; i < 7; i++) {
+        if (!g_ascii_isxdigit(color[i])) return FALSE;
+    }
+    return TRUE;
+}
+
+const char *settings_darken_light_pages_css(void) {
+    return
+        "@media (prefers-color-scheme: light) {\n"
+        "  html { filter: invert(1) hue-rotate(180deg) !important; background: #ffffff !important; }\n"
+        "  img, picture, video, canvas, svg { filter: invert(1) hue-rotate(180deg) !important; }\n"
+        "}\n";
+}
+
+static const BackgroundPreset gradients[] = {
+    {"dusk", "Dusk",
+     "background-color:#0f2027;background-image:linear-gradient(135deg,#0f2027 0%,#203a43 45%,#2c5364 100%);"},
+    {"dawn", "Dawn",
+     "background-color:#ffecd2;background-image:linear-gradient(135deg,#ffecd2 0%,#fcb69f 100%);"},
+    {"ocean", "Ocean",
+     "background-color:#1e3c72;background-image:linear-gradient(135deg,#1e3c72 0%,#2a5298 100%);"},
+    {"forest", "Forest",
+     "background-color:#134e5e;background-image:linear-gradient(135deg,#134e5e 0%,#71b280 100%);"},
+    {"plum", "Plum",
+     "background-color:#41295a;background-image:linear-gradient(135deg,#41295a 0%,#2f0743 100%);"},
+};
+
+static const BackgroundPreset murals[] = {
+    {"stars", "Stars",
+     "background-color:#0b1020;background-image:radial-gradient(circle,rgba(255,255,255,.75) 1px,transparent 1.7px),"
+     "radial-gradient(circle,rgba(255,255,255,.45) 1px,transparent 1.7px),"
+     "linear-gradient(160deg,#0b1020 0%,#1b2a4a 100%);"
+     "background-size:72px 72px,113px 113px,cover;background-position:0 0,29px 41px,center;"},
+    {"dunes", "Dunes",
+     "background-color:#e8c9a0;background-image:radial-gradient(ellipse at 20% 100%,#c98b5a 0 36%,transparent 37%),"
+     "radial-gradient(ellipse at 80% 105%,#b36b46 0 42%,transparent 43%),"
+     "linear-gradient(180deg,#f6d7b0 0%,#e8b88a 100%);background-size:cover;"},
+    {"rings", "Rings",
+     "background-color:#10243e;background-image:repeating-radial-gradient(circle at 50% 50%,"
+     "rgba(120,180,255,.18) 0 2px,transparent 2px 28px),"
+     "linear-gradient(160deg,#0d1b2a 0%,#1b3a5c 100%);"},
+    {"grid", "Grid",
+     "background-color:#161b22;background-image:linear-gradient(rgba(255,255,255,.08) 1px,transparent 1px),"
+     "linear-gradient(90deg,rgba(255,255,255,.08) 1px,transparent 1px),"
+     "radial-gradient(circle at 50% 30%,#243447,#0f141b);"
+     "background-size:32px 32px,32px 32px,cover;"},
+    {"aurora", "Aurora",
+     "background-color:#0d1b2a;background-image:radial-gradient(ellipse at 20% 20%,rgba(0,255,200,.35),transparent 55%),"
+     "radial-gradient(ellipse at 80% 30%,rgba(120,80,255,.4),transparent 55%),"
+     "radial-gradient(ellipse at 45% 85%,rgba(255,120,180,.28),transparent 60%),"
+     "linear-gradient(160deg,#0a1220 0%,#152238 100%);"},
+};
+
+static const char *color_presets[] = {
+    "#34495e", "#1e3a5f", "#3d5a40", "#5b3a5e", "#7a4a2b", "#2f2f33",
+};
+
+gsize settings_gradient_count(void) { return G_N_ELEMENTS(gradients); }
+const BackgroundPreset *settings_gradient_at(gsize index) {
+    return index < G_N_ELEMENTS(gradients) ? &gradients[index] : NULL;
+}
+const BackgroundPreset *settings_gradient_find(const char *id) {
+    if (id == NULL) return NULL;
+    for (gsize i = 0; i < G_N_ELEMENTS(gradients); i++) {
+        if (g_strcmp0(gradients[i].id, id) == 0) return &gradients[i];
+    }
+    return NULL;
+}
+gsize settings_mural_count(void) { return G_N_ELEMENTS(murals); }
+const BackgroundPreset *settings_mural_at(gsize index) {
+    return index < G_N_ELEMENTS(murals) ? &murals[index] : NULL;
+}
+const BackgroundPreset *settings_mural_find(const char *id) {
+    if (id == NULL) return NULL;
+    for (gsize i = 0; i < G_N_ELEMENTS(murals); i++) {
+        if (g_strcmp0(murals[i].id, id) == 0) return &murals[i];
+    }
+    return NULL;
+}
+gsize settings_color_preset_count(void) { return G_N_ELEMENTS(color_presets); }
+const char *settings_color_preset_at(gsize index) {
+    return index < G_N_ELEMENTS(color_presets) ? color_presets[index] : NULL;
+}
+
+static gboolean safe_image_data_uri(const char *uri) {
+    if (uri == NULL || !g_str_has_prefix(uri, "data:image/")) return FALSE;
+    for (const char *p = uri; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (g_ascii_isalnum(c)) continue;
+        if (strchr("+/=;:,-._", c) != NULL) continue;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+char *settings_newtab_css(const Settings *settings, gboolean dark, const char *image_data_uri) {
+    const char *fallback = dark ? "#1c1c1c" : "#ffffff";
+    GString *css = g_string_new(NULL);
+    NewTabBackground bg = settings ? settings->newtab_bg : NEWTAB_BG_PLAIN;
+    switch (bg) {
+    case NEWTAB_BG_COLOR: {
+        const char *color = settings && settings_valid_hex_color(settings->newtab_color)
+                                ? settings->newtab_color
+                                : SETTINGS_DEFAULT_NEWTAB_COLOR;
+        g_string_append_printf(css, "background-color:%s;", color);
+        break;
+    }
+    case NEWTAB_BG_GRADIENT: {
+        const BackgroundPreset *p = settings ? settings_gradient_find(settings->newtab_gradient) : NULL;
+        if (p == NULL) p = &gradients[0];
+        g_string_append(css, p->css);
+        break;
+    }
+    case NEWTAB_BG_MURAL: {
+        const BackgroundPreset *p = settings ? settings_mural_find(settings->newtab_mural) : NULL;
+        if (p == NULL) p = &murals[0];
+        g_string_append(css, p->css);
+        break;
+    }
+    case NEWTAB_BG_IMAGE:
+        if (safe_image_data_uri(image_data_uri)) {
+            g_string_append_printf(css,
+                                   "background-color:#111111;background-image:url(\"%s\");"
+                                   "background-size:cover;background-position:center;background-repeat:no-repeat;",
+                                   image_data_uri);
+        } else {
+            g_string_append_printf(css, "background-color:%s;", fallback);
+        }
+        break;
+    case NEWTAB_BG_PLAIN:
+    default:
+        g_string_append_printf(css, "background-color:%s;", fallback);
+        break;
+    }
+    return g_string_free(css, FALSE);
+}
+
 Settings *settings_open(const char *path) {
     Settings *s = g_new0(Settings, 1);
     s->path = g_strdup(path);
@@ -96,6 +255,12 @@ Settings *settings_open(const char *path) {
     s->web_inspector = TRUE;
     s->developer_local = TRUE;
     s->theme = THEME_SYSTEM;
+    s->newtab_bg = NEWTAB_BG_PLAIN;
+    s->newtab_color = g_strdup(SETTINGS_DEFAULT_NEWTAB_COLOR);
+    s->newtab_gradient = g_strdup("dusk");
+    s->newtab_mural = g_strdup("stars");
+    s->newtab_image = g_strdup("");
+    s->darken_light_pages = FALSE;
     s->proxy = g_strdup("");
     s->warn_download_duplicates = TRUE;
     s->ask_where_to_save = FALSE;
@@ -126,6 +291,44 @@ Settings *settings_open(const char *path) {
         if (layout) {
             s->layout = settings_layout_from_name(layout);
             g_free(layout);
+}
+
+        char *newtab_bg = g_key_file_get_string(file, "general", "newtab-background", NULL);
+        if (newtab_bg) {
+            s->newtab_bg = settings_newtab_bg_from_name(newtab_bg);
+            g_free(newtab_bg);
+        }
+        char *newtab_color = g_key_file_get_string(file, "general", "newtab-color", NULL);
+        if (newtab_color) {
+            if (settings_valid_hex_color(newtab_color)) {
+                g_free(s->newtab_color);
+                s->newtab_color = newtab_color;
+            } else {
+                g_free(newtab_color);
+            }
+        }
+        char *newtab_gradient = g_key_file_get_string(file, "general", "newtab-gradient", NULL);
+        if (newtab_gradient) {
+            if (settings_gradient_find(newtab_gradient) != NULL) {
+                g_free(s->newtab_gradient);
+                s->newtab_gradient = newtab_gradient;
+            } else {
+                g_free(newtab_gradient);
+            }
+        }
+        char *newtab_mural = g_key_file_get_string(file, "general", "newtab-mural", NULL);
+        if (newtab_mural) {
+            if (settings_mural_find(newtab_mural) != NULL) {
+                g_free(s->newtab_mural);
+                s->newtab_mural = newtab_mural;
+            } else {
+                g_free(newtab_mural);
+            }
+        }
+        char *newtab_image = g_key_file_get_string(file, "general", "newtab-image", NULL);
+        if (newtab_image) {
+            g_free(s->newtab_image);
+            s->newtab_image = newtab_image;
         }
         char *proxy = g_key_file_get_string(file, "general", "proxy", NULL);
         if (proxy) {
@@ -233,6 +436,10 @@ Settings *settings_open(const char *path) {
         gint max_tabs = g_key_file_get_integer(file, "general", "tab-sleep-max-tabs", &e);
         if (e) g_clear_error(&e);
         else if (max_tabs >= 2 && max_tabs <= 100) s->tab_sleep_max_tabs = max_tabs;
+
+        b = g_key_file_get_boolean(file, "general", "darken-light-pages", &e);
+        if (e) g_clear_error(&e);
+        else s->darken_light_pages = b;
     }
     if (error) g_error_free(error);
     g_key_file_free(file);
@@ -244,6 +451,16 @@ void settings_save(Settings *s) {
     GKeyFile *file = g_key_file_new();
     g_key_file_set_string(file, "general", "engine", settings_engine_name(s->engine));
     g_key_file_set_string(file, "general", "theme", settings_theme_name(s->theme));
+    g_key_file_set_string(file, "general", "newtab-background", settings_newtab_bg_name(s->newtab_bg));
+    g_key_file_set_string(file, "general", "newtab-color",
+                          settings_valid_hex_color(s->newtab_color) ? s->newtab_color
+                                                                     : SETTINGS_DEFAULT_NEWTAB_COLOR);
+    g_key_file_set_string(file, "general", "newtab-gradient",
+                          s->newtab_gradient ? s->newtab_gradient : "dusk");
+    g_key_file_set_string(file, "general", "newtab-mural",
+                          s->newtab_mural ? s->newtab_mural : "stars");
+    g_key_file_set_string(file, "general", "newtab-image", s->newtab_image ? s->newtab_image : "");
+    g_key_file_set_boolean(file, "general", "darken-light-pages", s->darken_light_pages);
     g_key_file_set_string(file, "general", "proxy", s->proxy ? s->proxy : "");
     g_key_file_set_boolean(file, "general", "block-ads", s->block_ads);
     g_key_file_set_boolean(file, "general", "restore-session", s->restore_session);
@@ -295,6 +512,10 @@ void settings_save(Settings *s) {
 void settings_free(Settings *s) {
     if (s == NULL) return;
     g_free(s->path);
+    g_free(s->newtab_color);
+    g_free(s->newtab_gradient);
+    g_free(s->newtab_mural);
+    g_free(s->newtab_image);
     g_free(s->proxy);
     g_free(s->last_download_dir);
     g_free(s->translate_target);

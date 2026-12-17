@@ -116,6 +116,22 @@ so the frame is rebuilt in GTK.
     `about search`, `full screen`, `quit`. Word beginnings from three letters
     work too (`hist`, `down`), and matching commands are offered in the
     completion list; anything else still searches.
+- **New tab background and page darkening** (Settings › Appearance): the
+  blank new tab is an internal `search://newtab` page that shows plain, a
+  colour (`#rrggbb` plus colour swatches), a bundled CSS gradient preset
+  (Dusk, Dawn, Ocean, Forest, Plum), a bundled CSS-drawn mural preset (Stars,
+  Dunes, Rings, Grid, Aurora) or a local PNG/JPEG. A picked image is copied
+  into `~/.config/search-linux/backgrounds/` and embedded in the page, and a
+  soft scrim plus the field and `Search` badge keep it readable. The optional
+  **Darken pages that stay light** switch injects a user style sheet (and a
+  live `<style>`) with `@media (prefers-color-scheme: light)` and an
+  `invert(1) hue-rotate(180deg)` filter, re-inverting images/video/canvas/SVG;
+  it is off by default. WebKitGTK limits: it is only a visual filter (some
+  colours/fixed elements may look off), does not reach cross-origin frames,
+  and follows the desktop's `prefers-color-scheme` rather than the app's
+  light/dark choice. All choices live in `settings.ini` (`theme`,
+  `newtab-background`, `newtab-color`, `newtab-gradient`, `newtab-mural`,
+  `newtab-image`, `darken-light-pages`).
 - **History** and **bookmarks** in `~/.local/share/search-linux/history.jsonl`
   and `~/.config/search-linux/bookmarks.ini`; the field completes from both;
   `Ctrl+D` toggles a bookmark for the page.
@@ -315,18 +331,22 @@ so the frame is rebuilt in GTK.
 - **Addresses on the command line**: `./search heise.de spiegel.de` opens them
   as tabs (also how a link from another program gets here).
 - **Settings** (`Ctrl+,`), nine pages: *General* — search engine (Google,
-  DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
-  (system/light/dark), ad blocking, session restore, tab memory (**Put
-  inactive tabs to sleep**, sleep after minutes, most loaded tabs), live
-  search suggestions (off), proxy (empty follows the
-  desktop's own), and page translation (target language, endpoint template
-  with `{lang}`/`{q}`, enable toggle; default Google Translate gtx endpoint,
-  saved in `settings.ini`); *Sidebar & Tabs* — layout (sidebar left / tabs
-  across the top), compact sidebar to icons only, configurable sidebar buttons
-  (New tab, Bookmarks, Downloads, Profile), and tab title contrast/density;
-  *Omnibox* — address bar commands toggle, Clean
-  links toggle, and the keyword book (add word + search address with `%s`,
-  list and Remove; saved in `keywords.ini`); *Bookmarks* — **Bookmarks bar** on/off and bar style
+  DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), ad blocking,
+  session restore, tab memory (**Put inactive tabs to sleep**, sleep after
+  minutes, most loaded tabs), live search suggestions (off), proxy (empty
+  follows the desktop's own), and page translation (target language,
+  endpoint template with `{lang}`/`{q}`, enable toggle; default Google
+  Translate gtx endpoint, saved in `settings.ini`); *Appearance* — theme
+  (system/light/dark) and the new-tab background page (plain,
+  colour/swatches, CSS gradients, CSS murals, local PNG/JPEG picker copied
+  into `~/.config/search-linux/backgrounds/`) plus **Darken pages that
+  stay light** (off by default; CSS filter, WebKitGTK limits above);
+  *Sidebar & Tabs* — layout (sidebar left / tabs across the top), compact
+  sidebar to icons only, configurable sidebar buttons (New tab, Bookmarks,
+  Downloads, Profile), and tab title contrast/density; *Omnibox* — address
+  bar commands toggle, Clean links toggle, and the keyword book (add word +
+  search address with `%s`, list and Remove; saved in `keywords.ini`);
+  *Bookmarks* — **Bookmarks bar** on/off and bar style
   (titles / icons only), plus Export HTML, Export Bookmark File and Import;
   Downloads (warn before downloading again, ask where to save each file,
   remember last folder, always show downloads button, all in
@@ -574,6 +594,7 @@ make test          # address, omnibox, history, settings, bookmarks, session, pa
 ./tests/ui_omnibox_xvfb.sh      # optional Xvfb UI test (display :69): keywords, commands, e-mail typo, Clean Link, IDN
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
 ./tests/ui_sidebar_xvfb.sh     # sidebar/tabs layout UI test (display :66)
+./tests/ui_themes_xvfb.sh      # optional Xvfb UI test (new-tab backgrounds/darken, display :65)
 ./search           # start it
 ```
 
@@ -602,6 +623,15 @@ the icons-only strip and persistence across a restart, hiding the Bookmarks
 button in Settings › Sidebar & Tabs, switching to tabs across the top and its
 persistence, and clicking a tab in the horizontal top strip. Set
 `EVIDENCE_DIR=…` to keep the screenshots and app log.
+
+`tests/ui_themes_xvfb.sh` runs on `Xvfb :65` (`UI_DISPLAY` overrides), checks
+the blank new tab's Ocean gradient, opens Settings › Appearance, clicks a
+colour swatch and the Dunes mural preset, picks a local PNG through the file
+chooser (verifying the copy in `~/.config/search-linux/backgrounds/` and the
+saved path), toggles **Darken pages that stay light**, restarts to check the
+cached image background, and compares a light test page with the darken
+setting on and off. `UI_SHOT_DIR=…` copies the screenshots and
+`KEEP_UI_WORK=1` keeps the temporary profile and app log.
 
 `setup-dev.sh` needs no root: it fetches the `-dev` packages with
 `apt-get download` and unpacks them under `linux/.sysroot` (about 155 MB),
@@ -662,7 +692,7 @@ WebKit libraries to the helpers.
 | `data/adblock-media.txt` | Built-in ABP list: YouTube and SoundCloud rules |
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
 
 ## Still to port
 
@@ -678,7 +708,8 @@ WebKit libraries to the helpers.
   bar are not ported; the Developer Mode setting and per-site state are.
 - Space swipe/wheel gestures and window restore with saved geometry for
   multiple windows (only the owning window's session is restored).
-- Picture-in-picture, theme wallpapers.
+- Picture-in-picture; theme wallpapers; separate sticker packs (the bundled
+  CSS murals cover the new-tab background presets).
 - Settings and spaces as internal pages (Settings is a dialog, spaces are
   chips in the column).
 - Extensions (WebKitGTK has no extension model like Safari's), iCloud sync,
