@@ -99,6 +99,29 @@ so the frame is rebuilt in GTK.
 - **Internal pages**: `search://history`, `search://bookmarks`,
   `search://downloads` and `search://about` as pages of their own (typed in
   the field), light and dark.
+- **Documents** (`src/markdown.c`, `src/archive.c`, `src/textfile.c`,
+  `src/docview.c`, `data/doc.js`): opening a local `.md`/`.markdown` file in a
+  tab shows a rendered preview from a small built-in Markdown subset renderer
+  (headings, paragraphs, emphasis, inline/fenced code, lists, quotes, rules,
+  safe http/https/mailto/file/relative links and images). Input HTML is always
+  escaped and `javascript:`/`data:`/`vbscript:` destinations are dropped.
+  **Edit** turns the page into a source textarea and `Ctrl+S` saves the file
+  back to disk and refreshes the preview (the file is saved as UTF-8). Remote
+  Markdown URLs (`.md`/`.markdown` over http/https) are fetched with libsoup,
+  rendered in the same view with a **Reload** button, and kept out of the
+  network loop. Local text files (`.txt`, code, config, README/LICENSE, …) open
+  in a read-only viewer with encoding detection (UTF-8 with/without BOM,
+  UTF-16 LE/BE, UTF-32 LE/BE, Windows-1252/ISO-8859-1 fallback; binary files
+  are refused). ZIP, TAR and gzip-compressed TAR (`.tar.gz`/`.tgz`) archives
+  open as an entry list with **Extract All**, which extracts to a sibling
+  `<name>-extracted` folder (unique on collision). The archive reader and
+  extractor are built in (`src/archive.c`, zlib for deflate/gzip, no shelling
+  out): absolute paths, `..`, `.`, empty/backslash components, drive letters,
+  symlinks and pre-existing symlinked parents are refused or skipped, ZIP CRC
+  is verified and archives are pre-scanned so an unsafe entry extracts
+  nothing. PDFs are left to WebKitGTK's built-in PDF viewer. The downloads
+  panel's **Open** button opens these kinds of files in a tab instead of an
+  external application.
 - **Downloads**: attachments go to the XDG download folder and show progress,
   percentage and transfer speed in the downloads panel (`Ctrl+J`). Each row can
   be cancelled while running (and **Resume** / **Retry** starts it again where
@@ -349,7 +372,8 @@ is in Settings › Passwords, and Duplicate Tab here is `Ctrl+Shift+D` because
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-make test          # address, history, settings, bookmarks, session, password tools, downloads, filter/adblock/suggest/translate/privacy logic
+make test          # address, history, settings, bookmarks, session, password tools, downloads, filter/adblock/suggest/translate/privacy, markdown, text, archive and document logic
+./tests/ui_documents_xvfb.sh   # optional Xvfb UI test (Markdown/text/archive/remote/PDF, display :62)
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
 ./search           # start it
 ```
@@ -358,6 +382,14 @@ make test          # address, history, settings, bookmarks, session, password to
 (add, reveal, copy, search, edit, CSV import/errors, delete) against an
 isolated keyring under Xvfb `:80`, driven with `xdotool` (the task setup has
 it in `/tmp/xdo`; `EVIDENCE_DIR=…` copies screenshots and the app log).
+
+`tests/ui_documents_xvfb.sh` checks the document views under Xvfb `:62`
+(`UI_DISPLAY=:63` overrides): local Markdown preview/edit/`Ctrl+S` save,
+UTF-8 and UTF-16 text files with their encoding label, ZIP and TAR listing and
+**Extract All**, remote Markdown fetch and **Reload** against a local HTTP
+server (asserting exactly one request per load), and PDF rendering through
+WebKit's built-in viewer, driven with `/tmp/xdo/usr/bin/xdotool` and checked
+with screenshots/tesseract plus the extracted files.
 
 `tests/ui_translate_xvfb.sh` starts a local mock HTTP endpoint and a local
 test page under `Xvfb :75` (`UI_DISPLAY=:76` overrides), drives the page
@@ -388,6 +420,10 @@ WebKit libraries to the helpers.
 |---|---|
 | `src/main.c` | Window, column, spaces, pins, tabs, field, find, panels, switcher, downloads, ad blocking, settings, session, menu wiring |
 | `src/translate.c` | Page translation logic: languages, chunking, Google gtx response parser, JSON quoting, cache |
+| `src/markdown.c` | Safe Markdown subset → HTML renderer and URL scheme filter |
+| `src/archive.c` | ZIP/TAR(.gz) listing and safe extraction (path safety, CRC, symlink refusal) |
+| `src/textfile.c` | Local text decoding and encoding detection / binary sniff |
+| `src/docview.c` | HTML pages for Markdown preview/editor, text viewer, archive list, errors |
 | `src/menu.c` | The main menu table: entries, keys, enable/tick rules, `GMenuModel` |
 | `src/address.c` | Typed text → URL or search (`Address.swift`, `Engine.swift`) |
 | `src/history.c` | History file, JSON-lines, suggestions, delete/clear, JSON/HTML export |
@@ -417,8 +453,9 @@ WebKit libraries to the helpers.
 | `data/adblock-base.txt` | Built-in ABP filter list: ad/tracker hosts, cosmetic slots |
 | `data/adblock-media.txt` | Built-in ABP list: YouTube and SoundCloud rules |
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
+| `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-| `tests/` | Unit tests for the logic modules, including a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI test for translation, plus `ui_passwords_test.sh` (Xvfb) |
+| `tests/` | Unit tests for the logic modules, including Markdown rendering/escaping, text encoding, archive listing/path-traversal/symlink safety and document HTML, a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and document views, plus `ui_passwords_test.sh` (Xvfb) |
 
 ## Still to port
 

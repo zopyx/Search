@@ -10,5 +10,6 @@
     <file>login.js</file>
     <file>peek.js</file>
     <file>translate.js</file>
+    <file>doc.js</file>
   </gresource>
 </gresources>
