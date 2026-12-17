@@ -211,3 +211,122 @@ void history_entries_free(GPtrArray *entries) {
 guint history_count(const History *history) {
     return history ? history->entries->len : 0;
 }
+
+gboolean history_remove(History *history, const char *url) {
+    if (history == NULL || url == NULL) return FALSE;
+    for (guint i = 0; i < history->entries->len; i++) {
+        HistoryEntry *e = g_ptr_array_index(history->entries, i);
+        if (strcmp(e->url, url) == 0) {
+            g_ptr_array_remove_index(history->entries, i);
+            save(history);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+char *history_host(const char *url) {
+    if (url == NULL || url[0] == '\0') return NULL;
+    GUri *parsed = g_uri_parse(url, G_URI_FLAGS_NONE, NULL);
+    if (parsed == NULL) return NULL;
+    const char *host = g_uri_get_host(parsed);
+    char *result = host && host[0] ? g_strdup(host) : NULL;
+    g_uri_unref(parsed);
+    return result;
+}
+
+guint history_remove_host(History *history, const char *host) {
+    if (history == NULL || host == NULL || host[0] == '\0') return 0;
+    guint removed = 0;
+    for (guint i = 0; i < history->entries->len;) {
+        HistoryEntry *e = g_ptr_array_index(history->entries, i);
+        char *entry_host = history_host(e->url);
+        gboolean same = entry_host != NULL && g_ascii_strcasecmp(entry_host, host) == 0;
+        g_free(entry_host);
+        if (same) {
+            g_ptr_array_remove_index(history->entries, i);
+            removed++;
+        } else {
+            i++;
+        }
+    }
+    if (removed > 0) save(history);
+    return removed;
+}
+
+guint history_clear(History *history) {
+    if (history == NULL) return 0;
+    guint removed = history->entries->len;
+    if (removed == 0) return 0;
+    g_ptr_array_set_size(history->entries, 0);
+    save(history);
+    return removed;
+}
+
+static void append_html_escaped(GString *out, const char *text) {
+    for (const char *p = text ? text : ""; *p; p++) {
+        switch (*p) {
+        case '&': g_string_append(out, "&amp;"); break;
+        case '<': g_string_append(out, "&lt;"); break;
+        case '>': g_string_append(out, "&gt;"); break;
+        case '"': g_string_append(out, "&quot;"); break;
+        case '\'': g_string_append(out, "&#39;"); break;
+        default: g_string_append_c(out, *p); break;
+        }
+    }
+}
+
+char *history_export_json(const History *history) {
+    GString *out = g_string_new("{\n  \"metadata\": {\"data_type\": \"history\", \"version\": 1},\n  \"history\": [");
+    if (history != NULL) {
+        for (guint i = 0; i < history->entries->len; i++) {
+            HistoryEntry *e = g_ptr_array_index(history->entries, i);
+            char *url = history_json_escape(e->url);
+            char *title = history_json_escape(e->title);
+            g_string_append_printf(out,
+                                   "%s\n    {\"url\": \"%s\", \"title\": \"%s\", \"visits_count\": 1, "
+                                   "\"time_usec\": %" G_GINT64_FORMAT "}",
+                                   i == 0 ? "" : ",", url, title, e->time);
+            g_free(url);
+            g_free(title);
+        }
+        if (history->entries->len > 0) g_string_append(out, "\n  ");
+    }
+    g_string_append(out, "]\n}\n");
+    return g_string_free(out, FALSE);
+}
+
+char *history_export_html(const History *history) {
+    GString *out = g_string_new(
+        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>Search History</title>\n"
+        "<style>body{font-family:system-ui,sans-serif;margin:2em;max-width:900px}"
+        "h1{font-size:1.4em}li{margin:.35em 0}.url{color:#777;font-size:.85em;word-break:break-all}"
+        "time{color:#999;font-size:.85em;margin-left:.4em}</style>\n</head>\n<body>\n"
+        "<h1>Search History</h1>\n<ul>\n");
+    if (history != NULL) {
+        for (guint i = 0; i < history->entries->len; i++) {
+            HistoryEntry *e = g_ptr_array_index(history->entries, i);
+            g_string_append(out, "<li><a href=\"");
+            append_html_escaped(out, e->url);
+            g_string_append(out, "\">");
+            append_html_escaped(out, e->title && e->title[0] ? e->title : e->url);
+            g_string_append(out, "</a><span class=\"url\"> ");
+            append_html_escaped(out, e->url);
+            g_string_append(out, "</span>");
+            if (e->time > 0) {
+                GDateTime *dt = g_date_time_new_from_unix_local(e->time / 1000000);
+                char *when = dt ? g_date_time_format(dt, "%Y-%m-%d %H:%M") : NULL;
+                if (when) {
+                    g_string_append(out, "<time>");
+                    append_html_escaped(out, when);
+                    g_string_append(out, "</time>");
+                    g_free(when);
+                }
+                if (dt) g_date_time_unref(dt);
+            }
+            g_string_append(out, "</li>\n");
+        }
+    }
+    g_string_append(out, "</ul>\n</body>\n</html>\n");
+    return g_string_free(out, FALSE);
+}

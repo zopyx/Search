@@ -15,6 +15,7 @@
 #include "menu.h"
 #include "shortcuts.h"
 #include "privacy.h"
+#include "downloads.h"
 
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
@@ -96,14 +97,10 @@ typedef struct {
 } ClosedTab;
 
 typedef struct {
+    DownloadInfo info; // first, so downloads.c can read a list of these as DownloadInfo*
     App *app;
-    WebKitDownload *download;
-    char *name;
-    char *path;
-    double progress;
-    int shown_percent;
-    gboolean done;
-    gboolean failed;
+    WebKitDownload *download; // NULL for a row kept after WebKit let go
+    gint64 last_paint;
 } DownloadItem;
 
 enum PanelMode { PANEL_NONE, PANEL_BOOKMARKS, PANEL_HISTORY, PANEL_DOWNLOADS };
@@ -142,10 +139,13 @@ struct App {
     GtkWidget *panel_revealer;
     GtkWidget *panel_title;
     GtkEntry *panel_filter;
+    GtkWidget *panel_actions; // export/clear buttons for the open panel
+    GtkWidget *panel_status;  // "Exported 4 pages to …" under the actions
     GtkListBox *panel_rows;
     GtkWidget *bookmark_panel_tools; // New Folder / Sort / Export / Import
     enum PanelMode panel_mode;
     GtkWidget *bookmarks_bar; // the row above the page
+    GtkWidget *downloads_button; // in the sidebar, shown per settings or list
 
     // Tab switcher (Ctrl+K)
     GtkWidget *switch_revealer;
@@ -159,6 +159,8 @@ struct App {
     GPtrArray *pins;    // Pin*
     GPtrArray *closed;  // ClosedTab*
     GPtrArray *downloads; // DownloadItem*
+    char *skip_duplicate_url; // next download-started for this address was approved
+    char *preset_destination; // path picked in the save dialog for the next download
 
     History *history;
     Bookmarks *bookmarks;
@@ -209,6 +211,10 @@ static void save_session_now(App *app);
 static void apply_theme(App *app);
 static void apply_block_ads(App *app);
 static void render_panel(App *app);
+static void rebuild_panel_actions(App *app);
+static void update_downloads_button(App *app);
+static void open_download_file(DownloadItem *item);
+static void show_download_in_folder(DownloadItem *item);
 static void close_panel(App *app);
 static void on_counted_matches(WebKitFindController *fc, guint count, gpointer data);
 static void apply_hide_rules(Tab *tab);
@@ -2385,9 +2391,14 @@ static void panel_add_empty(App *app, const char *text) {
     gtk_list_box_append(app->panel_rows, label);
 }
 
-static gboolean on_panel_row_activated(GtkListBox *list, GtkListBoxRow *row, gpointer data) {
+static void on_panel_row_activated(GtkListBox *list, GtkListBoxRow *row, gpointer data) {
     (void)list;
     App *app = data;
+    DownloadItem *item = g_object_get_data(G_OBJECT(row), "download");
+    if (item != NULL) {
+        if (item->info.done) open_download_file(item);
+        return;
+    }
     const char *url = g_object_get_data(G_OBJECT(row), "url");
     if (url) {
         char *copy = g_strdup(url);
@@ -2395,7 +2406,6 @@ static gboolean on_panel_row_activated(GtkListBox *list, GtkListBoxRow *row, gpo
         app_open_tab(app, copy);
         g_free(copy);
     }
-    return TRUE;
 }
 
 static GtkWidget *panel_action_new(App *app, const char *label, const char *tooltip,
@@ -3055,6 +3065,292 @@ static GtkWidget *panel_add_mark_row(App *app, Bookmark *b, int indent) {
     return GTK_WIDGET(row);
 }
 
+static GtkWidget *panel_row_button(GtkListBoxRow *row, const char *label, const char *tooltip,
+                                   const char *css_class) {
+    GtkWidget *box = gtk_list_box_row_get_child(row);
+    GtkWidget *btn = gtk_button_new_with_label(label);
+    gtk_widget_add_css_class(btn, css_class);
+    gtk_widget_set_focusable(btn, FALSE);
+    gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
+    if (tooltip) gtk_widget_set_tooltip_text(btn, tooltip);
+    gtk_box_append(GTK_BOX(box), btn);
+    return btn;
+}
+
+static void panel_set_status(App *app, const char *text) {
+    if (app->panel_status == NULL) return;
+    gtk_label_set_text(GTK_LABEL(app->panel_status), text ? text : "");
+    gtk_widget_set_visible(app->panel_status, text != NULL && text[0] != '\0');
+}
+
+static void on_history_entry_remove(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "app");
+    const char *url = g_object_get_data(G_OBJECT(button), "url");
+    if (app && url) {
+        history_remove(app->history, url);
+        render_panel(app);
+    }
+}
+
+static void on_history_host_remove(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "app");
+    const char *host = g_object_get_data(G_OBJECT(button), "host");
+    if (app && host) {
+        guint removed = history_remove_host(app->history, host);
+        char *msg = g_strdup_printf("Removed %u %s from %s", removed, removed == 1 ? "entry" : "entries", host);
+        panel_set_status(app, msg);
+        g_free(msg);
+        render_panel(app);
+    }
+}
+
+static void on_history_clear_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "app");
+    if (app == NULL) return;
+    guint removed = history_clear(app->history);
+    char *msg = g_strdup_printf("Cleared %u %s", removed, removed == 1 ? "entry" : "entries");
+    panel_set_status(app, msg);
+    g_free(msg);
+    render_panel(app);
+}
+
+typedef struct {
+    App *app;
+    gboolean html;
+} HistoryExportCtx;
+
+typedef void (*SaveDialogDone)(const char *path, gpointer data);
+
+typedef struct {
+    App *app;
+    GtkWidget *window;
+    GtkWidget *name_entry;
+    GtkWidget *folder_entry;
+    SaveDialogDone done;
+    gpointer data;
+    gboolean remember_folder;
+    gboolean answered;
+} SaveDialog;
+
+static void save_dialog_closed(GtkWindow *window, gpointer data) {
+    (void)window;
+    SaveDialog *sd = data;
+    if (!sd->answered && sd->done != NULL) sd->done(NULL, sd->data);
+}
+
+static void save_dialog_free(gpointer data) {
+    SaveDialog *sd = data;
+    g_free(sd);
+}
+
+static void save_dialog_save(GtkButton *button, gpointer data) {
+    (void)button;
+    SaveDialog *sd = data;
+    App *app = sd->app;
+    char *folder = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(sd->folder_entry))));
+    char *name = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(sd->name_entry))));
+    if (folder[0] == '\0') {
+        const char *docs = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+        g_free(folder);
+        folder = g_strdup(docs ? docs : g_get_home_dir());
+    }
+    if (name[0] == '\0') {
+        g_free(name);
+        name = g_strdup("download");
+    }
+    g_mkdir_with_parents(folder, 0700);
+    char *path = g_build_filename(folder, name, NULL);
+    if (sd->remember_folder) {
+        g_free(app->settings->last_download_dir);
+        app->settings->last_download_dir = g_strdup(folder);
+        settings_save(app->settings);
+    }
+    SaveDialogDone done = sd->done;
+    gpointer payload = sd->data;
+    sd->answered = TRUE;
+    gtk_window_destroy(GTK_WINDOW(sd->window));
+    if (done) done(path, payload);
+    g_free(path);
+    g_free(name);
+    g_free(folder);
+}
+
+static void save_dialog_cancel(GtkButton *button, gpointer data) {
+    (void)button;
+    SaveDialog *sd = data;
+    SaveDialogDone done = sd->done;
+    gpointer payload = sd->data;
+    sd->answered = TRUE;
+    sd->done = NULL;
+    gtk_window_destroy(GTK_WINDOW(sd->window));
+    if (done) done(NULL, payload);
+}
+
+static void save_dialog_activate(GtkEntry *entry, gpointer data) {
+    (void)entry;
+    save_dialog_save(NULL, data);
+}
+
+static gboolean save_dialog_key(GtkEventControllerKey *controller, guint keyval, guint keycode,
+                                GdkModifierType state, gpointer data) {
+    (void)controller;
+    (void)keycode;
+    (void)state;
+    if (keyval == GDK_KEY_Escape) {
+        SaveDialog *sd = data;
+        save_dialog_cancel(NULL, sd);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void save_dialog_run(App *app, const char *title, const char *initial_name, const char *initial_folder,
+                            gboolean remember_folder, SaveDialogDone done, gpointer data) {
+    SaveDialog *sd = g_new0(SaveDialog, 1);
+    sd->app = app;
+    sd->done = done;
+    sd->data = data;
+    sd->remember_folder = remember_folder;
+    GtkWidget *dlg = gtk_window_new();
+    sd->window = dlg;
+    gtk_window_set_title(GTK_WINDOW(dlg), title);
+    gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 440, -1);
+    g_object_set_data_full(G_OBJECT(dlg), "save-dialog", sd, save_dialog_free);
+    g_signal_connect(dlg, "destroy", G_CALLBACK(save_dialog_closed), sd);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_top(box, 16);
+    gtk_widget_set_margin_bottom(box, 16);
+    gtk_widget_set_margin_start(box, 16);
+    gtk_widget_set_margin_end(box, 16);
+    GtkWidget *flabel = gtk_label_new("Folder");
+    gtk_label_set_xalign(GTK_LABEL(flabel), 0.0f);
+    gtk_widget_add_css_class(flabel, "heading");
+    gtk_box_append(GTK_BOX(box), flabel);
+    sd->folder_entry = gtk_entry_new();
+    gtk_editable_set_text(GTK_EDITABLE(sd->folder_entry), initial_folder ? initial_folder : "");
+    gtk_box_append(GTK_BOX(box), sd->folder_entry);
+    GtkWidget *nlabel = gtk_label_new("File name");
+    gtk_label_set_xalign(GTK_LABEL(nlabel), 0.0f);
+    gtk_widget_add_css_class(nlabel, "heading");
+    gtk_box_append(GTK_BOX(box), nlabel);
+    sd->name_entry = gtk_entry_new();
+    gtk_editable_set_text(GTK_EDITABLE(sd->name_entry), initial_name ? initial_name : "");
+    g_signal_connect(sd->name_entry, "activate", G_CALLBACK(save_dialog_activate), sd);
+    gtk_box_append(GTK_BOX(box), sd->name_entry);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    GtkWidget *save = gtk_button_new_with_label("Save");
+    g_signal_connect(cancel, "clicked", G_CALLBACK(save_dialog_cancel), sd);
+    g_signal_connect(save, "clicked", G_CALLBACK(save_dialog_save), sd);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), save);
+    gtk_box_append(GTK_BOX(box), buttons);
+    gtk_window_set_child(GTK_WINDOW(dlg), box);
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(save_dialog_key), sd);
+    gtk_widget_add_controller(dlg, keys);
+    gtk_window_present(GTK_WINDOW(dlg));
+}
+
+static void on_history_export_ready(const char *path, gpointer data) {
+    HistoryExportCtx *ctx = data;
+    if (path == NULL) {
+        g_free(ctx);
+        return;
+    }
+    char *text = ctx->html ? history_export_html(ctx->app->history)
+                           : history_export_json(ctx->app->history);
+    GError *write_error = NULL;
+    if (!g_file_set_contents(path, text, -1, &write_error)) {
+        g_warning("search: could not export history to %s: %s", path, write_error->message);
+        g_error_free(write_error);
+        panel_set_status(ctx->app, "Could not export history");
+    } else {
+        char *base = g_path_get_basename(path);
+        char *msg = g_strdup_printf("Exported %u %s to %s", history_count(ctx->app->history),
+                                    history_count(ctx->app->history) == 1 ? "entry" : "entries", base);
+        panel_set_status(ctx->app, msg);
+        g_free(msg);
+        g_free(base);
+    }
+    g_free(text);
+    g_free(ctx);
+}
+
+static void start_history_export(App *app, gboolean html) {
+    const char *dir = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+    if (dir == NULL) dir = g_get_home_dir();
+    HistoryExportCtx *ctx = g_new0(HistoryExportCtx, 1);
+    ctx->app = app;
+    ctx->html = html;
+    save_dialog_run(app, html ? "Export History (HTML)" : "Export History (JSON)",
+                    html ? "Search History.html" : "Search History.json", dir, FALSE,
+                    on_history_export_ready, ctx);
+}
+
+static void on_history_export_json_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "app");
+    if (app) start_history_export(app, FALSE);
+}
+
+static void on_history_export_html_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "app");
+    if (app) start_history_export(app, TRUE);
+}
+
+static void on_download_cancel_clicked(GtkButton *button, gpointer data);
+static void on_download_resume_clicked(GtkButton *button, gpointer data);
+static void on_download_remove_clicked(GtkButton *button, gpointer data);
+static void on_download_open_clicked(GtkButton *button, gpointer data);
+static void on_download_show_clicked(GtkButton *button, gpointer data);
+static void on_downloads_clear_clicked(GtkButton *button, gpointer data);
+
+static void rebuild_panel_actions(App *app) {
+    if (app->panel_actions == NULL) return;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(app->panel_actions)) != NULL)
+        gtk_box_remove(GTK_BOX(app->panel_actions), child);
+    panel_set_status(app, NULL);
+    if (app->panel_mode == PANEL_HISTORY) {
+        GtkWidget *json = gtk_button_new_with_label("Export JSON");
+        gtk_widget_add_css_class(json, "panel-action");
+        g_object_set_data(G_OBJECT(json), "app", app);
+        g_signal_connect(json, "clicked", G_CALLBACK(on_history_export_json_clicked), NULL);
+        GtkWidget *html = gtk_button_new_with_label("Export HTML");
+        gtk_widget_add_css_class(html, "panel-action");
+        g_object_set_data(G_OBJECT(html), "app", app);
+        g_signal_connect(html, "clicked", G_CALLBACK(on_history_export_html_clicked), NULL);
+        GtkWidget *clear = gtk_button_new_with_label("Clear All");
+        gtk_widget_add_css_class(clear, "panel-action");
+        g_object_set_data(G_OBJECT(clear), "app", app);
+        g_signal_connect(clear, "clicked", G_CALLBACK(on_history_clear_clicked), NULL);
+        gtk_box_append(GTK_BOX(app->panel_actions), json);
+        gtk_box_append(GTK_BOX(app->panel_actions), html);
+        gtk_box_append(GTK_BOX(app->panel_actions), clear);
+        gtk_widget_set_visible(app->panel_actions, TRUE);
+    } else if (app->panel_mode == PANEL_DOWNLOADS) {
+        GtkWidget *clear = gtk_button_new_with_label("Clear List");
+        gtk_widget_add_css_class(clear, "panel-action");
+        g_object_set_data(G_OBJECT(clear), "app", app);
+        g_signal_connect(clear, "clicked", G_CALLBACK(on_downloads_clear_clicked), NULL);
+        gtk_box_append(GTK_BOX(app->panel_actions), clear);
+        gtk_widget_set_visible(app->panel_actions, TRUE);
+    } else {
+        gtk_widget_set_visible(app->panel_actions, FALSE);
+    }
+}
+
 static void render_panel(App *app) {
     GtkWidget *child;
     while ((child = gtk_widget_get_first_child(GTK_WIDGET(app->panel_rows))) != NULL) {
@@ -3102,20 +3398,72 @@ static void render_panel(App *app) {
         if (rows->len == 0) panel_add_empty(app, filter && filter[0] ? "Nothing matches" : "No history yet");
         for (guint i = 0; i < rows->len; i++) {
             HistoryEntry *e = g_ptr_array_index(rows, i);
-            panel_row_new(app, e->title, e->url, e->url);
+            GtkListBoxRow *row = panel_row_new(app, e->title, e->url, e->url);
+            GtkWidget *del = panel_row_button(row, "\xe2\x9c\x95", "Delete entry", "panel-row-remove");
+            g_object_set_data(G_OBJECT(del), "app", app);
+            g_object_set_data_full(G_OBJECT(del), "url", g_strdup(e->url), g_free);
+            g_signal_connect(del, "clicked", G_CALLBACK(on_history_entry_remove), NULL);
+            char *host = history_host(e->url);
+            if (host != NULL) {
+                GtkWidget *host_btn = panel_row_button(row, "Host", "Delete all entries from this host",
+                                                       "panel-row-action");
+                g_object_set_data(G_OBJECT(host_btn), "app", app);
+                g_object_set_data_full(G_OBJECT(host_btn), "host", host, g_free);
+                g_signal_connect(host_btn, "clicked", G_CALLBACK(on_history_host_remove), NULL);
+            }
         }
         history_entries_free(rows);
     } else if (app->panel_mode == PANEL_DOWNLOADS) {
         if (app->downloads->len == 0) panel_add_empty(app, "No downloads yet");
         for (guint i = 0; i < app->downloads->len; i++) {
             DownloadItem *item = g_ptr_array_index(app->downloads, i);
+            DownloadInfo *info = &item->info;
             char *status;
-            if (item->failed) status = g_strdup_printf("Failed — %s", item->path ? item->path : "");
-            else if (item->done) status = g_strdup_printf("Done — %s", item->path ? item->path : "");
-            else status = g_strdup_printf("%d%% — %s", item->shown_percent, item->path ? item->path : "");
-            GtkListBoxRow *row = panel_row_new(app, item->name, status, NULL);
-            gtk_list_box_row_set_activatable(row, FALSE);
+            if (info->cancelled) {
+                status = g_strdup_printf("Cancelled \xe2\x80\x94 %s", info->path ? info->path : "");
+            } else if (info->failed) {
+                status = g_strdup_printf("Failed \xe2\x80\x94 %s", info->path ? info->path : "");
+            } else if (info->done) {
+                status = g_strdup_printf("Done \xe2\x80\x94 %s", info->path ? info->path : "");
+            } else {
+                char *speed = downloads_format_speed(info->speed_bps);
+                if (speed) {
+                    status = g_strdup_printf("%d%% \xc2\xb7 %s \xe2\x80\x94 %s", info->shown_percent, speed,
+                                             info->path ? info->path : "");
+                } else {
+                    status = g_strdup_printf("%d%% \xe2\x80\x94 %s", info->shown_percent,
+                                             info->path ? info->path : "");
+                }
+                g_free(speed);
+            }
+            GtkListBoxRow *row = panel_row_new(app, info->name, status, NULL);
+            gtk_list_box_row_set_activatable(row, info->done);
+            g_object_set_data(G_OBJECT(row), "download", item);
             g_free(status);
+            if (download_info_active(info)) {
+                GtkWidget *cancel = panel_row_button(row, "Cancel", "Cancel this download", "panel-row-action");
+                g_object_set_data(G_OBJECT(cancel), "app", app);
+                g_object_set_data(G_OBJECT(cancel), "download", item);
+                g_signal_connect(cancel, "clicked", G_CALLBACK(on_download_cancel_clicked), NULL);
+            }
+            if (info->done) {
+                GtkWidget *open = panel_row_button(row, "Open", "Open the downloaded file", "panel-row-action");
+                g_object_set_data(G_OBJECT(open), "download", item);
+                g_signal_connect(open, "clicked", G_CALLBACK(on_download_open_clicked), NULL);
+                GtkWidget *show = panel_row_button(row, "Show", "Show in file manager", "panel-row-action");
+                g_object_set_data(G_OBJECT(show), "download", item);
+                g_signal_connect(show, "clicked", G_CALLBACK(on_download_show_clicked), NULL);
+            } else if ((info->cancelled || info->failed) && info->url && info->url[0]) {
+                GtkWidget *resume = panel_row_button(row, info->failed ? "Retry" : "Resume",
+                                                     "Start this download again", "panel-row-action");
+                g_object_set_data(G_OBJECT(resume), "app", app);
+                g_object_set_data(G_OBJECT(resume), "download", item);
+                g_signal_connect(resume, "clicked", G_CALLBACK(on_download_resume_clicked), NULL);
+            }
+            GtkWidget *remove = panel_row_button(row, "\xe2\x9c\x95", "Remove from list", "panel-row-remove");
+            g_object_set_data(G_OBJECT(remove), "app", app);
+            g_object_set_data(G_OBJECT(remove), "download", item);
+            g_signal_connect(remove, "clicked", G_CALLBACK(on_download_remove_clicked), NULL);
         }
     }
 }
@@ -3136,6 +3484,7 @@ static void toggle_panel(App *app, enum PanelMode mode) {
                                                 : "Downloads";
     gtk_label_set_text(GTK_LABEL(app->panel_title), title);
     gtk_editable_set_text(GTK_EDITABLE(app->panel_filter), "");
+    rebuild_panel_actions(app);
     render_panel(app);
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->panel_revealer), TRUE);
     menu_refresh(app);
@@ -3381,65 +3730,402 @@ static gboolean on_switch_entry_key(GtkEventControllerKey *controller, guint key
 
 // ── downloads ───────────────────────────────────────────────────────────────
 
-static char *unique_download_path(const char *dir, const char *name) {
-    char *candidate = g_build_filename(dir, name, NULL);
-    if (!g_file_test(candidate, G_FILE_TEST_EXISTS)) return candidate;
-    g_free(candidate);
-    const char *dot = strrchr(name, '.');
-    char *stem = dot ? g_strndup(name, (size_t)(dot - name)) : g_strdup(name);
-    const char *ext = dot ? dot : "";
-    for (int i = 1; i < 1000; i++) {
-        char *numbered = g_strdup_printf("%s (%d)%s", stem, i, ext);
-        candidate = g_build_filename(dir, numbered, NULL);
-        g_free(numbered);
-        if (!g_file_test(candidate, G_FILE_TEST_EXISTS)) break;
-        g_free(candidate);
-        candidate = NULL;
+static void download_item_free(gpointer data) {
+    DownloadItem *item = data;
+    if (item == NULL) return;
+    if (item->download != NULL) {
+        g_signal_handlers_disconnect_by_data(item->download, item);
+        g_object_unref(item->download);
+        item->download = NULL;
     }
-    g_free(stem);
-    return candidate ? candidate : g_build_filename(dir, name, NULL);
+    download_info_clear(&item->info);
+    g_free(item);
+}
+
+static void update_downloads_button(App *app) {
+    if (app->downloads_button == NULL) return;
+    guint total = app->downloads ? app->downloads->len : 0;
+    guint active = 0;
+    for (guint i = 0; app->downloads && i < app->downloads->len; i++) {
+        DownloadItem *item = g_ptr_array_index(app->downloads, i);
+        if (download_info_active(&item->info)) active++;
+    }
+    gboolean show = app->settings->always_show_downloads || total > 0;
+    if (!show) {
+        gtk_widget_set_visible(app->downloads_button, FALSE);
+        return;
+    }
+    char *label;
+    if (active > 0) label = g_strdup_printf("\xe2\xac\x87  Downloads (%u active)", active);
+    else if (total > 0) label = g_strdup_printf("\xe2\xac\x87  Downloads (%u)", total);
+    else label = g_strdup("\xe2\xac\x87  Downloads");
+    gtk_button_set_label(GTK_BUTTON(app->downloads_button), label);
+    g_free(label);
+    gtk_widget_set_visible(app->downloads_button, TRUE);
+}
+
+static void open_download_file(DownloadItem *item) {
+    if (item == NULL || item->info.path == NULL || item->info.path[0] == '\0') return;
+    if (!g_file_test(item->info.path, G_FILE_TEST_EXISTS)) return;
+    char *uri = g_filename_to_uri(item->info.path, NULL, NULL);
+    if (uri == NULL) return;
+    GError *error = NULL;
+    if (!g_app_info_launch_default_for_uri(uri, NULL, &error)) {
+        if (error) g_error_free(error);
+    }
+    g_free(uri);
+}
+
+static void show_download_in_folder(DownloadItem *item) {
+    if (item == NULL || item->info.path == NULL || item->info.path[0] == '\0') return;
+    char *dir = g_path_get_dirname(item->info.path);
+    char *uri = g_filename_to_uri(dir, NULL, NULL);
+    g_free(dir);
+    if (uri == NULL) return;
+    GError *error = NULL;
+    if (!g_app_info_launch_default_for_uri(uri, NULL, &error)) {
+        if (error) g_error_free(error);
+    }
+    g_free(uri);
+}
+
+static void on_download_open_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    open_download_file(g_object_get_data(G_OBJECT(button), "download"));
+}
+
+static void on_download_show_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    show_download_in_folder(g_object_get_data(G_OBJECT(button), "download"));
+}
+
+static void detach_and_cancel(DownloadItem *item) {
+    if (item == NULL) return;
+    if (item->download != NULL) {
+        g_signal_handlers_disconnect_by_data(item->download, item);
+        if (download_info_active(&item->info)) webkit_download_cancel(item->download);
+    }
+    if (download_info_active(&item->info)) item->info.cancelled = TRUE;
+    item->info.speed_bps = 0;
+}
+
+static void on_download_cancel_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "app");
+    DownloadItem *item = g_object_get_data(G_OBJECT(button), "download");
+    if (app == NULL || item == NULL) return;
+    if (download_info_active(&item->info)) {
+        item->info.cancelled = TRUE;
+        item->info.speed_bps = 0;
+        if (item->download) webkit_download_cancel(item->download);
+    }
+    if (app->panel_mode == PANEL_DOWNLOADS) render_panel(app);
+    update_downloads_button(app);
+}
+
+static void on_download_remove_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "app");
+    DownloadItem *item = g_object_get_data(G_OBJECT(button), "download");
+    if (app == NULL || item == NULL) return;
+    guint index = 0;
+    if (!g_ptr_array_find(app->downloads, item, &index)) return;
+    detach_and_cancel(item);
+    downloads_remove_index(app->downloads, index);
+    if (app->panel_mode == PANEL_DOWNLOADS) render_panel(app);
+    update_downloads_button(app);
+}
+
+static void on_download_resume_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "app");
+    DownloadItem *item = g_object_get_data(G_OBJECT(button), "download");
+    if (app == NULL || item == NULL) return;
+    char *url = g_strdup(item->info.url);
+    guint index = 0;
+    if (g_ptr_array_find(app->downloads, item, &index)) {
+        detach_and_cancel(item);
+        downloads_remove_index(app->downloads, index);
+    }
+    if (app->panel_mode == PANEL_DOWNLOADS) render_panel(app);
+    update_downloads_button(app);
+    if (url != NULL && url[0] != '\0') {
+        WebKitNetworkSession *session = webkit_network_session_get_default();
+        if (session != NULL) webkit_network_session_download_uri(session, url);
+    }
+    g_free(url);
+}
+
+static void on_downloads_clear_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "app");
+    if (app == NULL) return;
+    for (guint i = 0; i < app->downloads->len; i++) {
+        DownloadItem *item = g_ptr_array_index(app->downloads, i);
+        detach_and_cancel(item);
+    }
+    downloads_clear(app->downloads);
+    panel_set_status(app, NULL);
+    if (app->panel_mode == PANEL_DOWNLOADS) render_panel(app);
+    update_downloads_button(app);
 }
 
 static void on_download_received(WebKitDownload *download, guint64 data_length, gpointer ud) {
     (void)data_length;
     DownloadItem *item = ud;
+    App *app = item->app;
     double p = webkit_download_get_estimated_progress(download);
     if (p < 0) p = 0;
     if (p > 1) p = 1;
-    item->progress = p;
+    item->info.progress = p;
     int percent = (int)(p * 100);
-    if (percent / 10 != item->shown_percent / 10 || item->shown_percent == 0) {
-        item->shown_percent = percent;
-        if (item->app->panel_mode == PANEL_DOWNLOADS) render_panel(item->app);
+    gint64 now = g_get_monotonic_time();
+    guint64 received = webkit_download_get_received_data_length(download);
+    download_update_speed(&item->info, received, now);
+    gboolean percent_changed = percent != item->info.shown_percent;
+    item->info.shown_percent = percent;
+    if (percent_changed || now - item->last_paint >= 250000) {
+        item->last_paint = now;
+        if (app->panel_mode == PANEL_DOWNLOADS) render_panel(app);
     }
 }
 
 static void on_download_finished(WebKitDownload *download, gpointer ud) {
     (void)download;
     DownloadItem *item = ud;
-    item->done = TRUE;
-    item->shown_percent = 100;
+    if (item->info.cancelled || item->info.failed) {
+        item->info.speed_bps = 0;
+        if (item->app->panel_mode == PANEL_DOWNLOADS) render_panel(item->app);
+        update_downloads_button(item->app);
+        return;
+    }
+    item->info.done = TRUE;
+    item->info.shown_percent = 100;
+    item->info.progress = 1.0;
+    item->info.speed_bps = 0;
     if (item->app->panel_mode == PANEL_DOWNLOADS) render_panel(item->app);
+    update_downloads_button(item->app);
 }
 
 static void on_download_failed(WebKitDownload *download, GError *error, gpointer ud) {
     (void)download;
     (void)error;
     DownloadItem *item = ud;
-    item->failed = TRUE;
+    if (!item->info.cancelled) item->info.failed = TRUE;
+    item->info.speed_bps = 0;
     if (item->app->panel_mode == PANEL_DOWNLOADS) render_panel(item->app);
+    update_downloads_button(item->app);
+}
+
+typedef struct {
+    App *app;
+    WebKitDownload *download; // our own reference until the row takes it
+    char *url;
+    char *name;
+} PendingDownload;
+
+static void pending_free(PendingDownload *p) {
+    if (p == NULL) return;
+    if (p->download) g_object_unref(p->download);
+    g_free(p->url);
+    g_free(p->name);
+    g_free(p);
+}
+
+static void pending_cancel(PendingDownload *p) {
+    if (p == NULL) return;
+    if (p->download) webkit_download_cancel(p->download);
+    pending_free(p);
+}
+
+static void finalize_download(PendingDownload *p, const char *destination) {
+    App *app = p->app;
+    WebKitDownload *download = p->download;
+    p->download = NULL; // the row keeps the reference now
+    DownloadItem *item = g_new0(DownloadItem, 1);
+    item->app = app;
+    item->download = download;
+    item->info.url = g_strdup(p->url);
+    item->info.name = g_strdup(p->name);
+    item->info.path = g_strdup(destination);
+    g_ptr_array_add(app->downloads, item);
+    g_signal_connect(download, "received-data", G_CALLBACK(on_download_received), item);
+    g_signal_connect(download, "finished", G_CALLBACK(on_download_finished), item);
+    g_signal_connect(download, "failed", G_CALLBACK(on_download_failed), item);
+    if (g_file_test(destination, G_FILE_TEST_EXISTS)) webkit_download_set_allow_overwrite(download, TRUE);
+    webkit_download_set_destination(download, destination);
+    pending_free(p);
+    update_downloads_button(app);
+    if (app->panel_mode == PANEL_DOWNLOADS) render_panel(app);
+}
+
+typedef struct {
+    App *app;
+    char *url;
+    char *name;
+    char *path; // existing file for a duplicate warning, NULL for a save question
+} DownloadDecision;
+
+static void decision_free(DownloadDecision *d) {
+    if (d == NULL) return;
+    g_free(d->url);
+    g_free(d->name);
+    g_free(d->path);
+    g_free(d);
+}
+
+static const char *download_initial_dir(App *app) {
+    if (app->settings->remember_download_folder && app->settings->last_download_dir &&
+        app->settings->last_download_dir[0] &&
+        g_file_test(app->settings->last_download_dir, G_FILE_TEST_IS_DIR)) {
+        return app->settings->last_download_dir;
+    }
+    const char *docs = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+    if (docs == NULL) docs = g_get_home_dir();
+    return docs;
+}
+
+static void request_download_again(const char *url) {
+    if (url == NULL || url[0] == '\0') return;
+    WebKitNetworkSession *session = webkit_network_session_get_default();
+    if (session != NULL) webkit_network_session_download_uri(session, url);
+}
+
+static void on_download_save_chosen(const char *path, gpointer data) {
+    DownloadDecision *d = data;
+    if (path == NULL) {
+        decision_free(d);
+        return;
+    }
+    // The transfer that asked has been cancelled; ask it again and give the
+    // new one the chosen path.
+    g_free(d->app->preset_destination);
+    d->app->preset_destination = g_strdup(path);
+    request_download_again(d->url);
+    decision_free(d);
+}
+
+static void start_save_dialog(DownloadDecision *d) {
+    save_dialog_run(d->app, "Save File", d->name, download_initial_dir(d->app),
+                    d->app->settings->remember_download_folder, on_download_save_chosen, d);
+}
+
+static void pending_proceed(PendingDownload *p) {
+    App *app = p->app;
+    const char *dir = download_initial_dir(app);
+    g_mkdir_with_parents(dir, 0700);
+    char *destination = downloads_unique_path(dir, p->name);
+    finalize_download(p, destination);
+    g_free(destination);
+}
+
+static DownloadDecision *take_decision_from_dialog(GtkButton *button) {
+    GtkWidget *dlg = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_WINDOW);
+    if (dlg == NULL) return NULL;
+    DownloadDecision *d = g_object_get_data(G_OBJECT(dlg), "decision");
+    g_object_set_data(G_OBJECT(dlg), "decision", NULL);
+    return d;
+}
+
+static void on_dup_again(GtkButton *button, gpointer data) {
+    (void)data;
+    GtkWidget *dlg = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_WINDOW);
+    DownloadDecision *d = take_decision_from_dialog(button);
+    if (dlg) gtk_window_destroy(GTK_WINDOW(dlg));
+    if (d == NULL) return;
+    g_free(d->app->skip_duplicate_url);
+    d->app->skip_duplicate_url = g_strdup(d->url);
+    request_download_again(d->url);
+    decision_free(d);
+}
+
+static void on_dup_show(GtkButton *button, gpointer data) {
+    (void)data;
+    GtkWidget *dlg = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_WINDOW);
+    DownloadDecision *d = take_decision_from_dialog(button);
+    if (dlg) gtk_window_destroy(GTK_WINDOW(dlg));
+    if (d != NULL) {
+        if (d->path) {
+            DownloadItem probe = {0};
+            probe.info.path = d->path;
+            show_download_in_folder(&probe);
+            probe.info.path = NULL;
+        }
+        decision_free(d);
+    }
+}
+
+static void on_dup_cancel(GtkButton *button, gpointer data) {
+    (void)data;
+    GtkWidget *dlg = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_WINDOW);
+    DownloadDecision *d = take_decision_from_dialog(button);
+    if (dlg) gtk_window_destroy(GTK_WINDOW(dlg));
+    decision_free(d);
+}
+
+static void show_duplicate_dialog(DownloadDecision *d) {
+    App *app = d->app;
+    GtkWidget *dlg = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(dlg), "Download Again?");
+    gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 400, -1);
+    g_object_set_data(G_OBJECT(dlg), "decision", d);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_top(box, 16);
+    gtk_widget_set_margin_bottom(box, 16);
+    gtk_widget_set_margin_start(box, 16);
+    gtk_widget_set_margin_end(box, 16);
+    char *msg = g_strdup_printf("Download \xe2\x80\x9c%s\xe2\x80\x9d again?", d->name);
+    GtkWidget *label = gtk_label_new(msg);
+    g_free(msg);
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_box_append(GTK_BOX(box), label);
+    char *dir = g_path_get_dirname(d->path ? d->path : "");
+    char *where = g_strdup_printf("It is already in %s.", dir);
+    g_free(dir);
+    GtkWidget *hint = gtk_label_new(where);
+    g_free(where);
+    gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+    gtk_widget_add_css_class(hint, "hint");
+    gtk_box_append(GTK_BOX(box), hint);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *again = gtk_button_new_with_label("Download Again");
+    GtkWidget *show = gtk_button_new_with_label("Show in Folder");
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect(again, "clicked", G_CALLBACK(on_dup_again), NULL);
+    g_signal_connect(show, "clicked", G_CALLBACK(on_dup_show), NULL);
+    g_signal_connect(cancel, "clicked", G_CALLBACK(on_dup_cancel), NULL);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), show);
+    gtk_box_append(GTK_BOX(buttons), again);
+    gtk_box_append(GTK_BOX(box), buttons);
+    gtk_window_set_child(GTK_WINDOW(dlg), box);
+    gtk_window_present(GTK_WINDOW(dlg));
 }
 
 static void on_download_started(GObject *source, WebKitDownload *download, gpointer data) {
     (void)source;
     App *app = data;
     const char *name = NULL;
+    char *uri = NULL;
     WebKitURIResponse *response = webkit_download_get_response(download);
-    if (response) name = webkit_uri_response_get_suggested_filename(response);
+    if (response) {
+        const char *response_uri = webkit_uri_response_get_uri(response);
+        if (response_uri) uri = g_strdup(response_uri);
+        name = webkit_uri_response_get_suggested_filename(response);
+    }
+    if (uri == NULL) {
+        WebKitURIRequest *request = webkit_download_get_request(download);
+        if (request) uri = g_strdup(webkit_uri_request_get_uri(request));
+    }
     char *derived = NULL;
     if (name == NULL || name[0] == '\0') {
-        WebKitURIRequest *request = webkit_download_get_request(download);
-        const char *uri = request ? webkit_uri_request_get_uri(request) : NULL;
         GUri *parsed = uri ? g_uri_parse(uri, G_URI_FLAGS_NONE, NULL) : NULL;
         const char *path = parsed ? g_uri_get_path(parsed) : NULL;
         const char *base = path ? strrchr(path, '/') : NULL;
@@ -3447,25 +4133,68 @@ static void on_download_started(GObject *source, WebKitDownload *download, gpoin
         if (parsed) g_uri_unref(parsed);
         name = derived;
     }
-    const char *docs = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
-    if (docs == NULL) docs = g_get_home_dir();
-    g_mkdir_with_parents(docs, 0700);
-    char *destination = unique_download_path(docs, name);
-    webkit_download_set_destination(download, destination);
-
-    DownloadItem *item = g_new0(DownloadItem, 1);
-    item->app = app;
-    item->download = download;
-    item->name = g_strdup(name);
-    item->path = g_strdup(destination);
-    g_ptr_array_add(app->downloads, item);
-    g_signal_connect(download, "received-data", G_CALLBACK(on_download_received), item);
-    g_signal_connect(download, "finished", G_CALLBACK(on_download_finished), item);
-    g_signal_connect(download, "failed", G_CALLBACK(on_download_failed), item);
-
-    g_free(destination);
+    PendingDownload *p = g_new0(PendingDownload, 1);
+    p->app = app;
+    p->download = g_object_ref(download);
+    p->url = g_strdup(uri ? uri : "");
+    p->name = g_path_get_basename(name && name[0] ? name : "download");
+    if (p->name == NULL || p->name[0] == '\0') {
+        g_free(p->name);
+        p->name = g_strdup("download");
+    }
     g_free(derived);
-    if (app->panel_mode == PANEL_DOWNLOADS) render_panel(app);
+    g_free(uri);
+
+    // The save dialog or duplicate question was answered: the new transfer
+    // gets the chosen path, or skips the duplicate question once.
+    if (app->preset_destination != NULL) {
+        char *destination = g_strdup(app->preset_destination);
+        g_clear_pointer(&app->preset_destination, g_free);
+        finalize_download(p, destination);
+        g_free(destination);
+        return;
+    }
+    if (app->skip_duplicate_url != NULL && g_strcmp0(app->skip_duplicate_url, p->url) == 0) {
+        g_clear_pointer(&app->skip_duplicate_url, g_free);
+        pending_proceed(p);
+        return;
+    }
+
+    if (app->settings->ask_where_to_save) {
+        DownloadDecision *d = g_new0(DownloadDecision, 1);
+        d->app = app;
+        d->url = g_strdup(p->url);
+        d->name = g_strdup(p->name);
+        pending_cancel(p);
+        start_save_dialog(d);
+        return;
+    }
+    if (app->settings->warn_download_duplicates) {
+        gboolean active_dup = FALSE;
+        DownloadInfo *existing = downloads_find_duplicate(app->downloads, p->url, &active_dup);
+        if (existing != NULL) {
+            if (active_dup) {
+                if (!(gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer)) &&
+                      app->panel_mode == PANEL_DOWNLOADS)) {
+                    toggle_panel(app, PANEL_DOWNLOADS);
+                }
+                char *msg = g_strdup_printf("Already downloading %s", existing->name);
+                panel_set_status(app, msg);
+                g_free(msg);
+                pending_cancel(p);
+                return;
+            }
+            DownloadDecision *d = g_new0(DownloadDecision, 1);
+            d->app = app;
+            d->url = g_strdup(p->url);
+            d->name = g_strdup(p->name);
+            d->path = g_strdup(existing->path);
+            pending_cancel(p);
+            show_duplicate_dialog(d);
+            return;
+        }
+    }
+    pending_proceed(p);
 }
 
 // ── ad and tracker blocking ─────────────────────────────────────────────────
@@ -3574,6 +4303,35 @@ static void on_restore_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     app->settings->restore_session = gtk_switch_get_active(GTK_SWITCH(sw));
     settings_save(app->settings);
     menu_refresh(app);
+}
+
+static void on_warn_duplicate_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->warn_download_duplicates = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+}
+
+static void on_ask_where_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->ask_where_to_save = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+}
+
+static void on_remember_folder_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->remember_download_folder = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+}
+
+static void on_always_show_downloads_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->always_show_downloads = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    update_downloads_button(app);
 }
 
 static void shortcuts_apply_accels(App *app) {
@@ -3854,6 +4612,9 @@ static GtkWidget *settings_label_row(const char *heading, const char *hint, GtkW
 }
 
 static GtkWidget *build_general_page(App *app) {
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(box, "settings-box");
 
@@ -3889,7 +4650,37 @@ static GtkWidget *build_general_page(App *app) {
     g_signal_connect(restore, "notify::active", G_CALLBACK(on_restore_switch), app);
     gtk_box_append(GTK_BOX(box),
                    settings_label_row("Restore tabs and spaces", "Bring back the last run's tabs when Search starts.", restore));
-    return box;
+
+    GtkWidget *warn_dup = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(warn_dup), app->settings->warn_download_duplicates);
+    g_signal_connect(warn_dup, "notify::active", G_CALLBACK(on_warn_duplicate_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Warn before downloading again",
+                                      "Ask before saving the same address a second time.", warn_dup));
+
+    GtkWidget *ask_where = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(ask_where), app->settings->ask_where_to_save);
+    g_signal_connect(ask_where, "notify::active", G_CALLBACK(on_ask_where_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Ask where to save each file",
+                                      "A save dialog for every download instead of the downloads folder.", ask_where));
+
+    GtkWidget *remember = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(remember), app->settings->remember_download_folder);
+    g_signal_connect(remember, "notify::active", G_CALLBACK(on_remember_folder_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Remember last folder",
+                                      "Start the save dialog in the folder picked last.", remember));
+
+    GtkWidget *always_dl = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(always_dl), app->settings->always_show_downloads);
+    g_signal_connect(always_dl, "notify::active", G_CALLBACK(on_always_show_downloads_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Always show downloads button",
+                                      "Keep the Downloads button in the sidebar even with an empty list.", always_dl));
+
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
 }
 
 static void on_bm_bar_switch(GObject *sw, GParamSpec *spec, gpointer data) {
@@ -5090,8 +5881,8 @@ static void on_uri_scheme(WebKitURISchemeRequest *request, gpointer data) {
     } else if (g_strcmp0(page, "downloads") == 0) {
         for (guint i = 0; i < app->downloads->len; i++) {
             DownloadItem *d = g_ptr_array_index(app->downloads, i);
-            links[i].title = d->name;
-            links[i].url = d->path;
+            links[i].title = d->info.name;
+            links[i].url = d->info.path;
         }
     }
     char *html = internal_page(page, links, count);
@@ -5869,6 +6660,11 @@ static void connect_download_signals(App *app) {
     }
 }
 
+static void on_downloads_button_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    toggle_panel(data, PANEL_DOWNLOADS);
+}
+
 static void on_activate(GtkApplication *gapp, gpointer data) {
     (void)data;
     App *app = g_new0(App, 1);
@@ -5876,7 +6672,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     app->spaces = g_ptr_array_new();
     app->pins = g_ptr_array_new();
     app->closed = g_ptr_array_new();
-    app->downloads = g_ptr_array_new();
+    app->downloads = g_ptr_array_new_with_free_func(download_item_free);
     app->switch_tabs = g_ptr_array_new();
     app->panel_mode = PANEL_NONE;
 
@@ -6016,6 +6812,15 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_widget_set_tooltip_text(newpriv, "New Private Tab (Ctrl+Shift+N)");
     g_signal_connect(newpriv, "clicked", G_CALLBACK(on_new_private_tab_clicked), app);
     gtk_box_append(GTK_BOX(column), newpriv);
+    GtkWidget *dl_btn = gtk_button_new_with_label("\xe2\xac\x87  Downloads");
+    gtk_widget_add_css_class(dl_btn, "downloads-button");
+    gtk_widget_set_halign(dl_btn, GTK_ALIGN_START);
+    gtk_widget_set_tooltip_text(dl_btn, "Show downloads (Ctrl+J)");
+    gtk_widget_set_focusable(dl_btn, FALSE);
+    gtk_widget_set_visible(dl_btn, FALSE);
+    g_signal_connect(dl_btn, "clicked", G_CALLBACK(on_downloads_button_clicked), app);
+    app->downloads_button = dl_btn;
+    gtk_box_append(GTK_BOX(column), dl_btn);
 
     GtkWidget *scrolled = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -6158,6 +6963,18 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     app->bookmark_panel_tools = tools;
     gtk_box_append(GTK_BOX(panel), tools);
 
+    app->panel_actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(app->panel_actions, "panel-actions");
+    gtk_widget_set_visible(app->panel_actions, FALSE);
+    gtk_box_append(GTK_BOX(panel), app->panel_actions);
+
+    app->panel_status = gtk_label_new("");
+    gtk_widget_add_css_class(app->panel_status, "panel-status");
+    gtk_label_set_xalign(GTK_LABEL(app->panel_status), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(app->panel_status), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_visible(app->panel_status, FALSE);
+    gtk_box_append(GTK_BOX(panel), app->panel_status);
+
     app->panel_rows = GTK_LIST_BOX(gtk_list_box_new());
     gtk_widget_add_css_class(GTK_WIDGET(app->panel_rows), "panel-rows");
     gtk_list_box_set_selection_mode(app->panel_rows, GTK_SELECTION_NONE);
@@ -6264,6 +7081,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     g_signal_connect(app->add_space_button, "clicked", G_CALLBACK(on_add_space_clicked), app);
     gtk_box_append(GTK_BOX(app->spaces_box), app->add_space_button);
     open_startup_urls(app);
+    update_downloads_button(app);
     menu_apply_sidebar(app);
     render_bookmarks_bar(app);
     menu_register_actions(app);
