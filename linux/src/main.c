@@ -12,6 +12,7 @@
 #include "secrets.h"
 #include "internal.h"
 #include "zoom.h"
+#include "sites.h"
 #include "menu.h"
 #include "shortcuts.h"
 #include "privacy.h"
@@ -176,8 +177,10 @@ struct App {
     char *peek_js;
     GtkWidget *add_space_button;
     Hides *hides;
+    Sites *sites;
     Secrets *secrets;
     ZoomLevels *zooms;
+    GtkWidget *site_button; // info button beside the address field
 
     // The "Sign in as" bar above a saved login form
     GtkWidget *fill_revealer;
@@ -271,6 +274,15 @@ static void shortcuts_apply_accels(App *app);
 static void install_content_scripts(App *app, Tab *tab);
 static void apply_peek_modifier(App *app);
 static void open_hidden_dialog(App *app);
+static const char *site_permission_title(SitePermission permission);
+static const char *site_decision_title(SiteDecision decision);
+static void open_site_card(App *app, const char *host);
+static void open_site_card_active(App *app);
+static void on_site_button_clicked(GtkButton *button, gpointer data);
+static void apply_adblock_for_uri(App *app, Tab *tab, const char *uri);
+static void apply_adblock_to_tab(App *app, Tab *tab);
+static void apply_adblock_to_host(App *app, const char *host, gboolean reload);
+static void refresh_hide_rules_for_host(App *app, const char *host);
 static gboolean shortcut_combo_from_event(guint keyval, GdkModifierType state, KeyCombo *out);
 
 typedef void (*BmPromptCb)(App *app, const char *text, const char *key);
@@ -332,6 +344,22 @@ static const char *tab_url(Tab *tab) {
     if (tab->pending_uri && tab->pending_uri[0]) return tab->pending_uri;
     const char *uri = webkit_web_view_get_uri(WEBKIT_WEB_VIEW(tab->view));
     return uri && uri[0] ? uri : NULL;
+}
+
+// The info button beside the field applies to the site of the active tab.
+static void update_site_button(App *app) {
+    if (app == NULL || app->site_button == NULL) return;
+    char *host = app->active != NULL ? host_of(tab_url(app->active)) : NULL;
+    gboolean have = host != NULL && host[0] != '\0';
+    gtk_widget_set_sensitive(app->site_button, have);
+    if (have) {
+        char *tip = g_strdup_printf("Site settings for %s", host);
+        gtk_widget_set_tooltip_text(app->site_button, tip);
+        g_free(tip);
+    } else {
+        gtk_widget_set_tooltip_text(app->site_button, "Site settings");
+    }
+    g_free(host);
 }
 
 // ── window title, spaces, column ────────────────────────────────────────────
@@ -565,6 +593,7 @@ static void on_view_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpo
     App *app = tab->app;
     if (event == WEBKIT_LOAD_STARTED) {
         tab->reader = FALSE;
+        apply_adblock_to_tab(app, tab);
         apply_hide_rules(tab);
         if (tab == app->active && app->fill_revealer &&
             gtk_revealer_get_reveal_child(GTK_REVEALER(app->fill_revealer))) {
@@ -976,9 +1005,8 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     g_object_ref_sink(tab->view); // the tab owns one reference; parents hold their own
     WebKitSettings *settings = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(tab->view));
     webkit_settings_set_enable_developer_extras(settings, FALSE);
-    if (app->settings->block_ads && app->filter != NULL) {
-        webkit_user_content_manager_add_filter(webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view)),
-                                               app->filter);
+    if (app->filter != NULL) {
+        apply_adblock_for_uri(app, tab, uri);
     }
     g_object_set_data(G_OBJECT(tab->view), "tab", tab);
     char *stack_name = g_strdup_printf("tab-%u", ++app->tab_seq);
@@ -4199,16 +4227,45 @@ static void on_download_started(GObject *source, WebKitDownload *download, gpoin
 
 // ── ad and tracker blocking ─────────────────────────────────────────────────
 
+// The filter is installed per view rather than per host, so it is taken off
+// and added again whenever the tab reaches a host with its own setting.
+static void apply_adblock_for_uri(App *app, Tab *tab, const char *uri) {
+    if (app == NULL || tab == NULL || app->filter == NULL) return;
+    WebKitUserContentManager *manager =
+        webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view));
+    webkit_user_content_manager_remove_all_filters(manager);
+    char *host = host_of(uri);
+    gboolean blocked = sites_adblock(app->sites, host, app->settings->block_ads);
+    g_free(host);
+    if (blocked) webkit_user_content_manager_add_filter(manager, app->filter);
+}
+
+static void apply_adblock_to_tab(App *app, Tab *tab) {
+    apply_adblock_for_uri(app, tab, tab_url(tab));
+}
+
+static void apply_adblock_to_host(App *app, const char *host, gboolean reload) {
+    if (app == NULL || host == NULL) return;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            char *tab_host = host_of(tab_url(tab));
+            gboolean same = tab_host != NULL && strcmp(tab_host, host) == 0;
+            g_free(tab_host);
+            if (!same) continue;
+            apply_adblock_to_tab(app, tab);
+            if (reload) webkit_web_view_reload(WEBKIT_WEB_VIEW(tab->view));
+        }
+    }
+}
+
 static void add_filter_to_all_views(App *app) {
     if (app->filter == NULL) return;
     for (guint i = 0; i < app->spaces->len; i++) {
         Space *space = g_ptr_array_index(app->spaces, i);
         for (guint j = 0; j < space->tabs->len; j++) {
-            Tab *tab = g_ptr_array_index(space->tabs, j);
-            WebKitUserContentManager *manager =
-                webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view));
-            webkit_user_content_manager_remove_all_filters(manager);
-            if (app->settings->block_ads) webkit_user_content_manager_add_filter(manager, app->filter);
+            apply_adblock_to_tab(app, g_ptr_array_index(space->tabs, j));
         }
     }
 }
@@ -4218,11 +4275,7 @@ static void apply_block_ads(App *app) {
     for (guint i = 0; i < app->spaces->len; i++) {
         Space *space = g_ptr_array_index(app->spaces, i);
         for (guint j = 0; j < space->tabs->len; j++) {
-            Tab *tab = g_ptr_array_index(space->tabs, j);
-            WebKitUserContentManager *manager =
-                webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view));
-            webkit_user_content_manager_remove_all_filters(manager);
-            if (app->settings->block_ads) webkit_user_content_manager_add_filter(manager, app->filter);
+            apply_adblock_to_tab(app, g_ptr_array_index(space->tabs, j));
         }
     }
 }
@@ -4374,6 +4427,7 @@ typedef struct {
     GtkWidget *window;
     GtkWidget *space_drop;
     GtkWidget *peek_drop;
+    GtkWidget *sites_box; // rows in Settings › Site permissions
     GArray *rows; // ShortcutRow
     gboolean updating; // set while refresh() fills the widgets back in
 } SettingsUi;
@@ -4848,6 +4902,97 @@ static GtkWidget *build_keyboard_page(SettingsUi *ui) {
     return scroll;
 }
 
+// ── settings: Site permissions ──────────────────────────────────────────────
+
+static void settings_sites_refresh(SettingsUi *ui);
+
+static void on_site_exception_reset(GtkButton *button, gpointer data) {
+    SettingsUi *ui = data;
+    const char *host = g_object_get_data(G_OBJECT(button), "site-host");
+    if (host == NULL) return;
+    char *host_copy = g_strdup(host);
+    gboolean had_adblock = sites_adblock_overridden(ui->app->sites, host_copy, NULL);
+    sites_reset_host(ui->app->sites, host_copy);
+    if (had_adblock) apply_adblock_to_host(ui->app, host_copy, TRUE);
+    g_free(host_copy);
+    settings_sites_refresh(ui);
+}
+
+static void settings_sites_refresh(SettingsUi *ui) {
+    if (ui == NULL || ui->sites_box == NULL) return;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(ui->sites_box)) != NULL) {
+        gtk_box_remove(GTK_BOX(ui->sites_box), child);
+    }
+    GPtrArray *entries = sites_entries(ui->app->sites);
+    if (entries->len == 0) {
+        GtkWidget *empty = gtk_label_new("No site exceptions yet.");
+        gtk_label_set_xalign(GTK_LABEL(empty), 0.0f);
+        gtk_widget_add_css_class(empty, "hint");
+        gtk_box_append(GTK_BOX(ui->sites_box), empty);
+    }
+    for (guint i = 0; i < entries->len; i++) {
+        SiteEntry *entry = g_ptr_array_index(entries, i);
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_widget_add_css_class(row, "site-permission-row");
+        GtkWidget *texts = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_widget_set_hexpand(texts, TRUE);
+        GtkWidget *host_label = gtk_label_new(entry->host);
+        gtk_label_set_xalign(GTK_LABEL(host_label), 0.0f);
+        gtk_widget_add_css_class(host_label, "heading");
+        GString *summary = g_string_new(NULL);
+        for (guint p = 0; p < SITE_PERMISSION_COUNT; p++) {
+            if (entry->permissions[p] == SITE_DECISION_ASK) continue;
+            if (summary->len > 0) g_string_append(summary, " · ");
+            g_string_append_printf(summary, "%s: %s",
+                                   site_permission_title((SitePermission)p),
+                                   site_decision_title(entry->permissions[p]));
+        }
+        if (entry->has_adblock) {
+            if (summary->len > 0) g_string_append(summary, " · ");
+            g_string_append_printf(summary, "Ad blocking: %s", entry->adblock ? "On" : "Off");
+        }
+        if (summary->len == 0) g_string_append(summary, "No exceptions");
+        GtkWidget *summary_label = gtk_label_new(summary->str);
+        g_string_free(summary, TRUE);
+        gtk_label_set_xalign(GTK_LABEL(summary_label), 0.0f);
+        gtk_label_set_wrap(GTK_LABEL(summary_label), TRUE);
+        gtk_widget_add_css_class(summary_label, "hint");
+        gtk_box_append(GTK_BOX(texts), host_label);
+        gtk_box_append(GTK_BOX(texts), summary_label);
+        GtkWidget *reset = gtk_button_new_with_label("Reset");
+        g_object_set_data_full(G_OBJECT(reset), "site-host", g_strdup(entry->host), g_free);
+        g_signal_connect(reset, "clicked", G_CALLBACK(on_site_exception_reset), ui);
+        gtk_box_append(GTK_BOX(row), texts);
+        gtk_box_append(GTK_BOX(row), reset);
+        gtk_box_append(GTK_BOX(ui->sites_box), row);
+    }
+    sites_entries_free(entries);
+}
+
+static GtkWidget *build_sites_page(SettingsUi *ui) {
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
+    GtkWidget *heading = gtk_label_new("Site permissions");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "heading");
+    gtk_box_append(GTK_BOX(box), heading);
+    GtkWidget *hint = gtk_label_new("Sites with saved permission decisions or a tracker-blocking "
+                                    "exception. Saved in ~/.config/search-linux/sites.ini.");
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
+    gtk_widget_add_css_class(hint, "hint");
+    gtk_box_append(GTK_BOX(box), hint);
+    ui->sites_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_margin_top(ui->sites_box, 8);
+    gtk_box_append(GTK_BOX(box), ui->sites_box);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
 static void open_settings(App *app) {
     if (app->settings_window) {
         gtk_window_present(GTK_WINDOW(app->settings_window));
@@ -4881,6 +5026,7 @@ static void open_settings(App *app) {
     gtk_stack_add_titled(GTK_STACK(stack), build_general_page(app), "general", "General");
     gtk_stack_add_titled(GTK_STACK(stack), build_bookmarks_page(app), "bookmarks", "Bookmarks");
     gtk_stack_add_titled(GTK_STACK(stack), build_keyboard_page(ui), "keyboard", "Keyboard & Mouse");
+    gtk_stack_add_titled(GTK_STACK(stack), build_sites_page(ui), "sites", "Site permissions");
     gtk_box_append(GTK_BOX(outer), stack);
 
     GtkWidget *close = gtk_button_new_with_label("Close");
@@ -4893,6 +5039,7 @@ static void open_settings(App *app) {
 
     gtk_window_set_child(GTK_WINDOW(dlg), outer);
     settings_ui_refresh(ui);
+    settings_sites_refresh(ui);
     gtk_window_present(GTK_WINDOW(dlg));
 }
 
@@ -5208,6 +5355,24 @@ static void apply_css_now(Tab *tab) {
     g_free(js);
 }
 
+// Puts the rules and the live style sheet back in step on every open tab of
+// one host (after a rule is edited, removed or a site card change).
+static void refresh_hide_rules_for_host(App *app, const char *host) {
+    if (app == NULL || host == NULL) return;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            char *tab_host = host_of(tab_url(tab));
+            gboolean same = tab_host != NULL && strcmp(tab_host, host) == 0;
+            g_free(tab_host);
+            if (!same) continue;
+            apply_hide_rules(tab);
+            apply_css_now(tab);
+        }
+    }
+}
+
 // ── Hidden on This Site: what the hide picker saved for the page's host ─────
 
 typedef struct {
@@ -5257,18 +5422,7 @@ static void on_hidden_remove_clicked(GtkButton *button, gpointer data) {
     if (ui->app->active != NULL && ui->app->active->is_private) return;
     hides_remove(ui->app->hides, ui->host, selector);
     // Take the rule out of every open tab of that host, live.
-    for (guint i = 0; i < ui->app->spaces->len; i++) {
-        Space *space = g_ptr_array_index(ui->app->spaces, i);
-        for (guint j = 0; j < space->tabs->len; j++) {
-            Tab *tab = g_ptr_array_index(space->tabs, j);
-            char *host = host_of(tab_url(tab));
-            gboolean same = host != NULL && strcmp(host, ui->host) == 0;
-            g_free(host);
-            if (!same) continue;
-            apply_hide_rules(tab);
-            apply_css_now(tab);
-        }
-    }
+    refresh_hide_rules_for_host(ui->app, ui->host);
     hidden_dialog_fill(ui);
 }
 
@@ -5335,6 +5489,437 @@ static void open_hidden_dialog(App *app) {
     gtk_window_set_child(GTK_WINDOW(win), outer);
     hidden_dialog_fill(ui);
     gtk_window_present(GTK_WINDOW(win));
+}
+
+// ── Site card: per-site settings, permissions, hidden rules and site data ───
+
+static const char *site_permission_title(SitePermission permission) {
+    switch (permission) {
+    case SITE_PERMISSION_MEDIA: return "Camera & microphone";
+    case SITE_PERMISSION_NOTIFICATION: return "Notifications";
+    case SITE_PERMISSION_COUNT: break;
+    }
+    return "";
+}
+
+static const char *site_decision_title(SiteDecision decision) {
+    switch (decision) {
+    case SITE_DECISION_ALLOW: return "Allowed";
+    case SITE_DECISION_DENY: return "Blocked";
+    case SITE_DECISION_ASK: break;
+    }
+    return "Ask every time";
+}
+
+typedef struct {
+    App *app;
+    char *host;
+    GtkWidget *window;
+    GtkWidget *adblock_switch;
+    GtkWidget *perm_state[SITE_PERMISSION_COUNT];
+    GtkWidget *perm_reset[SITE_PERMISSION_COUNT];
+    GtkWidget *hidden_heading;
+    GtkWidget *hidden_list;
+    GtkWidget *hidden_status;
+    GtkWidget *data_status;
+    gboolean updating;
+} SiteCardUi;
+
+static void site_card_fill_hidden(SiteCardUi *ui);
+
+static GtkWidget *site_card_section(const char *title) {
+    GtkWidget *label = gtk_label_new(title);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_widget_add_css_class(label, "heading");
+    gtk_widget_add_css_class(label, "site-card-section");
+    gtk_widget_set_margin_top(label, 14);
+    return label;
+}
+
+static GtkWidget *site_card_hint(const char *text) {
+    GtkWidget *label = gtk_label_new(text);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_widget_add_css_class(label, "hint");
+    return label;
+}
+
+static void site_card_refresh_permissions(SiteCardUi *ui) {
+    for (guint i = 0; i < SITE_PERMISSION_COUNT; i++) {
+        SiteDecision decision = sites_permission(ui->app->sites, ui->host, (SitePermission)i);
+        gtk_label_set_text(GTK_LABEL(ui->perm_state[i]), site_decision_title(decision));
+        gtk_widget_set_sensitive(ui->perm_reset[i], decision != SITE_DECISION_ASK);
+    }
+}
+
+static void on_site_permission_clicked(GtkButton *button, gpointer data) {
+    SiteCardUi *ui = data;
+    SitePermission permission = (SitePermission)GPOINTER_TO_INT(
+        g_object_get_data(G_OBJECT(button), "site-permission"));
+    SiteDecision decision = (SiteDecision)GPOINTER_TO_INT(
+        g_object_get_data(G_OBJECT(button), "site-decision"));
+    sites_set_permission(ui->app->sites, ui->host, permission, decision);
+    site_card_refresh_permissions(ui);
+}
+
+static void on_site_reset_permissions(GtkButton *button, gpointer data) {
+    (void)button;
+    SiteCardUi *ui = data;
+    sites_reset_permissions(ui->app->sites, ui->host);
+    site_card_refresh_permissions(ui);
+}
+
+static void on_site_adblock_changed(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    SiteCardUi *ui = data;
+    if (ui->updating) return;
+    gboolean active = gtk_switch_get_active(GTK_SWITCH(sw));
+    sites_set_adblock(ui->app->sites, ui->host, active);
+    apply_adblock_to_host(ui->app, ui->host, TRUE);
+}
+
+static void site_card_save_selector(SiteCardUi *ui, const char *old_selector, const char *text) {
+    char *next = g_strdup(text != NULL ? text : "");
+    g_strstrip(next);
+    if (next[0] == '\0') {
+        gtk_label_set_text(GTK_LABEL(ui->hidden_status), "Enter a CSS selector.");
+        g_free(next);
+        return;
+    }
+    if (g_strcmp0(old_selector, next) == 0) {
+        gtk_label_set_text(GTK_LABEL(ui->hidden_status), "");
+        g_free(next);
+        return;
+    }
+    if (!hides_replace(ui->app->hides, ui->host, old_selector, next)) {
+        gtk_label_set_text(GTK_LABEL(ui->hidden_status),
+                           "That selector is already hidden or could not be changed.");
+        g_free(next);
+        return;
+    }
+    g_free(next);
+    gtk_label_set_text(GTK_LABEL(ui->hidden_status), "");
+    refresh_hide_rules_for_host(ui->app, ui->host);
+    site_card_fill_hidden(ui);
+}
+
+static void on_site_hidden_save(GtkButton *button, gpointer data) {
+    SiteCardUi *ui = data;
+    const char *old_selector = g_object_get_data(G_OBJECT(button), "old-selector");
+    GtkWidget *entry = g_object_get_data(G_OBJECT(button), "selector-entry");
+    if (old_selector == NULL || entry == NULL) return;
+    site_card_save_selector(ui, old_selector, gtk_editable_get_text(GTK_EDITABLE(entry)));
+}
+
+static void on_site_hidden_entry_activate(GtkEntry *entry, gpointer data) {
+    SiteCardUi *ui = data;
+    const char *old_selector = g_object_get_data(G_OBJECT(entry), "old-selector");
+    if (old_selector == NULL) return;
+    site_card_save_selector(ui, old_selector, gtk_editable_get_text(GTK_EDITABLE(entry)));
+}
+
+static void on_site_hidden_remove(GtkButton *button, gpointer data) {
+    SiteCardUi *ui = data;
+    const char *selector = g_object_get_data(G_OBJECT(button), "old-selector");
+    if (selector == NULL) return;
+    if (!hides_remove(ui->app->hides, ui->host, selector)) return;
+    gtk_label_set_text(GTK_LABEL(ui->hidden_status), "");
+    refresh_hide_rules_for_host(ui->app, ui->host);
+    site_card_fill_hidden(ui);
+}
+
+static void site_card_fill_hidden(SiteCardUi *ui) {
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(ui->hidden_list)) != NULL) {
+        gtk_box_remove(GTK_BOX(ui->hidden_list), child);
+    }
+    GPtrArray *selectors = hides_list(ui->app->hides, ui->host);
+    char *heading = g_strdup_printf("Hidden on this site (%u)", selectors->len);
+    gtk_label_set_text(GTK_LABEL(ui->hidden_heading), heading);
+    g_free(heading);
+    if (selectors->len == 0) {
+        GtkWidget *empty = gtk_label_new("Nothing is hidden on this site.");
+        gtk_label_set_xalign(GTK_LABEL(empty), 0.0f);
+        gtk_widget_add_css_class(empty, "hint");
+        gtk_box_append(GTK_BOX(ui->hidden_list), empty);
+    }
+    for (guint i = 0; i < selectors->len; i++) {
+        const char *selector = g_ptr_array_index(selectors, i);
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        GtkWidget *entry = gtk_entry_new();
+        gtk_widget_set_hexpand(entry, TRUE);
+        gtk_editable_set_text(GTK_EDITABLE(entry), selector);
+        g_object_set_data_full(G_OBJECT(entry), "old-selector", g_strdup(selector), g_free);
+        g_signal_connect(entry, "activate", G_CALLBACK(on_site_hidden_entry_activate), ui);
+        GtkWidget *save = gtk_button_new_with_label("Save");
+        g_object_set_data_full(G_OBJECT(save), "old-selector", g_strdup(selector), g_free);
+        g_object_set_data(G_OBJECT(save), "selector-entry", entry);
+        g_signal_connect(save, "clicked", G_CALLBACK(on_site_hidden_save), ui);
+        GtkWidget *remove = gtk_button_new_with_label("Show Again");
+        g_object_set_data_full(G_OBJECT(remove), "old-selector", g_strdup(selector), g_free);
+        g_signal_connect(remove, "clicked", G_CALLBACK(on_site_hidden_remove), ui);
+        gtk_box_append(GTK_BOX(row), entry);
+        gtk_box_append(GTK_BOX(row), save);
+        gtk_box_append(GTK_BOX(row), remove);
+        gtk_box_append(GTK_BOX(ui->hidden_list), row);
+    }
+    hides_selectors_free(selectors);
+}
+
+#define SITE_DATA_TYPES                                                          \
+    (WEBKIT_WEBSITE_DATA_COOKIES | WEBKIT_WEBSITE_DATA_LOCAL_STORAGE |           \
+     WEBKIT_WEBSITE_DATA_SESSION_STORAGE | WEBKIT_WEBSITE_DATA_INDEXEDDB_DATABASES | \
+     WEBKIT_WEBSITE_DATA_SERVICE_WORKER_REGISTRATIONS | WEBKIT_WEBSITE_DATA_MEMORY_CACHE | \
+     WEBKIT_WEBSITE_DATA_DISK_CACHE | WEBKIT_WEBSITE_DATA_DOM_CACHE)
+
+typedef struct {
+    App *app;
+    char *host;
+    GtkLabel *status;
+    GList *websites;
+} SiteDataCtx;
+
+static void site_data_ctx_free(SiteDataCtx *ctx) {
+    if (ctx == NULL) return;
+    if (ctx->websites != NULL) {
+        g_list_free_full(ctx->websites, (GDestroyNotify)webkit_website_data_unref);
+    }
+    if (ctx->status != NULL) g_object_unref(ctx->status);
+    g_free(ctx->host);
+    g_free(ctx);
+}
+
+static void site_data_status(SiteDataCtx *ctx, const char *text) {
+    if (ctx->status != NULL) gtk_label_set_text(ctx->status, text);
+}
+
+static gboolean site_data_name_matches(const char *name, const char *host) {
+    if (name == NULL || host == NULL || host[0] == '\0') return FALSE;
+    while (name[0] == '.') name++;
+    if (g_ascii_strcasecmp(name, host) == 0) return TRUE;
+    // A cookie or storage entry for a subdomain of the host.
+    gsize nlen = strlen(name), hlen = strlen(host);
+    if (nlen > hlen + 1 && name[nlen - hlen - 1] == '.' &&
+        g_ascii_strcasecmp(name + nlen - hlen, host) == 0)
+        return TRUE;
+    return FALSE;
+}
+
+static void on_site_data_removed(GObject *source, GAsyncResult *res, gpointer data) {
+    SiteDataCtx *ctx = data;
+    GError *error = NULL;
+    gboolean ok = webkit_website_data_manager_remove_finish(
+        WEBKIT_WEBSITE_DATA_MANAGER(source), res, &error);
+    if (error != NULL) g_error_free(error);
+    if (ok) {
+        char *msg = g_strdup_printf("Cleared cookies, storage and cache for %s.", ctx->host);
+        site_data_status(ctx, msg);
+        g_free(msg);
+    } else {
+        site_data_status(ctx, "Could not clear site data.");
+    }
+    site_data_ctx_free(ctx);
+}
+
+static void on_site_data_fetched(GObject *source, GAsyncResult *res, gpointer data) {
+    SiteDataCtx *ctx = data;
+    WebKitWebsiteDataManager *manager = WEBKIT_WEBSITE_DATA_MANAGER(source);
+    GError *error = NULL;
+    GList *items = webkit_website_data_manager_fetch_finish(manager, res, &error);
+    if (error != NULL) {
+        g_error_free(error);
+        site_data_status(ctx, "Could not read site data.");
+        site_data_ctx_free(ctx);
+        return;
+    }
+    for (GList *l = items; l != NULL; l = l->next) {
+        WebKitWebsiteData *item = l->data;
+        if (site_data_name_matches(webkit_website_data_get_name(item), ctx->host)) {
+            ctx->websites = g_list_prepend(ctx->websites, webkit_website_data_ref(item));
+        }
+    }
+    g_list_free_full(items, (GDestroyNotify)webkit_website_data_unref);
+    if (ctx->websites == NULL) {
+        char *msg = g_strdup_printf("No stored cookies or storage for %s.", ctx->host);
+        site_data_status(ctx, msg);
+        g_free(msg);
+        site_data_ctx_free(ctx);
+        return;
+    }
+    webkit_website_data_manager_remove(manager, SITE_DATA_TYPES, ctx->websites, NULL,
+                                       on_site_data_removed, ctx);
+}
+
+static void on_site_clear_data(GtkButton *button, gpointer data) {
+    (void)button;
+    SiteCardUi *ui = data;
+    WebKitNetworkSession *session = webkit_network_session_get_default();
+    WebKitWebsiteDataManager *manager =
+        session != NULL ? webkit_network_session_get_website_data_manager(session) : NULL;
+    if (manager == NULL) {
+        gtk_label_set_text(GTK_LABEL(ui->data_status), "Could not reach the website data manager.");
+        return;
+    }
+    SiteDataCtx *ctx = g_new0(SiteDataCtx, 1);
+    ctx->app = ui->app;
+    ctx->host = g_strdup(ui->host);
+    ctx->status = GTK_LABEL(g_object_ref(ui->data_status));
+    gtk_label_set_text(GTK_LABEL(ui->data_status), "Clearing site data…");
+    webkit_website_data_manager_fetch(manager, SITE_DATA_TYPES, NULL, on_site_data_fetched, ctx);
+}
+
+static void on_site_card_close_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    gtk_window_destroy(GTK_WINDOW(data));
+}
+
+static void on_site_card_closed(GtkWindow *window, gpointer data) {
+    (void)window;
+    SiteCardUi *ui = data;
+    g_free(ui->host);
+    g_free(ui);
+}
+
+static void open_site_card(App *app, const char *host) {
+    if (app == NULL || host == NULL || host[0] == '\0') return;
+    SiteCardUi *ui = g_new0(SiteCardUi, 1);
+    ui->app = app;
+    ui->host = g_strdup(host);
+
+    GtkWidget *win = gtk_window_new();
+    ui->window = win;
+    gtk_window_set_title(GTK_WINDOW(win), "Site Settings");
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 560, 640);
+    g_signal_connect(win, "destroy", G_CALLBACK(on_site_card_closed), ui);
+
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_add_css_class(box, "settings-box");
+    gtk_widget_add_css_class(box, "site-card");
+
+    char *title = g_strdup_printf("Site settings for %s", host);
+    GtkWidget *heading = gtk_label_new(title);
+    g_free(title);
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(heading), TRUE);
+    gtk_widget_add_css_class(heading, "heading");
+    gtk_widget_add_css_class(heading, "site-card-host");
+    gtk_box_append(GTK_BOX(box), heading);
+    gtk_box_append(GTK_BOX(box),
+                   site_card_hint("Saved in ~/.config/search-linux/sites.ini. "
+                                  "Changes apply to open tabs right away."));
+
+    // Trackers and ads, per site.
+    gtk_box_append(GTK_BOX(box), site_card_section("Trackers and ads"));
+    GtkWidget *ads_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    GtkWidget *ads_label = gtk_label_new("Block trackers and ads on this site");
+    gtk_label_set_xalign(GTK_LABEL(ads_label), 0.0f);
+    gtk_widget_set_hexpand(ads_label, TRUE);
+    ui->adblock_switch = gtk_switch_new();
+    ui->updating = TRUE;
+    gtk_switch_set_active(GTK_SWITCH(ui->adblock_switch),
+                          sites_adblock(app->sites, host, app->settings->block_ads));
+    ui->updating = FALSE;
+    g_signal_connect(ui->adblock_switch, "notify::active", G_CALLBACK(on_site_adblock_changed), ui);
+    gtk_box_append(GTK_BOX(ads_row), ads_label);
+    gtk_box_append(GTK_BOX(ads_row), ui->adblock_switch);
+    gtk_box_append(GTK_BOX(box), ads_row);
+    gtk_box_append(GTK_BOX(box), site_card_hint("Off disables the tracker filter for this host only."));
+
+    // Permissions.
+    gtk_box_append(GTK_BOX(box), site_card_section("Permissions"));
+    gtk_box_append(GTK_BOX(box), site_card_hint("Decisions are remembered for this site. "
+                                               "Reset goes back to asking every time."));
+    for (guint i = 0; i < SITE_PERMISSION_COUNT; i++) {
+        SitePermission permission = (SitePermission)i;
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        GtkWidget *name = gtk_label_new(site_permission_title(permission));
+        gtk_label_set_xalign(GTK_LABEL(name), 0.0f);
+        gtk_widget_set_hexpand(name, TRUE);
+        ui->perm_state[i] = gtk_label_new("");
+        gtk_widget_add_css_class(ui->perm_state[i], "hint");
+        gtk_widget_add_css_class(ui->perm_state[i], "site-card-state");
+        GtkWidget *allow = gtk_button_new_with_label("Allow");
+        g_object_set_data(G_OBJECT(allow), "site-permission", GINT_TO_POINTER((gint)permission));
+        g_object_set_data(G_OBJECT(allow), "site-decision", GINT_TO_POINTER(SITE_DECISION_ALLOW));
+        g_signal_connect(allow, "clicked", G_CALLBACK(on_site_permission_clicked), ui);
+        GtkWidget *block = gtk_button_new_with_label("Block");
+        g_object_set_data(G_OBJECT(block), "site-permission", GINT_TO_POINTER((gint)permission));
+        g_object_set_data(G_OBJECT(block), "site-decision", GINT_TO_POINTER(SITE_DECISION_DENY));
+        g_signal_connect(block, "clicked", G_CALLBACK(on_site_permission_clicked), ui);
+        ui->perm_reset[i] = gtk_button_new_with_label("Reset");
+        g_object_set_data(G_OBJECT(ui->perm_reset[i]), "site-permission",
+                          GINT_TO_POINTER((gint)permission));
+        g_object_set_data(G_OBJECT(ui->perm_reset[i]), "site-decision",
+                          GINT_TO_POINTER(SITE_DECISION_ASK));
+        g_signal_connect(ui->perm_reset[i], "clicked", G_CALLBACK(on_site_permission_clicked), ui);
+        gtk_box_append(GTK_BOX(row), name);
+        gtk_box_append(GTK_BOX(row), ui->perm_state[i]);
+        gtk_box_append(GTK_BOX(row), allow);
+        gtk_box_append(GTK_BOX(row), block);
+        gtk_box_append(GTK_BOX(row), ui->perm_reset[i]);
+        gtk_box_append(GTK_BOX(box), row);
+    }
+    GtkWidget *reset_all = gtk_button_new_with_label("Reset All Permissions");
+    gtk_widget_set_halign(reset_all, GTK_ALIGN_START);
+    g_signal_connect(reset_all, "clicked", G_CALLBACK(on_site_reset_permissions), ui);
+    gtk_box_append(GTK_BOX(box), reset_all);
+
+    // Hidden rules from hides.ini.
+    ui->hidden_heading = site_card_section("Hidden on this site (0)");
+    gtk_box_append(GTK_BOX(box), ui->hidden_heading);
+    gtk_box_append(GTK_BOX(box),
+                   site_card_hint("Rules saved in ~/.config/search-linux/hides.ini. "
+                                  "Edit a selector and Save, or Show Again to bring the element back."));
+    ui->hidden_list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_set_margin_top(ui->hidden_list, 4);
+    gtk_box_append(GTK_BOX(box), ui->hidden_list);
+    ui->hidden_status = site_card_hint("");
+    gtk_box_append(GTK_BOX(box), ui->hidden_status);
+
+    // Site data.
+    gtk_box_append(GTK_BOX(box), site_card_section("Site data"));
+    gtk_box_append(GTK_BOX(box),
+                   site_card_hint("Cookies, local storage, caches and service workers for this host."));
+    GtkWidget *clear = gtk_button_new_with_label("Clear Site Data");
+    gtk_widget_add_css_class(clear, "site-card-clear");
+    gtk_widget_set_halign(clear, GTK_ALIGN_START);
+    g_signal_connect(clear, "clicked", G_CALLBACK(on_site_clear_data), ui);
+    gtk_box_append(GTK_BOX(box), clear);
+    ui->data_status = site_card_hint("");
+    gtk_box_append(GTK_BOX(box), ui->data_status);
+
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_append(GTK_BOX(outer), scroll);
+    GtkWidget *close = gtk_button_new_with_label("Close");
+    gtk_widget_set_halign(close, GTK_ALIGN_END);
+    gtk_widget_set_margin_top(close, 8);
+    gtk_widget_set_margin_bottom(close, 12);
+    gtk_widget_set_margin_end(close, 12);
+    g_signal_connect(close, "clicked", G_CALLBACK(on_site_card_close_clicked), win);
+    gtk_box_append(GTK_BOX(outer), close);
+    gtk_window_set_child(GTK_WINDOW(win), outer);
+
+    site_card_refresh_permissions(ui);
+    site_card_fill_hidden(ui);
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+static void open_site_card_active(App *app) {
+    if (app == NULL || app->active == NULL) return;
+    char *host = host_of(tab_url(app->active));
+    if (host != NULL && host[0] != '\0') open_site_card(app, host);
+    g_free(host);
+}
+
+static void on_site_button_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    open_site_card_active(data);
 }
 
 static void on_hide_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
@@ -5431,13 +6016,33 @@ static gboolean on_row_drop(GtkDropTarget *target, const GValue *value, double x
 
 // ── permission prompts ──────────────────────────────────────────────────────
 
+static gboolean permission_kind_for(WebKitPermissionRequest *request, SitePermission *out) {
+    if (G_TYPE_CHECK_INSTANCE_TYPE(request, webkit_user_media_permission_request_get_type())) {
+        if (out) *out = SITE_PERMISSION_MEDIA;
+        return TRUE;
+    }
+    if (G_TYPE_CHECK_INSTANCE_TYPE(request, webkit_notification_permission_request_get_type())) {
+        if (out) *out = SITE_PERMISSION_NOTIFICATION;
+        return TRUE;
+    }
+    return FALSE;
+}
+
 static void on_permission_answer(GtkButton *button, gpointer data) {
     gboolean allow = GPOINTER_TO_INT(data);
     GtkWidget *dlg = g_object_get_data(G_OBJECT(button), "dlg");
     WebKitPermissionRequest *request = g_object_get_data(G_OBJECT(dlg), "req");
+    App *app = g_object_get_data(G_OBJECT(dlg), "app");
+    const char *host = g_object_get_data(G_OBJECT(dlg), "host");
+    gint perm = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(dlg), "perm"));
     if (request) {
         if (allow) webkit_permission_request_allow(request);
         else webkit_permission_request_deny(request);
+    }
+    if (app != NULL && host != NULL && host[0] != '\0' && perm >= 0 &&
+        perm < SITE_PERMISSION_COUNT) {
+        sites_set_permission(app->sites, host, (SitePermission)perm,
+                             allow ? SITE_DECISION_ALLOW : SITE_DECISION_DENY);
     }
     gtk_window_destroy(GTK_WINDOW(dlg));
 }
@@ -5445,18 +6050,40 @@ static void on_permission_answer(GtkButton *button, gpointer data) {
 static gboolean on_permission_request(WebKitWebView *view, WebKitPermissionRequest *request, gpointer data) {
     (void)view;
     Tab *tab = data;
+    App *app = tab->app;
+    SitePermission kind = SITE_PERMISSION_MEDIA;
+    gboolean known = permission_kind_for(request, &kind);
+    char *host = host_of(tab_url(tab));
+    if (known && host != NULL && !tab->is_private) {
+        SiteDecision decision = sites_permission(app->sites, host, kind);
+        if (decision == SITE_DECISION_ALLOW) {
+            webkit_permission_request_allow(request);
+            g_free(host);
+            return TRUE;
+        }
+        if (decision == SITE_DECISION_DENY) {
+            webkit_permission_request_deny(request);
+            g_free(host);
+            return TRUE;
+        }
+    }
     const char *what = "this request";
-    if (G_TYPE_CHECK_INSTANCE_TYPE(request, webkit_user_media_permission_request_get_type())) {
+    if (known && kind == SITE_PERMISSION_MEDIA) {
         what = "the camera and microphone";
-    } else if (G_TYPE_CHECK_INSTANCE_TYPE(request, webkit_notification_permission_request_get_type())) {
+    } else if (known && kind == SITE_PERMISSION_NOTIFICATION) {
         what = "show notifications";
     }
     GtkWidget *dlg = gtk_window_new();
     gtk_window_set_title(GTK_WINDOW(dlg), "Permission");
-    gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(tab->app->window));
+    gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(app->window));
     gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
-    gtk_window_set_default_size(GTK_WINDOW(dlg), 360, -1);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 380, -1);
     g_object_set_data_full(G_OBJECT(dlg), "req", g_object_ref(request), g_object_unref);
+    g_object_set_data(G_OBJECT(dlg), "app", app);
+    if (host != NULL && host[0] != '\0' && !tab->is_private)
+        g_object_set_data_full(G_OBJECT(dlg), "host", g_strdup(host), g_free);
+    if (known) g_object_set_data(G_OBJECT(dlg), "perm", GINT_TO_POINTER((gint)kind));
+    else g_object_set_data(G_OBJECT(dlg), "perm", GINT_TO_POINTER(-1));
 
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
     gtk_widget_set_margin_top(box, 18);
@@ -5470,6 +6097,16 @@ static gboolean on_permission_request(WebKitWebView *view, WebKitPermissionReque
     gtk_label_set_wrap(GTK_LABEL(label), TRUE);
     gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
     gtk_box_append(GTK_BOX(box), label);
+    if (host != NULL && host[0] != '\0' && !tab->is_private && known) {
+        char *remember = g_strdup_printf(
+            "Your answer is remembered for %s. Reset it in Site Settings.", host);
+        GtkWidget *hint = gtk_label_new(remember);
+        g_free(remember);
+        gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
+        gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+        gtk_widget_add_css_class(hint, "hint");
+        gtk_box_append(GTK_BOX(box), hint);
+    }
 
     GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(buttons, GTK_ALIGN_END);
@@ -5484,6 +6121,7 @@ static gboolean on_permission_request(WebKitWebView *view, WebKitPermissionReque
     gtk_box_append(GTK_BOX(box), buttons);
     gtk_window_set_child(GTK_WINDOW(dlg), box);
     gtk_window_present(GTK_WINDOW(dlg));
+    g_free(host);
     return TRUE;
 }
 
@@ -5950,7 +6588,9 @@ static void menu_apply_sidebar(App *app) {
 }
 
 static void menu_refresh(App *app) {
-    if (app == NULL || !app->menu_ready || app->window == NULL) return;
+    if (app == NULL) return;
+    update_site_button(app);
+    if (!app->menu_ready || app->window == NULL) return;
     MenuContext ctx;
     menu_fill_context(app, &ctx);
     gsize count = 0;
@@ -6136,6 +6776,8 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
         menu_apply_sidebar(app);
     } else if (strcmp(id, "hidden-on-site") == 0) {
         if (tab == NULL || !tab->is_private) open_hidden_dialog(app);
+    } else if (strcmp(id, "site-settings") == 0) {
+        open_site_card_active(app);
     } else if (strcmp(id, "theme") == 0) {
         app->settings->theme = settings_theme_from_name(text ? text : "system");
         settings_save(app->settings);
@@ -6688,6 +7330,9 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     path = config_path("hides.ini");
     app->hides = hides_open(path);
     g_free(path);
+    path = config_path("sites.ini");
+    app->sites = sites_open(path);
+    g_free(path);
     path = config_path("zooms.ini");
     app->zooms = zoom_open(path);
     g_free(path);
@@ -6879,7 +7524,14 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_entry_set_completion(app->entry, app->completion);
 
     gtk_box_append(GTK_BOX(app->entry_wrap), app->entry_private_chip);
+    app->site_button = gtk_button_new_with_label("\xe2\x93\x98"); // ⓘ
+    gtk_widget_add_css_class(app->site_button, "site-card-button");
+    gtk_widget_set_tooltip_text(app->site_button, "Site settings");
+    gtk_widget_set_focusable(app->site_button, FALSE);
+    gtk_widget_set_valign(app->site_button, GTK_ALIGN_CENTER);
+    g_signal_connect(app->site_button, "clicked", G_CALLBACK(on_site_button_clicked), app);
     gtk_box_append(GTK_BOX(app->entry_wrap), GTK_WIDGET(app->entry));
+    gtk_box_append(GTK_BOX(app->entry_wrap), app->site_button);
     app->revealer = gtk_revealer_new();
     gtk_revealer_set_transition_type(GTK_REVEALER(app->revealer), GTK_REVEALER_TRANSITION_TYPE_CROSSFADE);
     gtk_revealer_set_child(GTK_REVEALER(app->revealer), app->entry_wrap);

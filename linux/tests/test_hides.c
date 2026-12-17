@@ -55,6 +55,11 @@ int main(void) {
     hides_selectors_free(selectors);
     EXPECT(hides_list(list, "nowhere.test")->len == 0, "nothing listed for another host");
     EXPECT(!hides_remove(list, "example.com", ".not-there"), "unknown selector not removed");
+    EXPECT(hides_replace(list, "example.com", "#sidebar", ".alternate"), "selector edited");
+    EXPECT(!hides_replace(list, "example.com", ".missing", ".other"), "unknown selector not edited");
+    EXPECT(!hides_replace(list, "example.com", ".alternate", ".cookie-banner"),
+           "duplicate replacement refused");
+    EXPECT(hides_replace(list, "example.com", ".alternate", "#sidebar"), "selector edited back");
     EXPECT(hides_remove(list, "example.com", ".cookie-banner"), "selector removed");
     EXPECT(hides_count(list) == 2, "one selector gone");
     char *css3 = hides_css_for(list, "example.com");

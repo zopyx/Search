@@ -279,6 +279,26 @@ row.tab-group > box { padding: 0 8px; }
 .light .fillbar-close { color: #8c8c8c; }
 .dark .fillbar-close { color: #949494; }
 
+/* Site card: the info button beside the field and the per-site dialog */
+.site-card-button {
+  border: none; box-shadow: none; background: transparent;
+  min-width: 40px; min-height: 40px; padding: 0; margin-left: 6px; border-radius: 11px;
+  font-size: 17px;
+}
+.light .site-card-button { color: #8c8c8c; }
+.dark .site-card-button { color: #949494; }
+.light .site-card-button:hover { background-color: #f6f6f6; color: #171717; }
+.dark .site-card-button:hover { background-color: #262626; color: #ededed; }
+.light .site-card-button:disabled { color: #d4d4d4; }
+.dark .site-card-button:disabled { color: #4a4a4a; }
+.site-card-host { font-size: 15px; font-weight: 600; }
+.site-card-section { font-size: 13px; font-weight: 600; margin-top: 10px; }
+.site-card-state { min-width: 100px; }
+.site-card-clear { padding: 5px 12px; }
+.site-permission-row { padding: 8px 0; }
+.light .site-permission-row { border-bottom: 1px solid #f0f0f0; }
+.dark .site-permission-row { border-bottom: 1px solid #2b2b2b; }
+
 /* The main menu button (☰) at the top of the column, and the floating one
    over the page while the sidebar is hidden. */
 .topbar { padding: 0; }

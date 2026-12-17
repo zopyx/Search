@@ -66,7 +66,7 @@ CFLAGS ?= -O2 -g
 ALL_CFLAGS := $(CFLAGS) $(WARN) $(INCLUDES) $(GLIB_CFLAGS)
 
 RESOURCES := $(BUILD)/resources.c
-CORE := src/address.c src/history.c src/settings.c src/bookmarks.c src/session.c src/hides.c src/importer.c src/secrets.c src/internal.c src/zoom.c src/menu.c src/shortcuts.c src/privacy.c src/downloads.c src/main.c
+CORE := src/address.c src/history.c src/settings.c src/bookmarks.c src/session.c src/hides.c src/importer.c src/secrets.c src/internal.c src/zoom.c src/privacy.c src/downloads.c src/sites.c src/menu.c src/shortcuts.c src/main.c
 OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE)) $(BUILD)/resources.o
 
 .PHONY: all test run clean
@@ -77,7 +77,7 @@ all: search.bin
 search.bin: $(OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $(OBJS) $(LIBS)
 
-$(BUILD)/%.o: src/%.c src/address.h src/history.h src/settings.h src/bookmarks.h src/session.h src/hides.h src/importer.h src/secrets.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/address.h src/history.h src/settings.h src/bookmarks.h src/session.h src/hides.h src/importer.h src/secrets.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h src/sites.h | $(BUILD)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 
 $(RESOURCES): $(wildcard data/*) | $(BUILD)
@@ -109,6 +109,9 @@ $(BUILD)/test_session: tests/test_session.c src/session.c src/session.h | $(BUIL
 $(BUILD)/test_hides: tests/test_hides.c src/hides.c src/hides.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_hides.c src/hides.c -lglib-2.0
 
+$(BUILD)/test_sites: tests/test_sites.c src/sites.c src/sites.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_sites.c src/sites.c -lglib-2.0
+
 $(BUILD)/test_importer: tests/test_importer.c src/importer.c src/importer.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_importer.c src/importer.c -lglib-2.0
 
@@ -130,13 +133,14 @@ $(BUILD)/test_shortcuts: tests/test_shortcuts.c src/shortcuts.c src/shortcuts.h 
 $(BUILD)/test_privacy: tests/test_privacy.c src/privacy.c src/privacy.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_privacy.c src/privacy.c -lglib-2.0
 
-test: $(BUILD)/test_address $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_hides $(BUILD)/test_importer $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_downloads $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_privacy
+test: $(BUILD)/test_address $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_hides $(BUILD)/test_sites $(BUILD)/test_importer $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_downloads $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_privacy
 	$(BUILD)/test_address
 	$(BUILD)/test_history
 	$(BUILD)/test_settings
 	$(BUILD)/test_bookmarks
 	$(BUILD)/test_session
 	$(BUILD)/test_hides
+	$(BUILD)/test_sites
 	$(BUILD)/test_importer
 	$(BUILD)/test_internal
 	$(BUILD)/test_zoom

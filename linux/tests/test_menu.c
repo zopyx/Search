@@ -100,6 +100,7 @@ int main(void) {
         "find", "find-next", "find-previous",
         "show-sidebar", "zoom-in", "zoom-out", "actual-size", "reload", "reload-origin",
         "reader", "hide-elements", "full-screen", "block-ads", "restore-session",
+        "site-settings",
         "theme",
         "split-view", "separate-split", "previous-tab", "next-tab", "switch-tab", "goto-tab-1",
         "goto-space-1", "duplicate-tab", "copy-address", "paste-and-go",
@@ -131,6 +132,7 @@ int main(void) {
     EXPECT(!menu_item_enabled(menu_item_find("duplicate-tab"), &ctx), "duplicate needs a tab");
     EXPECT(!menu_item_enabled(menu_item_find("copy-address"), &ctx), "copy address needs a tab");
     EXPECT(!menu_item_enabled(menu_item_find("hidden-on-site"), &ctx), "hidden needs a web page");
+    EXPECT(!menu_item_enabled(menu_item_find("site-settings"), &ctx), "site settings need a web page");
 
     ctx.has_tab = TRUE;
     ctx.web_page = TRUE;
@@ -141,6 +143,7 @@ int main(void) {
     EXPECT(menu_item_enabled(menu_item_find("duplicate-tab"), &ctx), "duplicate with a tab");
     EXPECT(menu_item_enabled(menu_item_find("copy-address"), &ctx), "copy address with a tab");
     EXPECT(menu_item_enabled(menu_item_find("hidden-on-site"), &ctx), "hidden on a web page");
+    EXPECT(menu_item_enabled(menu_item_find("site-settings"), &ctx), "site settings on a web page");
     EXPECT(menu_item_enabled(menu_item_find("reader"), &ctx), "reader on a web page");
     EXPECT(menu_item_enabled(menu_item_find("bookmark-this-page"), &ctx), "bookmark on a web page");
     EXPECT(menu_item_enabled(menu_item_find("hide-elements"), &ctx), "hide on a web page");

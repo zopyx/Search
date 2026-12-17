@@ -144,6 +144,26 @@ void hides_selectors_free(GPtrArray *selectors) {
     if (selectors != NULL) g_ptr_array_unref(selectors);
 }
 
+gboolean hides_replace(Hides *hides, const char *host, const char *old_selector,
+                       const char *new_selector) {
+    if (hides == NULL || host == NULL || host[0] == '\0' || old_selector == NULL ||
+        old_selector[0] == '\0' || new_selector == NULL || new_selector[0] == '\0')
+        return FALSE;
+    HostRules *h = host_find(hides, host, FALSE);
+    if (h == NULL) return FALSE;
+    gint found = -1;
+    for (guint i = 0; i < h->selectors->len; i++) {
+        const char *sel = g_ptr_array_index(h->selectors, i);
+        if (strcmp(sel, new_selector) == 0) return FALSE;
+        if (strcmp(sel, old_selector) == 0) found = (gint)i;
+    }
+    if (found < 0) return FALSE;
+    g_free(g_ptr_array_index(h->selectors, (guint)found));
+    g_ptr_array_index(h->selectors, (guint)found) = g_strdup(new_selector);
+    save(hides);
+    return TRUE;
+}
+
 gboolean hides_remove(Hides *hides, const char *host, const char *selector) {
     if (hides == NULL || host == NULL || host[0] == '\0' || selector == NULL ||
         selector[0] == '\0')

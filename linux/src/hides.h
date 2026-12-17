@@ -28,4 +28,9 @@ void hides_selectors_free(GPtrArray *selectors);
 // Removes a selector for a host. FALSE when it was not there.
 gboolean hides_remove(Hides *hides, const char *host, const char *selector);
 
+// Changes a saved selector for a host. FALSE when the old one was not there,
+// the new one is empty, or another rule already uses it.
+gboolean hides_replace(Hides *hides, const char *host, const char *old_selector,
+                       const char *new_selector);
+
 #endif
