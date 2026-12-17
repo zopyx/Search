@@ -105,7 +105,7 @@ int main(void) {
         "goto-space-1", "duplicate-tab", "copy-address", "paste-and-go",
         "focus-left-pane", "focus-right-pane", "close-pane",
         "new-window", "hide-sidebar", "hidden-on-site",
-        "bookmark-this-page", "show-bookmarks", "back", "forward", "show-history", "show-downloads",
+        "bookmark-this-page", "show-bookmarks", "bookmarks-bar", "back", "forward", "show-history", "show-downloads",
         "minimize", "zoom-window", "shortcuts", "about", "settings", "quit",
     };
     for (gsize i = 0; i < G_N_ELEMENTS(required); i++)
@@ -225,6 +225,9 @@ int main(void) {
     EXPECT(menu_item_checked(menu_item_find("bookmark-this-page"), &ctx), "bookmark ticked");
     ctx.panel_bookmarks = TRUE;
     EXPECT(menu_item_checked(menu_item_find("show-bookmarks"), &ctx), "bookmarks panel ticked");
+    EXPECT(!menu_item_checked(menu_item_find("bookmarks-bar"), &ctx), "bookmarks bar unticked");
+    ctx.bookmarks_bar = TRUE;
+    EXPECT(menu_item_checked(menu_item_find("bookmarks-bar"), &ctx), "bookmarks bar ticked");
     EXPECT(!menu_item_checked(menu_item_find("show-history"), &ctx), "history panel unticked");
     ctx.panel_history = TRUE;
     ctx.panel_downloads = TRUE;

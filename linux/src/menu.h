@@ -55,6 +55,7 @@ typedef struct {
     guint space_count; // spaces in the window
     guint space_index; // 1-based active space, 0 when there is none
     gboolean bookmarked;
+    gboolean bookmarks_bar;
     gboolean reader;
     gboolean sidebar;
     const char *theme; // "system", "light", "dark"

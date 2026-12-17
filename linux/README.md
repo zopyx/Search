@@ -36,8 +36,27 @@ so the frame is rebuilt in GTK.
 - **History** and **bookmarks** in `~/.local/share/search-linux/history.jsonl`
   and `~/.config/search-linux/bookmarks.ini`; the field completes from both;
   `Ctrl+D` toggles a bookmark for the page.
+- **Bookmarks bar** above the page (`Ctrl+Shift+M`, or Bookmarks › Show
+  Bookmarks Bar, or Settings › Bookmarks): top-level folders and bookmarks, an
+  `★` button to bookmark the current page and a `+` button for a new folder.
+  Titles and folder names by default, or compact letters in *Icons only* mode.
+  Clicking a folder lists its bookmarks and offers **Open All in Tabs**;
+  right-click a bookmark for **Open in New Tab**, **Open in Private Tab**,
+  **Open in Split View**, **Rename…**, **Move to Folder…** and **Delete**.
+  Right-click a folder for **Open All in Tabs**, **New Subfolder…**,
+  **Rename Folder…** and **Delete Folder**.
+- **Bookmark folders**: nested folders (`Work/Projects`) with bookmarks in
+  order. `bookmarks.ini` keeps the original flat `[bookmarkN]` groups and adds
+  optional `folder=` keys and a `[folders]` list, so old files load unchanged.
 - **Panels** sliding over the right (bookmarks, history, downloads) with a
-  filter box; bookmarks can be removed there.
+  filter box. The **Bookmarks manager** shows the folder tree with indented
+  bookmarks and buttons for **Open All in Tabs**, new folder (`+ Folder`),
+  rename, delete, move to folder, and moving bookmarks up/down within a
+  folder; **Sort** orders by title, date or address. A right-click on a row
+  opens the same bookmark/folder menu as the bar. `Export` saves Netscape
+  HTML (`bookmarks.html`) or a copy of the bookmark key file
+  (`bookmarks.ini`), either through a file dialog or straight to Downloads,
+  and `Import` reads another browser's Netscape HTML with its folders.
 - **Tab switcher** (`Ctrl+K`): type to filter open tabs across spaces, Enter or
   click to switch.
 - **Find in page** (`Ctrl+F`): match count, Enter next, Shift+Enter previous,
@@ -63,7 +82,8 @@ so the frame is rebuilt in GTK.
   `~/.config/search-linux/hides.ini`, applied as a user style sheet before the
   page draws (plus live right away). Esc leaves the picker.
 - **Import bookmarks** (`Ctrl+Shift+I`): reads another browser's HTML export
-  (Chrome, Firefox, Safari, Arc), adds the links and opens the bookmarks panel.
+  (Chrome, Firefox, Safari, Arc), keeps its folder hierarchy, adds the links
+  and opens the bookmarks panel.
 - **Tab groups**: right-click a tab → **New Group**; the group gets a header in
   the column, click it to collapse or expand, right-click the header to rename
   or delete. Groups persist in the session.
@@ -82,11 +102,13 @@ so the frame is rebuilt in GTK.
   in a small dialog before the page gets them.
 - **Addresses on the command line**: `./search heise.de spiegel.de` opens them
   as tabs (also how a link from another program gets here).
-- **Settings** (`Ctrl+,`), two pages: *General* — search engine (Google,
+- **Settings** (`Ctrl+,`), three pages: *General* — search engine (Google,
   DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
   (system/light/dark), ad blocking, session restore, proxy (empty follows the
-  desktop's own); *Keyboard & Mouse* — the **Shortcuts** editor (see below),
-  the **space number keys** option and the **link peek modifier**.
+  desktop's own); *Bookmarks* — **Bookmarks bar** on/off and bar style
+  (titles / icons only), plus Export HTML, Export Bookmark File and Import;
+  *Keyboard & Mouse* — the **Shortcuts** editor (see below), the **space
+  number keys** option and the **link peek modifier**.
 - **Keyboard shortcuts** (`src/shortcuts.c`): every default of the Mac app,
   mapped to Linux (`⌘` → `Ctrl`, `⌥` → `Alt`), shown in the menus and listed
   under Help › Keyboard Shortcuts. Settings › Keyboard & Mouse › Shortcuts
@@ -142,6 +164,7 @@ Settings › Keyboard & Mouse › Shortcuts (stored in
 | `Ctrl+F` / `Ctrl+G` / `Ctrl+Shift+G` | Find in page / next / previous |
 | `Ctrl+D` | Bookmark the page |
 | `Ctrl+Shift+B` / `Ctrl+Y` / `Ctrl+J` | Bookmarks / history / downloads panel |
+| `Ctrl+Shift+M` | Show or hide the bookmarks bar |
 | `Ctrl+Shift+H` | Hide an element on this site for good (click it, Esc cancels) |
 | `Ctrl+Shift+U` | Hidden on This Site… — list what is hidden here, Show Again |
 | `Ctrl+Shift+I` | Import bookmarks from an HTML export |
@@ -167,7 +190,7 @@ passwords window are still to port, and Duplicate Tab here is
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-make test          # address, history, settings, bookmarks, session logic
+make test          # address, history, settings, bookmarks (folders/export), importer, session logic
 ./search           # start it
 ```
 
@@ -195,12 +218,12 @@ WebKit libraries to the helpers.
 | `src/menu.c` | The main menu table: entries, keys, enable/tick rules, `GMenuModel` |
 | `src/address.c` | Typed text → URL or search (`Address.swift`, `Engine.swift`) |
 | `src/history.c` | History file, JSON-lines, suggestions |
-| `src/bookmarks.c` | Bookmarks key file |
+| `src/bookmarks.c` | Bookmarks key file, folders, ordering, sort, HTML/INI export |
 | `src/settings.c` | Settings key file, search engines (`Engine.swift`) |
 | `src/shortcuts.c` | Shortcut table (defaults from the menu), combo parser, conflicts, `shortcuts.ini` |
 | `src/session.c` | Session model: spaces, tabs, pins, closed tabs |
 | `src/hides.c` | Per-host hidden-element rules |
-| `src/importer.c` | Bookmarks HTML export parser |
+| `src/importer.c` | Netscape bookmark HTML parser (links and folder hierarchy) |
 | `src/secrets.c` | Saved passwords in the system keyring (libsecret) |
 | `data/login.js` | Login form detection and filling |
 | `src/internal.c` | `search://` pages as HTML |

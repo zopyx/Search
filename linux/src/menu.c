@@ -101,6 +101,7 @@ static const MenuItem menu_table[] = {
     // ── Bookmarks ───────────────────────────────────────────────────────
     { MENU_BOOKMARKS, "bookmark-this-page", "Bookmark This Page", "<Control>d", MENU_ITEM_CHECK, NULL },
     { MENU_BOOKMARKS, "show-bookmarks", "Show Bookmarks", "<Control><Shift>b", MENU_ITEM_CHECK, NULL },
+    { MENU_BOOKMARKS, "bookmarks-bar", "Show Bookmarks Bar", "<Control><Shift>m", MENU_ITEM_CHECK, NULL },
 
     // ── History ─────────────────────────────────────────────────────────
     { MENU_HISTORY, "back", "Back", "<Control>bracketleft", MENU_ITEM_ACTION, NULL },
@@ -180,7 +181,7 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
         strcmp(a, "new-space") == 0 || strcmp(a, "open-file") == 0 || strcmp(a, "import-bookmarks") == 0 ||
         strcmp(a, "close-window") == 0 || strcmp(a, "show-sidebar") == 0 || strcmp(a, "hide-sidebar") == 0 ||
         strcmp(a, "full-screen") == 0 || strcmp(a, "block-ads") == 0 || strcmp(a, "restore-session") == 0 ||
-        strcmp(a, "show-bookmarks") == 0 || strcmp(a, "show-history") == 0 ||
+        strcmp(a, "show-bookmarks") == 0 || strcmp(a, "bookmarks-bar") == 0 || strcmp(a, "show-history") == 0 ||
         strcmp(a, "show-downloads") == 0 || strcmp(a, "paste-and-go") == 0 ||
         strcmp(a, "minimize") == 0 || strcmp(a, "zoom-window") == 0 ||
         strcmp(a, "shortcuts") == 0 || strcmp(a, "about") == 0 || strcmp(a, "settings") == 0 ||
@@ -226,6 +227,7 @@ gboolean menu_item_checked(const MenuItem *item, const MenuContext *ctx) {
     if (strcmp(a, "reader") == 0) return ctx->reader;
     if (strcmp(a, "bookmark-this-page") == 0) return ctx->bookmarked;
     if (strcmp(a, "show-bookmarks") == 0) return ctx->panel_bookmarks;
+    if (strcmp(a, "bookmarks-bar") == 0) return ctx->bookmarks_bar;
     if (strcmp(a, "show-history") == 0) return ctx->panel_history;
     if (strcmp(a, "show-downloads") == 0) return ctx->panel_downloads;
     if (item->kind == MENU_ITEM_RADIO && item->target != NULL)

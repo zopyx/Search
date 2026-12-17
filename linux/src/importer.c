@@ -6,6 +6,7 @@ static void link_free(gpointer data) {
     ImportedLink *l = data;
     g_free(l->url);
     g_free(l->title);
+    g_free(l->folder);
     g_free(l);
 }
 
@@ -66,56 +67,115 @@ static const char *find_ci(const char *haystack, const char *needle) {
     return NULL;
 }
 
+static char *trim_text(const char *text) {
+    char *copy = g_strdup(text ? text : "");
+    g_strstrip(copy);
+    char *out = g_strdup(copy);
+    g_free(copy);
+    return out;
+}
+
+// The current folder nesting as "Parent/Child", or "" at the top level.
+static char *stack_path(GPtrArray *stack) {
+    GString *out = g_string_new(NULL);
+    for (guint i = 0; i < stack->len; i++) {
+        const char *name = g_ptr_array_index(stack, i);
+        if (name == NULL || name[0] == '\0') continue;
+        if (out->len > 0) g_string_append_c(out, '/');
+        g_string_append(out, name);
+    }
+    return g_string_free(out, FALSE);
+}
+
+static gboolean tag_boundary(char c) {
+    return c == '\0' || c == '>' || g_ascii_isspace(c);
+}
+
 GPtrArray *importer_bookmarks_html(const char *html) {
     GPtrArray *links = g_ptr_array_new_with_free_func(link_free);
     if (html == NULL) return links;
-    const char *cursor = html;
-    while ((cursor = find_ci(cursor, "<a ")) != NULL) {
-        const char *tag_end = strchr(cursor, '>');
-        if (tag_end == NULL) break;
-        const char *href = find_ci(cursor, "href=");
-        char *url = NULL;
-        if (href && href < tag_end) {
-            href += 5;
-            while (href < tag_end && g_ascii_isspace(*href)) href++;
-            if (href < tag_end && (*href == '"' || *href == '\'')) {
-                char quote = *href++;
-                const char *close = memchr(href, quote, (size_t)(tag_end - href));
-                if (close) url = unescape_range(href, close);
-            } else {
-                const char *close = href;
-                while (close < tag_end && !g_ascii_isspace(*close) && *close != '>') close++;
-                url = unescape_range(href, close);
-            }
+
+    // Each <DL> pushes the folder named by the <H3> just before it (NULL for
+    // the unnamed root list that wraps the whole file).
+    GPtrArray *stack = g_ptr_array_new_with_free_func(g_free);
+    char *pending = NULL;
+    const char *p = html;
+
+    while ((p = strchr(p, '<')) != NULL) {
+        if (g_ascii_strncasecmp(p, "<dl", 3) == 0 && tag_boundary(p[3])) {
+            g_ptr_array_add(stack, pending ? g_strdup(pending) : NULL);
+            g_clear_pointer(&pending, g_free);
+            p += 3;
+            continue;
         }
-        const char *body = tag_end + 1;
-        const char *close_a = find_ci(body, "</a>");
-        if (url && url[0] && close_a) {
-            char *title = unescape_range(body, close_a);
-            const char *t = title;
-            while (g_ascii_isspace(*t)) t++;
-            if (t[0] == '\0') {
-                g_free(title);
-                title = g_strdup(url);
-            } else if (t != title) {
-                char *trimmed = g_strdup(t);
+        if (g_ascii_strncasecmp(p, "</dl", 4) == 0) {
+            if (stack->len > 0) g_ptr_array_remove_index(stack, stack->len - 1);
+            p += 4;
+            continue;
+        }
+        if (g_ascii_strncasecmp(p, "<h3", 3) == 0 && tag_boundary(p[3])) {
+            const char *tag_end = strchr(p, '>');
+            if (tag_end == NULL) break;
+            const char *close = find_ci(tag_end + 1, "</h3>");
+            if (close == NULL) break;
+            char *raw = unescape_range(tag_end + 1, close);
+            g_free(pending);
+            pending = trim_text(raw);
+            g_free(raw);
+            p = close + 5;
+            continue;
+        }
+        if (g_ascii_strncasecmp(p, "<a ", 3) == 0) {
+            const char *tag_end = strchr(p, '>');
+            if (tag_end == NULL) break;
+            const char *href = find_ci(p, "href=");
+            char *url = NULL;
+            if (href && href < tag_end) {
+                href += 5;
+                while (href < tag_end && g_ascii_isspace(*href)) href++;
+                if (href < tag_end && (*href == '"' || *href == '\'')) {
+                    char quote = *href++;
+                    const char *close = memchr(href, quote, (size_t)(tag_end - href));
+                    if (close) url = unescape_range(href, close);
+                } else {
+                    const char *close = href;
+                    while (close < tag_end && !g_ascii_isspace(*close) && *close != '>') close++;
+                    url = unescape_range(href, close);
+                }
+            }
+            const char *body = tag_end + 1;
+            const char *close_a = find_ci(body, "</a>");
+            if (url && url[0] && close_a) {
+                char *title = unescape_range(body, close_a);
+                char *trimmed = trim_text(title);
                 g_free(title);
                 title = trimmed;
+                if (title[0] == '\0') {
+                    g_free(title);
+                    title = g_strdup(url);
+                }
+                if (g_ascii_strncasecmp(url, "http://", 7) == 0 ||
+                    g_ascii_strncasecmp(url, "https://", 8) == 0 ||
+                    g_ascii_strncasecmp(url, "ftp://", 6) == 0) {
+                    ImportedLink *link = g_new0(ImportedLink, 1);
+                    link->url = url;
+                    link->title = title;
+                    link->folder = stack_path(stack);
+                    g_ptr_array_add(links, link);
+                    url = NULL;
+                } else {
+                    g_free(title);
+                }
             }
-            if (g_ascii_strncasecmp(url, "http://", 7) == 0 || g_ascii_strncasecmp(url, "https://", 8) == 0 ||
-                g_ascii_strncasecmp(url, "ftp://", 6) == 0) {
-                ImportedLink *link = g_new0(ImportedLink, 1);
-                link->url = url;
-                link->title = title;
-                g_ptr_array_add(links, link);
-                url = NULL;
-            } else {
-                g_free(title);
-            }
+            g_free(url);
+            p = close_a ? close_a + 4 : tag_end + 1;
+            continue;
         }
-        g_free(url);
-        cursor = close_a ? close_a + 4 : tag_end + 1;
+        p++;
     }
+
+    g_free(pending);
+    g_ptr_array_unref(stack);
     return links;
 }
 

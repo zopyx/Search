@@ -64,6 +64,8 @@ Settings *settings_open(const char *path) {
     s->block_ads = TRUE;
     s->restore_session = TRUE;
     s->sidebar = TRUE;
+    s->bookmarks_bar = TRUE;
+    s->bookmarks_bar_icons = FALSE;
     s->theme = THEME_SYSTEM;
     s->proxy = g_strdup("");
 
@@ -95,6 +97,12 @@ Settings *settings_open(const char *path) {
         b = g_key_file_get_boolean(file, "general", "sidebar", &e);
         if (e) g_error_free(e);
         else s->sidebar = b;
+        b = g_key_file_get_boolean(file, "general", "bookmarks-bar", &e);
+        if (e) g_error_free(e);
+        else s->bookmarks_bar = b;
+        b = g_key_file_get_boolean(file, "general", "bookmarks-bar-icons", &e);
+        if (e) g_error_free(e);
+        else s->bookmarks_bar_icons = b;
     }
     if (error) g_error_free(error);
     g_key_file_free(file);
@@ -110,6 +118,8 @@ void settings_save(Settings *s) {
     g_key_file_set_boolean(file, "general", "block-ads", s->block_ads);
     g_key_file_set_boolean(file, "general", "restore-session", s->restore_session);
     g_key_file_set_boolean(file, "general", "sidebar", s->sidebar);
+    g_key_file_set_boolean(file, "general", "bookmarks-bar", s->bookmarks_bar);
+    g_key_file_set_boolean(file, "general", "bookmarks-bar-icons", s->bookmarks_bar_icons);
     gsize len = 0;
     char *data = g_key_file_to_data(file, &len, NULL);
     char *dir = g_path_get_dirname(s->path);

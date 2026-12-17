@@ -219,3 +219,34 @@ row.tab-group > box { padding: 0 8px; }
 .floating-menu { border-width: 1px; border-style: solid; }
 .light .floating-menu { background-color: #ffffff; border-color: #e8e8e8; color: #8c8c8c; }
 .dark .floating-menu { background-color: #262626; border-color: #333333; color: #949494; }
+
+/* The bookmarks bar above the page */
+.bookmarks-bar { padding: 3px 8px; min-height: 30px; border-bottom: 1px solid transparent; }
+.light .bookmarks-bar { background-color: #ffffff; border-bottom-color: #e8e8e8; }
+.dark .bookmarks-bar { background-color: #1c1c1c; border-bottom-color: #333333; }
+.bookmarks-bar-item {
+  border: none; box-shadow: none; background: transparent;
+  min-height: 24px; padding: 2px 8px; border-radius: 6px; font-size: 12px;
+}
+.light .bookmarks-bar-item { color: #171717; }
+.dark .bookmarks-bar-item { color: #ededed; }
+.light .bookmarks-bar-item:hover { background-color: #f6f6f6; }
+.dark .bookmarks-bar-item:hover { background-color: #262626; }
+
+/* Bookmarks panel tools (New Folder / Sort / Export / Import) */
+.panel-tools { padding: 0 10px 8px; }
+.panel-tool {
+  border: none; box-shadow: none; background: transparent;
+  padding: 4px 8px; border-radius: 6px; font-size: 11px;
+}
+.light .panel-tool { background-color: #f6f6f6; color: #171717; }
+.dark .panel-tool { background-color: #262626; color: #ededed; }
+.light .panel-tool:hover { background-color: #efefef; }
+.dark .panel-tool:hover { background-color: #2d2d2d; }
+
+.panel-row-action {
+  border: none; box-shadow: none; background: transparent;
+  min-width: 20px; min-height: 20px; padding: 0; font-size: 11px; opacity: 0.6;
+}
+.light .panel-row-action:hover { background-color: #f6f6f6; opacity: 1; }
+.dark .panel-row-action:hover { background-color: #262626; opacity: 1; }
