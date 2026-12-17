@@ -92,6 +92,7 @@ typedef struct {
     double zoom;
     gboolean reader;
     gboolean autoscroll;
+    gboolean pointer_locked; // page holds pointer lock (reported by pointerlock.js)
     int scroll_x; // last reported window.scrollX while this tab was visible
     int scroll_y;
     int group;    // 0: not in a group
@@ -507,6 +508,7 @@ static void switch_space(App *app, Space *space);
 static void schedule_save(App *app);
 static void save_session_now(App *app);
 static void apply_theme(App *app);
+static void apply_surface_settings(App *app);
 static void refresh_newtab_pages(App *app);
 static void refresh_page_styles_all(App *app);
 static gboolean app_theme_is_dark(App *app);
@@ -535,6 +537,7 @@ static void on_login_message(WebKitUserContentManager *manager, JSCValue *value,
 static void on_autofill_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void on_scroll_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void on_autoscroll_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
+static void on_pointerlock_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static gboolean on_view_wheel_scroll(GtkEventControllerScroll *controller, double dx, double dy,
                                      gpointer data);
 static void request_outline(App *app);
@@ -955,6 +958,48 @@ static void on_revealer_reveal_changed(GObject *object, GParamSpec *spec, gpoint
 static void watch_revealer(GtkWidget *revealer) {
     gtk_widget_set_can_target(revealer, gtk_revealer_get_reveal_child(GTK_REVEALER(revealer)));
     g_signal_connect(revealer, "notify::reveal-child", G_CALLBACK(on_revealer_reveal_changed), NULL);
+    if (g_object_get_data(G_OBJECT(revealer), "search-transition-ms") == NULL) {
+        g_object_set_data(G_OBJECT(revealer), "search-transition-ms",
+                          GINT_TO_POINTER((gint)gtk_revealer_get_transition_duration(GTK_REVEALER(revealer))));
+    }
+}
+
+static void set_css_class(GtkWidget *widget, const char *name, gboolean on) {
+    if (widget == NULL) return;
+    if (on) gtk_widget_add_css_class(widget, name);
+    else gtk_widget_remove_css_class(widget, name);
+}
+
+// Surface options: reduced motion (GTK revealers + CSS), translucent glass
+// chrome when the display is composited, scrollbar style classes, and the
+// fullscreen class. Called whenever one of those settings or the fullscreen
+// state changes.
+static void apply_surface_settings(App *app) {
+    if (app == NULL || app->window == NULL || app->settings == NULL) return;
+    Settings *s = app->settings;
+    GtkWidget *win = app->window;
+    set_css_class(win, "reduce-motion", s->reduce_motion);
+    GdkDisplay *display = gtk_widget_get_display(win);
+    gboolean composited = display != NULL && gdk_display_is_composited(display);
+    // GTK CSS alpha needs a compositing display (Mutter, KWin, Xfwm4 with
+    // compositing, ...); without one the window stays opaque.
+    set_css_class(win, "glass", s->glass && composited);
+    set_css_class(win, "scrollbars-overlay", s->scrollbars == SCROLLBARS_OVERLAY);
+    set_css_class(win, "scrollbars-hidden", s->scrollbars == SCROLLBARS_HIDDEN);
+    set_css_class(win, "fullscreen", gtk_window_is_fullscreen(GTK_WINDOW(win)));
+    if (app->settings_window != NULL)
+        set_css_class(app->settings_window, "reduce-motion", s->reduce_motion);
+    GtkWidget *revealers[] = {
+        app->revealer, app->find_revealer, app->panel_revealer, app->switch_revealer,
+        app->fill_revealer, app->popup_revealer, app->translate_revealer,
+    };
+    for (gsize i = 0; i < G_N_ELEMENTS(revealers); i++) {
+        GtkWidget *r = revealers[i];
+        if (r == NULL || !GTK_IS_REVEALER(r)) continue;
+        gint duration = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(r), "search-transition-ms"));
+        gtk_revealer_set_transition_duration(GTK_REVEALER(r),
+                                             s->reduce_motion ? 0 : (guint)MAX(0, duration));
+    }
 }
 
 
@@ -1118,6 +1163,15 @@ static void on_autoscroll_message(WebKitUserContentManager *manager, JSCValue *v
     tab->autoscroll = g_strcmp0(text, "on") == 0;
     g_free(text);
     if (tab->app->active == tab) menu_refresh(tab->app);
+}
+
+static void on_pointerlock_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
+    (void)manager;
+    Tab *tab = data;
+    if (!jsc_value_is_string(value)) return;
+    char *text = jsc_value_to_string(value);
+    tab->pointer_locked = g_strcmp0(text, "on") == 0;
+    g_free(text);
 }
 
 static void on_view_title(GObject *object, GParamSpec *spec, gpointer data) {
@@ -1716,6 +1770,20 @@ static const char *MEDIA_JS =
     "  setTimeout(tick, 250);\n"
     "})();\n";
 
+// Reports whether a page holds pointer lock (element.requestPointerLock) so
+// Esc can go to the page first and release the pointer before Search uses it.
+static const char *POINTER_LOCK_JS =
+    "(function(){\n"
+    "  function send(){ try { if (window.webkit && window.webkit.messageHandlers &&\n"
+    "      window.webkit.messageHandlers.searchpointerlock) window.webkit.messageHandlers.searchpointerlock.postMessage(\n"
+    "      document.pointerLockElement ? 'on' : 'off'); } catch(e){} }\n"
+    "  document.addEventListener('pointerlockchange', send, true);\n"
+    "  document.addEventListener('pointerlockerror', send, true);\n"
+    "  window.addEventListener('pagehide', function(){ try { if (window.webkit && window.webkit.messageHandlers &&\n"
+    "      window.webkit.messageHandlers.searchpointerlock) window.webkit.messageHandlers.searchpointerlock.postMessage('off'); } catch(e){} });\n"
+    "  send();\n"
+    "})();\n";
+
 static void install_content_scripts(App *app, Tab *tab) {
     if (tab == NULL || tab->view == NULL) return;
     WebKitUserContentManager *manager =
@@ -1734,6 +1802,11 @@ static void install_content_scripts(App *app, Tab *tab) {
         webkit_user_content_manager_add_script(manager, pip_script);
         webkit_user_script_unref(pip_script);
     }
+    WebKitUserScript *pointer_script =
+        webkit_user_script_new(POINTER_LOCK_JS, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                               WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
+    webkit_user_content_manager_add_script(manager, pointer_script);
+    webkit_user_script_unref(pointer_script);
     if (app->login_js != NULL && privacy_offer_passwords(tab->is_private)) {
         WebKitUserScript *login_script =
             webkit_user_script_new(app->login_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
@@ -1960,6 +2033,9 @@ static void tab_setup_view(App *app, Tab *tab, gboolean is_private, WebKitNetwor
     g_signal_connect(manager, "script-message-received::searchautoscroll",
                      G_CALLBACK(on_autoscroll_message), tab);
     webkit_user_content_manager_register_script_message_handler(manager, "searchautoscroll", NULL);
+    g_signal_connect(manager, "script-message-received::searchpointerlock",
+                     G_CALLBACK(on_pointerlock_message), tab);
+    webkit_user_content_manager_register_script_message_handler(manager, "searchpointerlock", NULL);
     GtkEventController *wheel = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
     gtk_event_controller_set_propagation_phase(wheel, GTK_PHASE_CAPTURE);
     g_signal_connect(wheel, "scroll", G_CALLBACK(on_view_wheel_scroll), tab);
@@ -6305,6 +6381,94 @@ static void on_downloads_clear_clicked(GtkButton *button, gpointer data) {
     update_downloads_button(app);
 }
 
+typedef struct {
+    App *app;
+    char *path;
+    char *name;
+    char *url;
+} ScreenshotCtx;
+
+static void screenshot_ctx_free(ScreenshotCtx *ctx) {
+    if (ctx == NULL) return;
+    g_free(ctx->path);
+    g_free(ctx->name);
+    g_free(ctx->url);
+    g_free(ctx);
+}
+
+// The visible snapshot of the active page, saved as a PNG in Downloads and
+// listed as a finished download row (the same list the downloads panel shows).
+static void on_screenshot_ready(GObject *source, GAsyncResult *res, gpointer data) {
+    ScreenshotCtx *ctx = data;
+    App *app = ctx->app;
+    GError *error = NULL;
+    GdkTexture *texture = webkit_web_view_get_snapshot_finish(WEBKIT_WEB_VIEW(source), res, &error);
+    if (error != NULL) g_error_free(error);
+    if (texture == NULL) {
+        if (app != NULL && app->window != NULL) panel_set_status(app, "Could not capture this page");
+        screenshot_ctx_free(ctx);
+        return;
+    }
+    gboolean ok = gdk_texture_save_to_png(texture, ctx->path);
+    g_object_unref(texture);
+    if (!ok || app == NULL || app->window == NULL) {
+        if (app != NULL && app->window != NULL) panel_set_status(app, "Could not save screenshot");
+        screenshot_ctx_free(ctx);
+        return;
+    }
+    DownloadItem *item = g_new0(DownloadItem, 1);
+    item->app = app;
+    item->info.url = g_strdup(ctx->url);
+    item->info.name = g_strdup(ctx->name);
+    item->info.path = g_strdup(ctx->path);
+    item->info.progress = 1.0;
+    item->info.shown_percent = 100;
+    item->info.done = TRUE;
+    g_ptr_array_add(app->downloads, item);
+    char *msg = g_strdup_printf("Screenshot saved to %s", ctx->path);
+    panel_set_status(app, msg);
+    g_free(msg);
+    update_downloads_button(app);
+    if (app->panel_mode == PANEL_DOWNLOADS) render_panel(app);
+    if (app->gapp != NULL) {
+        GNotification *notice = g_notification_new("Screenshot saved");
+        g_notification_set_body(notice, ctx->path);
+        g_application_send_notification(G_APPLICATION(app->gapp), "screenshot", notice);
+        g_object_unref(notice);
+    }
+    screenshot_ctx_free(ctx);
+}
+
+static void take_screenshot(App *app) {
+    if (app == NULL || app->active == NULL || app->active->view == NULL ||
+        !WEBKIT_IS_WEB_VIEW(app->active->view)) return;
+    const char *special = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+    char *dir = NULL;
+    if (special != NULL && special[0] != '\0') {
+        dir = g_strdup(special);
+    } else {
+        const char *home = g_get_home_dir();
+        if (home != NULL && home[0] != '\0') dir = g_build_filename(home, "Downloads", NULL);
+    }
+    if (dir == NULL) return;
+    g_mkdir_with_parents(dir, 0755);
+    GDateTime *now = g_date_time_new_now_local();
+    char *stamp = now != NULL ? g_date_time_format(now, "%Y%m%d-%H%M%S") : NULL;
+    if (now != NULL) g_date_time_unref(now);
+    char *base = stamp != NULL ? g_strdup_printf("screenshot-%s.png", stamp) : g_strdup("screenshot.png");
+    g_free(stamp);
+    char *path = downloads_unique_path(dir, base);
+    g_free(dir);
+    ScreenshotCtx *ctx = g_new0(ScreenshotCtx, 1);
+    ctx->app = app;
+    ctx->path = path;
+    ctx->name = base;
+    const char *uri = tab_url(app->active);
+    ctx->url = g_strdup(uri ? uri : "");
+    webkit_web_view_get_snapshot(WEBKIT_WEB_VIEW(app->active->view), WEBKIT_SNAPSHOT_REGION_VISIBLE,
+                                 WEBKIT_SNAPSHOT_OPTIONS_NONE, NULL, on_screenshot_ready, ctx);
+}
+
 static void on_download_received(WebKitDownload *download, guint64 data_length, gpointer ud) {
     (void)data_length;
     DownloadItem *item = ud;
@@ -7699,6 +7863,43 @@ static void on_darken_light_pages_switch(GObject *sw, GParamSpec *spec, gpointer
     refresh_page_styles_all(app);
 }
 
+static void on_reduce_motion_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->reduce_motion = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    apply_surface_settings(app);
+}
+
+static void on_glass_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->glass = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    apply_surface_settings(app);
+}
+
+static void on_scrollbar_style_changed(GObject *dropdown, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(dropdown));
+    if (selected == GTK_INVALID_LIST_POSITION) return;
+    if (selected == 1) app->settings->scrollbars = SCROLLBARS_OVERLAY;
+    else if (selected == 2) app->settings->scrollbars = SCROLLBARS_HIDDEN;
+    else app->settings->scrollbars = SCROLLBARS_SYSTEM;
+    settings_save(app->settings);
+    refresh_page_styles_all(app);
+    apply_surface_settings(app);
+}
+
+static void on_fullscreen_hide_sidebar_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->fullscreen_hide_sidebar = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    apply_layout(app);
+}
+
 static void on_reader_font_changed(GObject *dropdown, GParamSpec *spec, gpointer data) {
     (void)spec;
     App *app = data;
@@ -8929,6 +9130,42 @@ static GtkWidget *build_appearance_page(App *app) {
                                       "not reach cross-origin frames, and follows the desktop's colour scheme.",
                                       darken));
 
+    GtkWidget *motion = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(motion), app->settings->reduce_motion);
+    g_signal_connect(motion, "notify::active", G_CALLBACK(on_reduce_motion_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Reduce motion",
+                                      "Turn off CSS transitions and GTK revealer animations; panels, the "
+                                      "address field, bars and the menu appear at once instead of sliding "
+                                      "or fading in.",
+                                      motion));
+
+    static const char *scrollbar_names[] = {"System default", "Auto-hide overlay", "Hidden", NULL};
+    GtkWidget *scrollbars = gtk_drop_down_new_from_strings(scrollbar_names);
+    guint scrollbar_index = app->settings->scrollbars == SCROLLBARS_OVERLAY ? 1
+                            : app->settings->scrollbars == SCROLLBARS_HIDDEN ? 2
+                                                                              : 0;
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(scrollbars), scrollbar_index);
+    g_signal_connect(scrollbars, "notify::selected", G_CALLBACK(on_scrollbar_style_changed), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Scrollbars",
+                                      "Auto-hide overlay draws thin, translucent WebKit page scrollbars that "
+                                      "fade back after scrolling; Hidden removes page scrollbars while "
+                                      "wheel, keyboard and AutoScroll still work. The app's own lists "
+                                      "follow the same style where GTK allows it.",
+                                      scrollbars));
+
+    GtkWidget *glass = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(glass), app->settings->glass);
+    g_signal_connect(glass, "notify::active", G_CALLBACK(on_glass_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Translucent glass surfaces",
+                                      "Tint the window chrome with GTK CSS alpha (rgba surfaces) for a "
+                                      "glass-like look. Needs a compositing display (Mutter, KWin, Xfwm4 "
+                                      "with compositing); without a compositor the window stays opaque, "
+                                      "and the page itself is not blurred.",
+                                      glass));
+
     GtkWidget *sidebar = gtk_switch_new();
     gtk_switch_set_active(GTK_SWITCH(sidebar), app->settings->sidebar);
     g_signal_connect(sidebar, "notify::active", G_CALLBACK(on_sidebar_switch), app);
@@ -9885,6 +10122,15 @@ static GtkWidget *build_layout_page(App *app) {
         "Fold the sidebar to a narrow strip with favicons and letters. The button in its "
         "header toggles it too; saved in settings.ini.",
         icons));
+
+    GtkWidget *fs_sidebar = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(fs_sidebar), app->settings->fullscreen_hide_sidebar);
+    g_signal_connect(fs_sidebar, "notify::active", G_CALLBACK(on_fullscreen_hide_sidebar_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Hide sidebar in full screen",
+        "Full screen (F11) hides the sidebar or top tab strip and gives the whole screen to the "
+        "page; the floating menu button stays one click away. Press Esc to leave full screen.",
+        fs_sidebar));
 
     gtk_box_append(GTK_BOX(box), settings_label_row(
         "Sidebar buttons", "Which buttons appear under the tab list.", NULL));
@@ -12909,6 +13155,8 @@ static void open_settings_on(App *app, const char *page_id) {
     gtk_window_set_default_size(GTK_WINDOW(dlg), 960, 720);
     gtk_widget_add_css_class(dlg, "settings-window");
     gtk_widget_add_css_class(dlg, gtk_widget_has_css_class(app->window, "dark") ? "dark" : "light");
+    if (app->settings != NULL && app->settings->reduce_motion)
+        gtk_widget_add_css_class(dlg, "reduce-motion");
     g_signal_connect(dlg, "destroy", G_CALLBACK(on_settings_closed), app);
 
     SettingsUi *ui = g_new0(SettingsUi, 1);
@@ -13318,6 +13566,10 @@ static char *tab_page_css(Tab *tab, const char *host, const char *uri) {
         }
     }
     if (tab_darken_page(tab, uri)) g_string_append(out, settings_darken_light_pages_css());
+    if (tab != NULL && tab->app != NULL && tab->app->settings != NULL) {
+        const char *scroll_css = settings_scrollbars_css(tab->app->settings->scrollbars);
+        if (scroll_css != NULL) g_string_append(out, scroll_css);
+    }
     if (out->len == 0) {
         g_string_free(out, TRUE);
         return NULL;
@@ -14057,19 +14309,22 @@ static void on_permission_answer(GtkButton *button, gpointer data) {
     gboolean allow = GPOINTER_TO_INT(data);
     GtkWidget *dlg = g_object_get_data(G_OBJECT(button), "dlg");
     WebKitPermissionRequest *request = g_object_get_data(G_OBJECT(dlg), "req");
+    if (request != NULL) g_object_ref(request);
     App *app = g_object_get_data(G_OBJECT(dlg), "app");
     const char *host = g_object_get_data(G_OBJECT(dlg), "host");
     gint perm = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(dlg), "perm"));
-    if (request) {
-        if (allow) webkit_permission_request_allow(request);
-        else webkit_permission_request_deny(request);
-    }
     if (app != NULL && host != NULL && host[0] != '\0' && perm >= 0 &&
         perm < SITE_PERMISSION_COUNT) {
         sites_set_permission(app->sites, host, (SitePermission)perm,
                              allow ? SITE_DECISION_ALLOW : SITE_DECISION_DENY);
     }
+    // Close the dialog before answering; the request keeps its own reference.
     gtk_window_destroy(GTK_WINDOW(dlg));
+    if (request != NULL) {
+        if (allow) webkit_permission_request_allow(request);
+        else webkit_permission_request_deny(request);
+        g_object_unref(request);
+    }
 }
 
 static gboolean on_permission_request(WebKitWebView *view, WebKitPermissionRequest *request, gpointer data) {
@@ -14078,7 +14333,20 @@ static gboolean on_permission_request(WebKitWebView *view, WebKitPermissionReque
     App *app = tab->app;
     SitePermission kind = SITE_PERMISSION_MEDIA;
     gboolean known = permission_kind_for(request, &kind);
+    gboolean pointer_lock =
+        G_TYPE_CHECK_INSTANCE_TYPE(request, webkit_pointer_lock_permission_request_get_type());
     char *host = host_of(tab_url(tab));
+    // Pointer lock is granted like Safari does it: only the tab in front
+    // gets the mouse, and the request itself comes from the page's own user
+    // gesture (WebKitGTK enforces that). A permission dialog would outlive
+    // that activation and make WebKit fire pointerlockerror when answered,
+    // so allow/deny here; JS reports the lock state back for Esc.
+    if (pointer_lock) {
+        if (tab == app->active) webkit_permission_request_allow(request);
+        else webkit_permission_request_deny(request);
+        g_free(host);
+        return TRUE;
+    }
     if (known && host != NULL && !tab->is_private) {
         SiteDecision decision = sites_permission(app->sites, host, kind);
         if (decision == SITE_DECISION_ALLOW) {
@@ -18069,7 +18337,10 @@ static void update_sidebar_buttons(App *app) {
 static void apply_layout(App *app) {
     if (app == NULL || app->settings == NULL) return;
     gboolean top = app->settings->layout == LAYOUT_TOP_TABS;
-    gboolean show_sidebar = !top && app->settings->sidebar;
+    gboolean fullscreen = app->window != NULL &&
+                          gtk_window_is_fullscreen(GTK_WINDOW(app->window));
+    gboolean hide_chrome = fullscreen && app->settings->fullscreen_hide_sidebar;
+    gboolean show_sidebar = !top && app->settings->sidebar && !hide_chrome;
     gboolean icons = app->settings->sidebar_icons_only;
     if (app->sidebar != NULL) {
         gtk_widget_set_visible(app->sidebar, show_sidebar);
@@ -18092,11 +18363,11 @@ static void apply_layout(App *app) {
     if (app->spaces_box != NULL)
         gtk_orientable_set_orientation(GTK_ORIENTABLE(app->spaces_box),
                                        icons ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
-    if (app->pins_box != NULL)
+    if (app->pins_box != NULL && GTK_IS_FLOW_BOX(app->pins_box))
         gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(app->pins_box), icons ? 1 : 5);
-    if (app->top_strip != NULL) gtk_widget_set_visible(app->top_strip, top);
+    if (app->top_strip != NULL) gtk_widget_set_visible(app->top_strip, top && !hide_chrome);
     if (app->menu_button_float != NULL)
-        gtk_widget_set_visible(app->menu_button_float, !top && !show_sidebar);
+        gtk_widget_set_visible(app->menu_button_float, !show_sidebar && (!top || hide_chrome));
     if (app->sidebar_toggle != NULL) {
         gtk_button_set_label(GTK_BUTTON(app->sidebar_toggle), icons ? "\xe2\x87\xa5" : "\xe2\x87\xa4");
         gtk_widget_set_tooltip_text(app->sidebar_toggle,
@@ -18128,6 +18399,7 @@ static void apply_layout(App *app) {
     rebuild_top_tabs(app);
     rebuild_media_panel(app);
     update_top_nav(app);
+    apply_surface_settings(app);
     menu_refresh(app);
 }
 
@@ -18790,6 +19062,8 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
             webkit_print_operation_run_dialog(op, GTK_WINDOW(app->window));
             g_object_unref(op);
         }
+    } else if (strcmp(id, "take-screenshot") == 0) {
+        take_screenshot(app);
     } else if (strcmp(id, "undo") == 0) {
         menu_editing_command(app, WEBKIT_EDITING_COMMAND_UNDO);
     } else if (strcmp(id, "redo") == 0) {
@@ -19220,7 +19494,11 @@ static void open_shortcuts(App *app) {
 static void on_fullscreen_changed(GObject *window, GParamSpec *spec, gpointer data) {
     (void)window;
     (void)spec;
-    menu_refresh(data);
+    App *app = data;
+    if (app == NULL || app->window == NULL) return;
+    if (gtk_window_is_fullscreen(GTK_WINDOW(app->window)) && entry_shown(app)) hide_entry(app);
+    apply_layout(app);
+    menu_refresh(app);
 }
 
 // ── keys ────────────────────────────────────────────────────────────────────
@@ -19286,6 +19564,9 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
 
     if (!ctrl && !alt && !super) {
         if (keyval == GDK_KEY_Escape) {
+            // While a page holds pointer lock, Escape is the page's: WebKit
+            // releases the pointer on it, before Search's own Escape jobs.
+            if (app->active != NULL && app->active->pointer_locked) return FALSE;
             if (switcher_open(app)) {
                 close_switcher(app);
                 return TRUE;
@@ -19305,6 +19586,10 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
             }
             if (gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer))) {
                 close_panel(app);
+                return TRUE;
+            }
+            if (gtk_window_is_fullscreen(GTK_WINDOW(app->window))) {
+                gtk_window_unfullscreen(GTK_WINDOW(app->window));
                 return TRUE;
             }
             return FALSE;
@@ -19331,6 +19616,21 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
         if (spec != NULL) {
             // Cut, Copy, Paste … stay with the field while the caret is in one.
             if (spec->role == SHORTCUT_ROLE_TEXT_EDIT && focus_is_text(app)) return FALSE;
+            // Ctrl+Shift+P floats media when the page has some; on any other
+            // page the same key takes a screenshot (both share one combo
+            // because the menu table has one unique default per key).
+            if (strcmp(spec->id, "float-video") == 0) {
+                MenuContext ctx;
+                menu_fill_context(app, &ctx);
+                const MenuItem *float_item = menu_item_find("float-video");
+                const MenuItem *shot_item = menu_item_find("take-screenshot");
+                if (float_item != NULL && !menu_item_enabled(float_item, &ctx) &&
+                    shot_item != NULL && menu_item_enabled(shot_item, &ctx)) {
+                    menu_perform(app, "take-screenshot", NULL);
+                    menu_refresh(app);
+                    return TRUE;
+                }
+            }
             run_shortcut(app, spec);
             return TRUE;
         }
@@ -19404,6 +19704,7 @@ static void apply_theme(App *app) {
         gtk_widget_remove_css_class(app->pip_window, "dark");
         gtk_widget_add_css_class(app->pip_window, dark ? "dark" : "light");
     }
+    apply_surface_settings(app);
     menu_refresh(app);
 }
 

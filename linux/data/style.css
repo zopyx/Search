@@ -838,3 +838,37 @@ row.tab-group > box { padding: 0 8px; }
 }
 .light .import-window entry { background-color: #f6f6f6; border-color: #e0e0e0; color: #171717; }
 .dark .import-window entry { background-color: #262626; border-color: #333333; color: #ededed; }
+/* Reduced motion (Appearance › Reduce motion): no CSS transitions or
+   animations; main.c also sets every GtkRevealer transition duration to 0. */
+.reduce-motion,
+.reduce-motion * { transition: none; animation: none; }
+
+/* Translucent glass chrome (Appearance › Translucent glass surfaces). Only
+   applied when the display is composited; otherwise the window stays opaque. */
+window.glass { background-color: transparent; }
+.light.glass .root { background-color: rgba(255, 255, 255, 0.82); }
+.dark.glass .root { background-color: rgba(28, 28, 28, 0.82); }
+.light.glass .sidebar { background-color: rgba(255, 255, 255, 0.70); }
+.dark.glass .sidebar { background-color: rgba(28, 28, 28, 0.70); }
+.light.glass .top-tabs-bar { background-color: rgba(255, 255, 255, 0.70); }
+.dark.glass .top-tabs-bar { background-color: rgba(28, 28, 28, 0.70); }
+.light.glass .pages { background-color: rgba(255, 255, 255, 0.86); }
+.dark.glass .pages { background-color: rgba(28, 28, 28, 0.86); }
+.light.glass .panel { background-color: rgba(255, 255, 255, 0.78); }
+.dark.glass .panel { background-color: rgba(28, 28, 28, 0.78); }
+
+/* Scrollbars in the app's own lists (Appearance › Scrollbars). Pages get the
+   matching WebKit user style sheet from settings_scrollbars_css(). */
+.scrollbars-overlay scrollbar slider {
+  min-width: 6px; min-height: 6px;
+  border: none; border-radius: 999px;
+  background-color: rgba(128, 128, 128, 0.35);
+}
+.scrollbars-overlay scrollbar slider:hover { background-color: rgba(128, 128, 128, 0.70); }
+.scrollbars-overlay scrollbar trough { background-color: transparent; }
+.scrollbars-hidden scrollbar { opacity: 0; min-width: 0; min-height: 0; }
+
+/* Full screen (F11): the window's own border and chrome fold away. */
+.fullscreen .sidebar { border-right: none; }
+.fullscreen .top-tabs-bar { border-bottom: none; }
+.fullscreen .root { border-radius: 0; }

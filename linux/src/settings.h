@@ -28,6 +28,12 @@ typedef enum {
 } WindowLayout;
 
 typedef enum {
+    SCROLLBARS_SYSTEM,
+    SCROLLBARS_OVERLAY,
+    SCROLLBARS_HIDDEN,
+} ScrollbarStyle;
+
+typedef enum {
     NEWTAB_BG_PLAIN,
     NEWTAB_BG_COLOR,
     NEWTAB_BG_GRADIENT,
@@ -63,6 +69,7 @@ typedef struct {
     gboolean sidebar_show_bookmarks;
     gboolean sidebar_show_downloads;
     gboolean sidebar_show_profile;
+    gboolean fullscreen_hide_sidebar; // hide sidebar/top strip in full screen (on)
     gboolean high_contrast_tabs; // stronger tab title contrast
     gboolean roomy_tabs;         // taller, more padded tab rows
     gboolean bookmarks_bar;   // the bookmarks bar above the page (on by default)
@@ -75,6 +82,9 @@ typedef struct {
     gboolean web_inspector;   // WebKit developer extras: Inspect Element everywhere (on)
     gboolean developer_local; // Developer Mode on local sites by itself (on)
     Theme theme;
+    gboolean reduce_motion;  // no GTK revealer/CSS animation (off)
+    ScrollbarStyle scrollbars; // system, thin auto-hide overlay, or hidden
+    gboolean glass;          // translucent chrome where the display is composited (off)
     // New tab background: plain, a colour, a gradient preset, a CSS-drawn
     // mural preset, or a local image copied into the config folder.
     NewTabBackground newtab_bg;
@@ -139,6 +149,12 @@ Theme settings_theme_from_name(const char *name);
 
 const char *settings_layout_name(WindowLayout layout);
 WindowLayout settings_layout_from_name(const char *name);
+
+const char *settings_scrollbar_style_name(ScrollbarStyle style);
+ScrollbarStyle settings_scrollbar_style_from_name(const char *name);
+// WebKit user style sheet for pages: thin auto-hide overlay scrollbars or
+// hidden scrollbars; NULL for the system default.
+const char *settings_scrollbars_css(ScrollbarStyle style);
 
 const char *settings_newtab_bg_name(NewTabBackground bg);
 NewTabBackground settings_newtab_bg_from_name(const char *name);
