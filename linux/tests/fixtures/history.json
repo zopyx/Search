@@ -1,0 +1,7 @@
+{
+  "metadata": {"data_type": "history", "version": 1},
+  "history": [
+    {"url": "https://history.example/new", "title": "History New", "visits_count": 1, "time_usec": 1700000300000000},
+    {"url": "https://history.example/old", "title": "History Old", "visits_count": 2, "time_usec": 1700000200000000}
+  ]
+}

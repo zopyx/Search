@@ -1,0 +1,51 @@
+{
+  "checksum": "test",
+  "roots": {
+    "bookmark_bar": {
+      "children": [
+        {
+          "date_added": "13344473600000000",
+          "guid": "1",
+          "name": "Chrome Home",
+          "type": "url",
+          "url": "https://chrome.example/"
+        },
+        {
+          "children": [
+            {
+              "date_added": "13344473610000000",
+              "guid": "2",
+              "name": "Work Item",
+              "type": "url",
+              "url": "https://work.example/project"
+            }
+          ],
+          "date_added": "13344473600000000",
+          "name": "Work",
+          "type": "folder"
+        }
+      ],
+      "name": "Bookmarks bar",
+      "type": "folder"
+    },
+    "other": {
+      "children": [
+        {
+          "date_added": "13344473620000000",
+          "guid": "3",
+          "name": "Other Site",
+          "type": "url",
+          "url": "https://other.example/"
+        }
+      ],
+      "name": "Other bookmarks",
+      "type": "folder"
+    },
+    "synced": {
+      "children": [],
+      "name": "Mobile bookmarks",
+      "type": "folder"
+    }
+  },
+  "version": 1
+}

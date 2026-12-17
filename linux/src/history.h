@@ -20,6 +20,10 @@ void history_free(History *history);
 // Adds a visit, or moves the newest visit of the same url to the front and
 // takes the new title. Saves the file.
 void history_add(History *history, const char *url, const char *title, gint64 time);
+// Adds several visits with one save at the end (used by history import).
+// Returns how many valid entries were added.
+guint history_add_many(History *history, const char *const *urls, const char *const *titles,
+                       const gint64 *times, guint count);
 
 // Rows whose address or title contains `text` (case-insensitive), newest
 // first. The caller frees the array with history_entries_free().

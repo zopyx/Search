@@ -15,6 +15,7 @@
 #include "spaces_export.h"
 #include "hides.h"
 #include "importer.h"
+#include "migration.h"
 #include "devmode.h"
 #include "secrets.h"
 #include "autofill_secrets.h"
@@ -351,6 +352,7 @@ struct App {
     Shortcuts *shortcuts;
     DevMode *devmode;
     GtkWidget *settings_window;
+    GtkWidget *import_window;
     gpointer settings_ui; // SettingsUi, NULL while the dialog is closed
     ExtensionsStore *extensions;
     ExtensionStorage *extension_storage;
@@ -664,6 +666,12 @@ static void render_bookmarks_bar(App *app);
 static void start_bookmark_import(App *app);
 static void start_bookmark_export(App *app, gboolean html);
 static void export_bookmarks_direct(App *app, gboolean html);
+static void open_import_dialog(App *app, MigrationKind initial_kind);
+static void open_welcome(App *app);
+static void open_whats_new(App *app);
+static void start_export_all(App *app);
+static void start_settings_export(App *app);
+static char *import_spaces_path(App *app, const char *path);
 
 static char *app_config_path(App *app, const char *name) {
     return profile_config_path(app->profiles, app->profile_id, name);
@@ -13906,6 +13914,613 @@ static void start_bookmark_export(App *app, gboolean html) {
     g_object_unref(dialog);
 }
 
+// ── welcome, What's New, unified import and export ──────────────────────────
+
+static char *resource_text(const char *resource) {
+    GBytes *bytes = g_resources_lookup_data(resource, G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+    if (bytes == NULL) return NULL;
+    gsize size = 0;
+    const char *data = g_bytes_get_data(bytes, &size);
+    char *text = g_strndup(data, size);
+    g_bytes_unref(bytes);
+    return text;
+}
+
+static GtkWidget *dialog_window(App *app, const char *title, int width, int height,
+                                const char *css_class) {
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), title);
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), width, height);
+    gtk_widget_add_css_class(win, css_class);
+    gtk_widget_add_css_class(win, gtk_widget_has_css_class(app->window, "dark") ? "dark" : "light");
+    return win;
+}
+
+static char *whatsnew_latest_display(void) {
+    char *text = resource_text("/app/search/whatsnew.txt");
+    if (text == NULL) return g_strdup("No release notes are bundled.");
+    GPtrArray *sections = whatsnew_sections_parse(text);
+    char *out = NULL;
+    if (sections->len > 0) {
+        WhatsNewSection *s = g_ptr_array_index(sections, 0);
+        out = g_strdup_printf("%s — %s\n\n%s", s->version, s->title, s->body);
+    } else {
+        out = g_strdup(text);
+    }
+    whatsnew_sections_free(sections);
+    g_free(text);
+    return out;
+}
+
+static void welcome_mark_seen(App *app) {
+    if (app == NULL || app->settings == NULL) return;
+    if (!app->settings->welcomed) {
+        app->settings->welcomed = TRUE;
+        settings_save(app->settings);
+    }
+}
+
+static gboolean on_welcome_close_request(GtkWindow *window, gpointer data) {
+    (void)window;
+    welcome_mark_seen(data);
+    return FALSE;
+}
+
+static void on_welcome_start(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    GtkWidget *win = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_WINDOW);
+    welcome_mark_seen(app);
+    if (win != NULL) gtk_window_destroy(GTK_WINDOW(win));
+}
+
+static void on_welcome_import(GtkButton *button, gpointer data) {
+    App *app = data;
+    GtkWidget *win = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_WINDOW);
+    welcome_mark_seen(app);
+    if (win != NULL) gtk_window_destroy(GTK_WINDOW(win));
+    open_import_dialog(app, MIGRATION_AUTO);
+}
+
+static void on_welcome_import_passwords(GtkButton *button, gpointer data) {
+    App *app = data;
+    GtkWidget *win = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_WINDOW);
+    welcome_mark_seen(app);
+    if (win != NULL) gtk_window_destroy(GTK_WINDOW(win));
+    open_import_dialog(app, MIGRATION_PASSWORDS_CSV);
+}
+
+static void on_welcome_settings(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    GtkWidget *win = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_WINDOW);
+    welcome_mark_seen(app);
+    if (win != NULL) gtk_window_destroy(GTK_WINDOW(win));
+    open_settings(app);
+}
+
+static void open_welcome(App *app) {
+    if (app == NULL) return;
+    GtkWidget *win = dialog_window(app, "Welcome to Search", 660, 700, "welcome-window");
+    g_signal_connect(win, "close-request", G_CALLBACK(on_welcome_close_request), app);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_add_css_class(box, "welcome-box");
+    GtkWidget *title = gtk_label_new("Welcome to Search");
+    gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+    gtk_widget_add_css_class(title, "welcome-title");
+    gtk_box_append(GTK_BOX(box), title);
+    GtkWidget *intro = gtk_label_new(
+        "A browser with nothing in the way: tabs down the side, spaces for separate sets of tabs, "
+        "and one field. This first-run panel shows how to bring your browsing over and what is new.");
+    gtk_label_set_wrap(GTK_LABEL(intro), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(intro), 0.0f);
+    gtk_widget_add_css_class(intro, "welcome-hint");
+    gtk_box_append(GTK_BOX(box), intro);
+
+    GtkWidget *bring = gtk_label_new("Bring your browsing over");
+    gtk_label_set_xalign(GTK_LABEL(bring), 0.0f);
+    gtk_widget_add_css_class(bring, "welcome-section");
+    gtk_box_append(GTK_BOX(box), bring);
+    GtkWidget *bring_hint = gtk_label_new(
+        "Import bookmarks (Netscape HTML, Chrome/Edge/Brave/Firefox JSON, Safari plist), history "
+        "(Chrome/Firefox SQLite or JSON), passwords (CSV) or settings. Everything is read locally; "
+        "nothing is uploaded.");
+    gtk_label_set_wrap(GTK_LABEL(bring_hint), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(bring_hint), 0.0f);
+    gtk_widget_add_css_class(bring_hint, "welcome-hint");
+    gtk_box_append(GTK_BOX(box), bring_hint);
+    GtkWidget *shortcuts = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *import_btn = gtk_button_new_with_label("Import from Another Browser…");
+    gtk_widget_add_css_class(import_btn, "suggested-action");
+    g_signal_connect(import_btn, "clicked", G_CALLBACK(on_welcome_import), app);
+    GtkWidget *csv_btn = gtk_button_new_with_label("Import Passwords (CSV)…");
+    g_signal_connect(csv_btn, "clicked", G_CALLBACK(on_welcome_import_passwords), app);
+    GtkWidget *settings_btn = gtk_button_new_with_label("Open Settings…");
+    g_signal_connect(settings_btn, "clicked", G_CALLBACK(on_welcome_settings), app);
+    gtk_box_append(GTK_BOX(shortcuts), import_btn);
+    gtk_box_append(GTK_BOX(shortcuts), csv_btn);
+    gtk_box_append(GTK_BOX(shortcuts), settings_btn);
+    gtk_box_append(GTK_BOX(box), shortcuts);
+
+    GtkWidget *wn_heading = gtk_label_new("What's New");
+    gtk_label_set_xalign(GTK_LABEL(wn_heading), 0.0f);
+    gtk_widget_add_css_class(wn_heading, "welcome-section");
+    gtk_box_append(GTK_BOX(box), wn_heading);
+    char *latest = whatsnew_latest_display();
+    GtkWidget *wn_label = gtk_label_new(latest);
+    g_free(latest);
+    gtk_label_set_wrap(GTK_LABEL(wn_label), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(wn_label), 0.0f);
+    gtk_widget_add_css_class(wn_label, "whatsnew-text");
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 230);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), wn_label);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    gtk_box_append(GTK_BOX(box), scroll);
+
+    GtkWidget *foot = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *note = gtk_label_new("You can reopen this panel from Help › Welcome to Search.");
+    gtk_label_set_xalign(GTK_LABEL(note), 0.0f);
+    gtk_widget_set_hexpand(note, TRUE);
+    gtk_widget_add_css_class(note, "welcome-hint");
+    GtkWidget *start = gtk_button_new_with_label("Start Browsing");
+    gtk_widget_add_css_class(start, "suggested-action");
+    g_signal_connect(start, "clicked", G_CALLBACK(on_welcome_start), app);
+    gtk_box_append(GTK_BOX(foot), note);
+    gtk_box_append(GTK_BOX(foot), start);
+    gtk_box_append(GTK_BOX(box), foot);
+
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+static void open_whats_new(App *app) {
+    GtkWidget *win = dialog_window(app, "What's New", 620, 560, "whatsnew-window");
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(box, "import-box");
+    GtkWidget *title = gtk_label_new("What's New in Search");
+    gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+    gtk_widget_add_css_class(title, "import-title");
+    gtk_box_append(GTK_BOX(box), title);
+    char *text = resource_text("/app/search/whatsnew.txt");
+    GtkWidget *label = gtk_label_new(text ? text : "No release notes are bundled.");
+    g_free(text);
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+    gtk_widget_add_css_class(label, "whatsnew-text");
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), label);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    gtk_box_append(GTK_BOX(box), scroll);
+    GtkWidget *close = gtk_button_new_with_label("Close");
+    gtk_widget_set_halign(close, GTK_ALIGN_END);
+    g_signal_connect_swapped(close, "clicked", G_CALLBACK(gtk_window_destroy), win);
+    gtk_box_append(GTK_BOX(box), close);
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+typedef struct {
+    App *app;
+    GtkWidget *window;
+    GtkWidget *kind_drop;
+    GtkWidget *path_entry;
+    GtkWidget *status;
+} ImportUi;
+
+static void import_ui_free(gpointer data) { g_free(data); }
+
+static void on_import_window_destroy(GtkWidget *widget, gpointer data) {
+    (void)widget;
+    ImportUi *ui = data;
+    if (ui != NULL && ui->app != NULL && ui->app->import_window == ui->window)
+        ui->app->import_window = NULL;
+}
+
+typedef struct {
+    GtkWidget *window; // ref held while the file chooser is open
+} ImportChooseCtx;
+
+static void on_import_choose_file(GObject *source, GAsyncResult *res, gpointer data) {
+    ImportChooseCtx *ctx = data;
+    GError *error = NULL;
+    GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), res, &error);
+    if (error != NULL) {
+        if (!g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED))
+            g_warning("search: import file dialog failed: %s", error->message);
+        g_error_free(error);
+    }
+    if (file != NULL) {
+        char *path = g_file_get_path(file);
+        g_object_unref(file);
+        if (path != NULL) {
+            ImportUi *ui = g_object_get_data(G_OBJECT(ctx->window), "import-ui");
+            if (ui != NULL && ui->path_entry != NULL)
+                gtk_editable_set_text(GTK_EDITABLE(ui->path_entry), path);
+            g_free(path);
+        }
+    }
+    g_object_unref(ctx->window);
+    g_free(ctx);
+}
+
+static void on_import_choose_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    ImportUi *ui = data;
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Choose File to Import");
+    ImportChooseCtx *ctx = g_new0(ImportChooseCtx, 1);
+    ctx->window = g_object_ref(ui->window);
+    gtk_file_dialog_open(dialog, GTK_WINDOW(ui->window), NULL, on_import_choose_file, ctx);
+    g_object_unref(dialog);
+}
+
+static void import_set_status(ImportUi *ui, const char *text) {
+    if (ui != NULL && ui->status != NULL)
+        gtk_label_set_text(GTK_LABEL(ui->status), text != NULL ? text : "");
+}
+
+static void import_dialog_run(ImportUi *ui) {
+    App *app = ui->app;
+    char *path = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(ui->path_entry))));
+    if (path[0] == '\0') {
+        import_set_status(ui, "Choose a file to import.");
+        g_free(path);
+        return;
+    }
+    GtkStringObject *selected = gtk_drop_down_get_selected_item(GTK_DROP_DOWN(ui->kind_drop));
+    const char *selected_id = selected != NULL ? gtk_string_object_get_string(selected) : NULL;
+    MigrationKind kind = migration_kind_from_id(selected_id);
+    char *data = NULL;
+    gsize len = 0;
+    GError *read_error = NULL;
+    if (!g_file_get_contents(path, &data, &len, &read_error)) {
+        char *msg = g_strdup_printf("Could not read %s: %s", path,
+                                    read_error ? read_error->message : "error");
+        import_set_status(ui, msg);
+        g_message("search: import: %s", msg);
+        g_free(msg);
+        if (read_error) g_error_free(read_error);
+        g_free(path);
+        return;
+    }
+    gboolean spaces_file = FALSE;
+    if (kind == MIGRATION_AUTO) {
+        if (data != NULL && len < 4 * 1024 * 1024 && strstr(data, "search-spaces") != NULL &&
+            strstr(data, "\"format\"") != NULL) {
+            spaces_file = TRUE;
+        } else {
+            kind = migration_detect(path, data, len);
+        }
+        if (kind == MIGRATION_AUTO && !spaces_file) {
+            import_set_status(ui, "Could not detect the file type. Choose a source above.");
+            g_message("search: import: could not detect file type for %s", path);
+            g_free(data);
+            g_free(path);
+            return;
+        }
+    }
+    if (spaces_file) {
+        char *msg = import_spaces_path(app, path);
+        if (msg != NULL) {
+            import_set_status(ui, msg);
+            g_message("search: import spaces: %s", msg);
+            g_free(msg);
+        } else {
+            import_set_status(ui, "Could not import spaces.");
+        }
+    } else if (migration_kind_is_bookmarks(kind)) {
+        GError *error = NULL;
+        GPtrArray *links = migration_bookmarks_parse(kind, path, data, len, &error);
+        if (links == NULL) {
+            char *msg = g_strdup_printf("Could not import bookmarks: %s",
+                                        error ? error->message : "unknown error");
+            import_set_status(ui, msg);
+            g_message("search: import: %s", msg);
+            g_free(msg);
+            if (error) g_error_free(error);
+        } else {
+            guint added = 0;
+            for (guint i = 0; i < links->len; i++) {
+                ImportedLink *link = g_ptr_array_index(links, i);
+                if (bookmarks_add_in(app->bookmarks, link->url, link->title, link->folder)) added++;
+            }
+            guint total = links->len;
+            importer_links_free(links);
+            bookmarks_ui_refresh(app);
+            if (added > 0) {
+                gboolean panel_open = gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer)) &&
+                                      app->panel_mode == PANEL_BOOKMARKS;
+                if (!panel_open) toggle_panel(app, PANEL_BOOKMARKS);
+            }
+            char *msg = g_strdup_printf("Imported %u of %u %s.", added, total,
+                                        total == 1 ? "bookmark" : "bookmarks");
+            import_set_status(ui, msg);
+            g_message("search: import: %s (%s)", msg, path);
+            g_free(msg);
+        }
+    } else if (migration_kind_is_history(kind)) {
+        GError *error = NULL;
+        GPtrArray *places = migration_history_parse(kind, path, data, len, &error);
+        if (places == NULL) {
+            char *msg = g_strdup_printf("Could not import history: %s",
+                                        error ? error->message : "unknown error");
+            import_set_status(ui, msg);
+            g_message("search: import: %s", msg);
+            g_free(msg);
+            if (error) g_error_free(error);
+        } else {
+            guint n = places->len;
+            const char **urls = g_new0(const char *, n + 1);
+            const char **titles = g_new0(const char *, n + 1);
+            gint64 *times = g_new0(gint64, n + 1);
+            for (guint i = 0; i < n; i++) {
+                ImportedPlace *p = g_ptr_array_index(places, i);
+                urls[i] = p->url;
+                titles[i] = p->title;
+                times[i] = p->time > 0 ? p->time : g_get_real_time();
+            }
+            guint added = history_add_many(app->history, urls, titles, times, n);
+            g_free(urls);
+            g_free(titles);
+            g_free(times);
+            migration_places_free(places);
+            if (app->panel_mode == PANEL_HISTORY && app->panel_rows != NULL) render_panel(app);
+            char *msg = g_strdup_printf("Imported %u history %s.", added,
+                                        added == 1 ? "entry" : "entries");
+            import_set_status(ui, msg);
+            g_message("search: import: %s (%s)", msg, path);
+            g_free(msg);
+        }
+    } else if (migration_kind_is_passwords(kind)) {
+        PasswordImport *pim = password_import_csv(data);
+        int imported = 0, failed = 0;
+        for (guint i = 0; i < pim->credentials->len; i++) {
+            ImportedCredential *c = g_ptr_array_index(pim->credentials, i);
+            if (secrets_store(app->secrets, c->origin, c->username, c->password)) imported++;
+            else failed++;
+        }
+        GString *text = g_string_new(NULL);
+        g_string_append_printf(text, "Imported %d of %d saved %s.", imported, pim->rows,
+                               pim->rows == 1 ? "login" : "logins");
+        if (failed > 0) g_string_append_printf(text, " %d could not be stored in the keyring.", failed);
+        if (pim->errors->len > 0)
+            g_string_append_printf(text, " %u %s skipped.", pim->errors->len,
+                                   pim->errors->len == 1 ? "row" : "rows");
+        import_set_status(ui, text->str);
+        g_message("search: import: %s (%s)", text->str, path);
+        g_string_free(text, TRUE);
+        password_import_free(pim);
+    } else if (migration_kind_is_settings(kind)) {
+        GError *error = NULL;
+        if (!settings_transfer_import(app->settings, app->shortcuts, data, len, &error)) {
+            char *msg = g_strdup_printf("Could not import settings: %s",
+                                        error ? error->message : "unknown error");
+            import_set_status(ui, msg);
+            g_message("search: import: %s", msg);
+            g_free(msg);
+            if (error) g_error_free(error);
+        } else {
+            settings_save(app->settings);
+            shortcuts_save(app->shortcuts);
+            apply_all_settings(app);
+            import_set_status(ui, "Imported settings and shortcuts.");
+            g_message("search: import: settings and shortcuts from %s", path);
+        }
+    } else {
+        import_set_status(ui, "That source is not supported here.");
+    }
+    menu_refresh(app);
+    g_free(data);
+    g_free(path);
+}
+
+static void on_import_run_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    ImportUi *ui = data;
+    if (ui != NULL) import_dialog_run(ui);
+}
+
+static void on_import_path_activate(GtkEntry *entry, gpointer data) {
+    (void)entry;
+    ImportUi *ui = data;
+    if (ui != NULL) import_dialog_run(ui);
+}
+
+static void open_import_dialog(App *app, MigrationKind initial_kind) {
+    if (app->import_window != NULL) {
+        gtk_window_present(GTK_WINDOW(app->import_window));
+        ImportUi *existing = g_object_get_data(G_OBJECT(app->import_window), "import-ui");
+        if (existing != NULL && initial_kind != MIGRATION_AUTO) {
+            for (gsize i = 0; i < migration_kind_count(); i++) {
+                if (migration_kind_at(i) == initial_kind)
+                    gtk_drop_down_set_selected(GTK_DROP_DOWN(existing->kind_drop), (guint)i);
+            }
+        }
+        return;
+    }
+    GtkWidget *win = dialog_window(app, "Import", 640, 420, "import-window");
+    gtk_window_set_resizable(GTK_WINDOW(win), FALSE);
+    app->import_window = win;
+    ImportUi *ui = g_new0(ImportUi, 1);
+    ui->app = app;
+    ui->window = win;
+    g_object_set_data_full(G_OBJECT(win), "import-ui", ui, import_ui_free);
+    g_signal_connect(win, "destroy", G_CALLBACK(on_import_window_destroy), ui);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(box, "import-box");
+    GtkWidget *title = gtk_label_new("Import from Another Browser");
+    gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+    gtk_widget_add_css_class(title, "import-title");
+    gtk_box_append(GTK_BOX(box), title);
+    GtkWidget *hint = gtk_label_new(
+        "Read bookmarks, history, passwords or settings from another browser or a Search export. "
+        "The file is read locally only; nothing is uploaded.");
+    gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+    gtk_widget_add_css_class(hint, "import-hint");
+    gtk_box_append(GTK_BOX(box), hint);
+
+    GtkWidget *source_label = gtk_label_new("Source");
+    gtk_label_set_xalign(GTK_LABEL(source_label), 0.0f);
+    gtk_widget_add_css_class(source_label, "import-label");
+    gtk_box_append(GTK_BOX(box), source_label);
+    gsize nkinds = migration_kind_count();
+    const char **labels = g_new0(const char *, nkinds + 1);
+    for (gsize i = 0; i < nkinds; i++) labels[i] = migration_kind_label(migration_kind_at(i));
+    ui->kind_drop = gtk_drop_down_new_from_strings(labels);
+    g_free(labels);
+    for (gsize i = 0; i < nkinds; i++) {
+        if (migration_kind_at(i) == initial_kind)
+            gtk_drop_down_set_selected(GTK_DROP_DOWN(ui->kind_drop), (guint)i);
+    }
+    gtk_box_append(GTK_BOX(box), ui->kind_drop);
+
+    GtkWidget *file_label = gtk_label_new("File");
+    gtk_label_set_xalign(GTK_LABEL(file_label), 0.0f);
+    gtk_widget_add_css_class(file_label, "import-label");
+    gtk_box_append(GTK_BOX(box), file_label);
+    GtkWidget *file_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    ui->path_entry = gtk_entry_new();
+    gtk_editable_set_width_chars(GTK_EDITABLE(ui->path_entry), 44);
+    gtk_widget_set_hexpand(ui->path_entry, TRUE);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(ui->path_entry), "/path/to/bookmarks.html");
+    g_signal_connect(ui->path_entry, "activate", G_CALLBACK(on_import_path_activate), ui);
+    GtkWidget *choose = gtk_button_new_with_label("Choose File…");
+    g_signal_connect(choose, "clicked", G_CALLBACK(on_import_choose_clicked), ui);
+    gtk_box_append(GTK_BOX(file_row), ui->path_entry);
+    gtk_box_append(GTK_BOX(file_row), choose);
+    gtk_box_append(GTK_BOX(box), file_row);
+
+    GtkWidget *examples = gtk_label_new(
+        "Examples: bookmarks.html, Chrome/Edge/Brave Bookmarks, Firefox bookmarks.json, "
+        "Safari Bookmarks.plist, Chrome History, Firefox places.sqlite, passwords.csv, "
+        "search-settings.ini.");
+    gtk_label_set_wrap(GTK_LABEL(examples), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(examples), 0.0f);
+    gtk_widget_add_css_class(examples, "import-hint");
+    gtk_box_append(GTK_BOX(box), examples);
+
+    ui->status = gtk_label_new("");
+    gtk_label_set_wrap(GTK_LABEL(ui->status), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(ui->status), 0.0f);
+    gtk_label_set_selectable(GTK_LABEL(ui->status), TRUE);
+    gtk_widget_add_css_class(ui->status, "import-status");
+    gtk_box_append(GTK_BOX(box), ui->status);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *close = gtk_button_new_with_label("Close");
+    g_signal_connect_swapped(close, "clicked", G_CALLBACK(gtk_window_destroy), win);
+    GtkWidget *run = gtk_button_new_with_label("Import");
+    gtk_widget_add_css_class(run, "suggested-action");
+    g_signal_connect(run, "clicked", G_CALLBACK(on_import_run_clicked), ui);
+    gtk_box_append(GTK_BOX(buttons), close);
+    gtk_box_append(GTK_BOX(buttons), run);
+    gtk_box_append(GTK_BOX(box), buttons);
+
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_window_set_focus(GTK_WINDOW(win), ui->path_entry);
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+static void on_settings_export_done(const char *path, gpointer data) {
+    App *app = data;
+    if (path == NULL || app == NULL) return;
+    gsize len = 0;
+    char *payload = settings_transfer_build(app->settings, app->shortcuts, &len);
+    GError *error = NULL;
+    gboolean ok = payload != NULL && g_file_set_contents(path, payload, (gssize)len, &error);
+    if (!ok) {
+        char *msg = g_strdup_printf("Could not export settings: %s",
+                                    error ? error->message : "unknown error");
+        panel_set_status(app, msg);
+        g_message("search: export: %s", msg);
+        g_free(msg);
+        if (error) g_error_free(error);
+    } else {
+        char *msg = g_strdup_printf("Exported settings to %s", path);
+        panel_set_status(app, msg);
+        g_message("search: %s", msg);
+        g_free(msg);
+    }
+    g_free(payload);
+}
+
+static void start_settings_export(App *app) {
+    const char *dir = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+    if (dir == NULL || dir[0] == '\0') dir = g_get_home_dir();
+    save_dialog_run(app, "Export Settings and Shortcuts", "search-settings.ini", dir, FALSE,
+                    on_settings_export_done, app);
+}
+
+static void on_export_all_folder(GObject *source, GAsyncResult *res, gpointer data) {
+    App *app = data;
+    GError *error = NULL;
+    GFile *dir = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(source), res, &error);
+    if (error != NULL) {
+        if (!g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED))
+            g_warning("search: export folder dialog failed: %s", error->message);
+        g_error_free(error);
+        return;
+    }
+    if (dir == NULL) return;
+    char *folder = g_file_get_path(dir);
+    g_object_unref(dir);
+    if (folder == NULL) return;
+    guint written = 0;
+    char *path = g_build_filename(folder, "bookmarks.html", NULL);
+    if (bookmarks_export_html(app->bookmarks, path, NULL)) written++;
+    g_free(path);
+
+    path = g_build_filename(folder, "history.html", NULL);
+    char *history_html = history_export_html(app->history);
+    if (g_file_set_contents(path, history_html, -1, NULL)) written++;
+    g_free(history_html);
+    g_free(path);
+
+    path = g_build_filename(folder, "history.json", NULL);
+    char *history_json = history_export_json(app->history);
+    if (g_file_set_contents(path, history_json, -1, NULL)) written++;
+    g_free(history_json);
+    g_free(path);
+
+    path = g_build_filename(folder, "spaces.json", NULL);
+    Session *session = session_new();
+    collect_session(app, session);
+    if (spaces_export_write_file(session, profile_name_for(app, app->profile_id), path, NULL)) written++;
+    session_free(session);
+    g_free(path);
+
+    path = g_build_filename(folder, "search-settings.ini", NULL);
+    gsize len = 0;
+    char *settings_data = settings_transfer_build(app->settings, app->shortcuts, &len);
+    if (settings_data != NULL && g_file_set_contents(path, settings_data, (gssize)len, NULL)) written++;
+    g_free(settings_data);
+    g_free(path);
+
+    char *msg = g_strdup_printf("Exported %u files to %s", written, folder);
+    panel_set_status(app, msg);
+    g_message("search: %s", msg);
+    g_free(msg);
+    g_free(folder);
+}
+
+static void start_export_all(App *app) {
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Export Everything to a Folder");
+    gtk_file_dialog_select_folder(dialog, GTK_WINDOW(app->window), NULL, on_export_all_folder, app);
+    g_object_unref(dialog);
+}
+
 // ── saved passwords ─────────────────────────────────────────────────────────
 
 static void hide_fill_bar(App *app) {
@@ -17606,6 +18221,93 @@ static void start_spaces_export(App *app) {
     g_object_unref(dialog);
 }
 
+static char *import_spaces_path(App *app, const char *path) {
+    char *pname = NULL;
+    GError *ierr = NULL;
+    Session *imported = spaces_import_file(path, &pname, &ierr);
+    if (imported == NULL) {
+        char *msg = g_strdup_printf("Could not import spaces: %s", ierr ? ierr->message : "unknown error");
+        if (ierr) g_error_free(ierr);
+        g_free(pname);
+        return msg;
+    }
+    guint new_spaces = 0, added_tabs = 0;
+    Space *first_new = NULL;
+    for (guint i = 0; i < imported->spaces->len; i++) {
+        SessionSpace *ss = g_ptr_array_index(imported->spaces, i);
+        Space *space = NULL;
+        for (guint j = 0; j < app->spaces->len; j++) {
+            Space *cand = g_ptr_array_index(app->spaces, j);
+            if (g_strcmp0(cand->name, ss->name) == 0) {
+                space = cand;
+                break;
+            }
+        }
+        if (space == NULL) {
+            space = add_space_ui(app, ss->name, FALSE);
+            new_spaces++;
+            if (first_new == NULL) first_new = space;
+        }
+        space->color = ss->color;
+        g_free(space->icon);
+        space->icon = g_strdup(ss->icon);
+        for (guint k = 0; k < 3; k++) {
+            g_free(space->grad_colours[k]);
+            space->grad_colours[k] = NULL;
+        }
+        space->grad_count = 0;
+        if (ss->gradient_count >= 2) {
+            for (guint k = 0; k < ss->gradient_count && k < 3; k++)
+                space->grad_colours[k] = g_strdup(ss->gradient[k]);
+            space->grad_count = ss->gradient_count;
+            space->grad_angle = ss->gradient_angle;
+            space->grad_grain = ss->gradient_grain;
+        }
+        apply_space_style(space);
+        // Groups get fresh ids in the destination space; tabs map to them.
+        GHashTable *group_map = g_hash_table_new(g_direct_hash, g_direct_equal);
+        int next_group = space->next_group;
+        for (guint j = 0; j < space->groups->len; j++) {
+            Group *cg = g_ptr_array_index(space->groups, j);
+            if (cg->id > next_group) next_group = cg->id;
+        }
+        for (guint j = 0; j < ss->groups->len; j++) {
+            SessionGroup *sg = g_ptr_array_index(ss->groups, j);
+            int new_id = ++next_group;
+            Group *g = g_new0(Group, 1);
+            g->space = space;
+            g->id = new_id;
+            g->name = g_strdup(sg->name);
+            g->color = sg->color;
+            g->collapsed = sg->collapsed;
+            g_ptr_array_add(space->groups, g);
+            g_hash_table_insert(group_map, GINT_TO_POINTER(sg->id), GINT_TO_POINTER(new_id));
+        }
+        space->next_group = next_group;
+        for (guint j = 0; j < ss->tabs->len; j++) {
+            SessionPage *p = g_ptr_array_index(ss->tabs, j);
+            if (p->url == NULL || !p->url[0]) continue;
+            Tab *tab = app_open_tab_in(app, space, p->url, TRUE, p->title);
+            int mapped = GPOINTER_TO_INT(g_hash_table_lookup(group_map, GINT_TO_POINTER(p->group)));
+            tab->group = mapped;
+            added_tabs++;
+        }
+        g_hash_table_unref(group_map);
+    }
+    for (guint i = 0; i < imported->pins->len; i++) {
+        SessionPage *p = g_ptr_array_index(imported->pins, i);
+        if (!pin_contains(app, p->url)) pin_add(app, p->url, p->title);
+    }
+    rebuild_sidebar(app);
+    schedule_save(app);
+    if (first_new != NULL) switch_space(app, first_new);
+    char *msg = g_strdup_printf("Imported %u spaces, %u tabs from %s", new_spaces, added_tabs,
+                                pname ? pname : "file");
+    session_free(imported);
+    g_free(pname);
+    return msg;
+}
+
 static void on_spaces_import_ready(GObject *source, GAsyncResult *res, gpointer data) {
     App *app = data;
     GError *error = NULL;
@@ -17613,92 +18315,9 @@ static void on_spaces_import_ready(GObject *source, GAsyncResult *res, gpointer 
     if (file != NULL) {
         char *path = g_file_get_path(file);
         if (path != NULL) {
-            char *pname = NULL;
-            GError *ierr = NULL;
-            Session *imported = spaces_import_file(path, &pname, &ierr);
-            if (imported != NULL) {
-                guint new_spaces = 0, added_tabs = 0;
-                Space *first_new = NULL;
-                for (guint i = 0; i < imported->spaces->len; i++) {
-                    SessionSpace *ss = g_ptr_array_index(imported->spaces, i);
-                    Space *space = NULL;
-                    for (guint j = 0; j < app->spaces->len; j++) {
-                        Space *cand = g_ptr_array_index(app->spaces, j);
-                        if (g_strcmp0(cand->name, ss->name) == 0) {
-                            space = cand;
-                            break;
-                        }
-                    }
-                    if (space == NULL) {
-                        space = add_space_ui(app, ss->name, FALSE);
-                        new_spaces++;
-                        if (first_new == NULL) first_new = space;
-                    }
-                    space->color = ss->color;
-                    g_free(space->icon);
-                    space->icon = g_strdup(ss->icon);
-                    for (guint k = 0; k < 3; k++) {
-                        g_free(space->grad_colours[k]);
-                        space->grad_colours[k] = NULL;
-                    }
-                    space->grad_count = 0;
-                    if (ss->gradient_count >= 2) {
-                        for (guint k = 0; k < ss->gradient_count && k < 3; k++)
-                            space->grad_colours[k] = g_strdup(ss->gradient[k]);
-                        space->grad_count = ss->gradient_count;
-                        space->grad_angle = ss->gradient_angle;
-                        space->grad_grain = ss->gradient_grain;
-                    }
-                    apply_space_style(space);
-                    // Groups get fresh ids in the destination space; tabs map to them.
-                    GHashTable *group_map = g_hash_table_new(g_direct_hash, g_direct_equal);
-                    int next_group = space->next_group;
-                    for (guint j = 0; j < space->groups->len; j++) {
-                        Group *cg = g_ptr_array_index(space->groups, j);
-                        if (cg->id > next_group) next_group = cg->id;
-                    }
-                    for (guint j = 0; j < ss->groups->len; j++) {
-                        SessionGroup *sg = g_ptr_array_index(ss->groups, j);
-                        int new_id = ++next_group;
-                        Group *g = g_new0(Group, 1);
-                        g->space = space;
-                        g->id = new_id;
-                        g->name = g_strdup(sg->name);
-                        g->color = sg->color;
-                        g->collapsed = sg->collapsed;
-                        g_ptr_array_add(space->groups, g);
-                        g_hash_table_insert(group_map, GINT_TO_POINTER(sg->id), GINT_TO_POINTER(new_id));
-                    }
-                    space->next_group = next_group;
-                    for (guint j = 0; j < ss->tabs->len; j++) {
-                        SessionPage *p = g_ptr_array_index(ss->tabs, j);
-                        if (p->url == NULL || !p->url[0]) continue;
-                        Tab *tab = app_open_tab_in(app, space, p->url, TRUE, p->title);
-                        int mapped = GPOINTER_TO_INT(g_hash_table_lookup(group_map, GINT_TO_POINTER(p->group)));
-                        tab->group = mapped;
-                        added_tabs++;
-                    }
-                    g_hash_table_unref(group_map);
-                }
-                for (guint i = 0; i < imported->pins->len; i++) {
-                    SessionPage *p = g_ptr_array_index(imported->pins, i);
-                    if (!pin_contains(app, p->url)) pin_add(app, p->url, p->title);
-                }
-                rebuild_sidebar(app);
-                schedule_save(app);
-                if (first_new != NULL) switch_space(app, first_new);
-                char *msg = g_strdup_printf("Imported %u spaces, %u tabs from %s", new_spaces, added_tabs,
-                                            pname ? pname : "file");
-                panel_set_status(app, msg);
-                g_free(msg);
-                session_free(imported);
-            } else {
-                char *msg = g_strdup_printf("Could not import spaces: %s", ierr ? ierr->message : "unknown error");
-                panel_set_status(app, msg);
-                g_free(msg);
-                if (ierr) g_error_free(ierr);
-            }
-            g_free(pname);
+            char *msg = import_spaces_path(app, path);
+            panel_set_status(app, msg);
+            g_free(msg);
             g_free(path);
         }
         g_object_unref(file);
@@ -17801,6 +18420,24 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
         open_file_dialog(app);
     } else if (strcmp(id, "import-bookmarks") == 0) {
         start_bookmark_import(app);
+    } else if (strcmp(id, "import") == 0) {
+        open_import_dialog(app, MIGRATION_AUTO);
+    } else if (strcmp(id, "export-bookmarks-html") == 0) {
+        start_bookmark_export(app, TRUE);
+    } else if (strcmp(id, "export-bookmarks-file") == 0) {
+        start_bookmark_export(app, FALSE);
+    } else if (strcmp(id, "export-history-html") == 0) {
+        start_history_export(app, TRUE);
+    } else if (strcmp(id, "export-history-json") == 0) {
+        start_history_export(app, FALSE);
+    } else if (strcmp(id, "export-settings") == 0) {
+        start_settings_export(app);
+    } else if (strcmp(id, "export-all") == 0) {
+        start_export_all(app);
+    } else if (strcmp(id, "whats-new") == 0) {
+        open_whats_new(app);
+    } else if (strcmp(id, "welcome") == 0) {
+        open_welcome(app);
     } else if (strcmp(id, "close-tab") == 0) {
         if (tab != NULL) close_tab(app, tab);
     } else if (strcmp(id, "close-window") == 0) {
@@ -19294,6 +19931,7 @@ static void app_build_window(App *app, gboolean restore) {
     mpris_setup(app);
     app->sleep_source = g_timeout_add_seconds(5, on_sleep_tick, app);
     gtk_window_present(GTK_WINDOW(app->window));
+    if (app->settings->first_run && !app->settings->welcomed) open_welcome(app);
 }
 
 int main(int argc, char **argv) {

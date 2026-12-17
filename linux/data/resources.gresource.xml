@@ -18,5 +18,6 @@
     <file>pip.js</file>
     <file>ai-page.js</file>
     <file>doc.js</file>
+    <file>whatsnew.txt</file>
   </gresource>
 </gresources>

@@ -14,9 +14,10 @@ static const MenuItem menu_table[] = {
     { MENU_FILE, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_FILE, "open-address", "Open Address…", "<Control>l", MENU_ITEM_ACTION, NULL },
     { MENU_FILE, "open-file", "Open File…", "<Control>o", MENU_ITEM_ACTION, NULL },
-    { MENU_FILE, "import-bookmarks", "Import Bookmarks…", NULL, MENU_ITEM_ACTION, NULL },
-    { MENU_FILE, "export-spaces", "Export Spaces…", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_FILE, "import", "Import…", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_FILE, "import-bookmarks", "Import Bookmarks (HTML)…", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_FILE, "import-spaces", "Import Spaces…", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_FILE, NULL, "Export", NULL, MENU_ITEM_SUBMENU, "export" },
     { MENU_FILE, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_FILE, "close-tab", "Close Tab", "<Control>w", MENU_ITEM_ACTION, NULL },
     { MENU_FILE, "close-window", "Close Window", "<Control><Shift>w", MENU_ITEM_ACTION, NULL },
@@ -78,6 +79,18 @@ static const MenuItem menu_table[] = {
     { MENU_APPEARANCE, "theme", "Light", NULL, MENU_ITEM_RADIO, "light" },
     { MENU_APPEARANCE, "theme", "Dark", NULL, MENU_ITEM_RADIO, "dark" },
 
+    // ── File › Export ───────────────────────────────────────────────────
+    { MENU_EXPORT, "export-bookmarks-html", "Bookmarks as HTML (Netscape)…", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_EXPORT, "export-bookmarks-file", "Bookmarks as Bookmark File (.ini)…", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_EXPORT, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
+    { MENU_EXPORT, "export-history-html", "History as HTML…", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_EXPORT, "export-history-json", "History as JSON…", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_EXPORT, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
+    { MENU_EXPORT, "export-spaces", "Spaces (JSON)…", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_EXPORT, "export-settings", "Settings and Shortcuts…", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_EXPORT, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
+    { MENU_EXPORT, "export-all", "Everything to a Folder…", NULL, MENU_ITEM_ACTION, NULL },
+
     // ── Tabs ────────────────────────────────────────────────────────────
     { MENU_TABS, "split-view", "Open in Split View", "<Control><Alt>n", MENU_ITEM_ACTION, NULL },
     { MENU_TABS, "separate-split", "Separate Split Tabs", "<Control><Alt><Shift>n", MENU_ITEM_ACTION, NULL },
@@ -135,6 +148,8 @@ static const MenuItem menu_table[] = {
     { MENU_WINDOW, "zoom-window", "Zoom", NULL, MENU_ITEM_ACTION, NULL },
 
     // ── Help ────────────────────────────────────────────────────────────
+    { MENU_HELP, "whats-new", "What's New…", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_HELP, "welcome", "Welcome to Search…", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_HELP, "shortcuts", "Keyboard Shortcuts", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_HELP, "about", "About Search", NULL, MENU_ITEM_ACTION, NULL },
 
@@ -200,6 +215,10 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
     if (strcmp(a, "new-tab") == 0 || strcmp(a, "new-private-tab") == 0 || strcmp(a, "new-window") == 0 ||
         strcmp(a, "new-profile") == 0 || strcmp(a, "manage-profiles") == 0 ||
         strcmp(a, "export-spaces") == 0 || strcmp(a, "import-spaces") == 0 ||
+        strcmp(a, "import") == 0 || strcmp(a, "export-bookmarks-html") == 0 ||
+        strcmp(a, "export-bookmarks-file") == 0 || strcmp(a, "export-history-html") == 0 ||
+        strcmp(a, "export-history-json") == 0 || strcmp(a, "export-settings") == 0 ||
+        strcmp(a, "export-all") == 0 || strcmp(a, "whats-new") == 0 || strcmp(a, "welcome") == 0 ||
         strcmp(a, "new-space") == 0 || strcmp(a, "open-file") == 0 || strcmp(a, "import-bookmarks") == 0 ||
         strcmp(a, "close-window") == 0 || strcmp(a, "show-sidebar") == 0 || strcmp(a, "hide-sidebar") == 0 ||
         strcmp(a, "compact-sidebar") == 0 || strcmp(a, "tabs-on-top") == 0 ||
@@ -279,6 +298,7 @@ gboolean menu_item_checked(const MenuItem *item, const MenuContext *ctx) {
 
 static MenuSection submenu_section(const char *target) {
     if (g_strcmp0(target, "appearance") == 0) return MENU_APPEARANCE;
+    if (g_strcmp0(target, "export") == 0) return MENU_EXPORT;
     if (g_strcmp0(target, "goto-tab") == 0) return MENU_GOTO_TAB;
     if (g_strcmp0(target, "goto-space") == 0) return MENU_GOTO_SPACE;
     return MENU_NONE;

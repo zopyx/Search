@@ -1,0 +1,27 @@
+Search for Linux — What's New
+=============================
+
+## 1.0.29 — Import, Export and Welcome
+- **Import from other browsers**: a single Import dialog for Netscape HTML
+  bookmarks, Chrome/Chromium/Edge/Brave and Firefox bookmark JSON, Safari
+  Bookmarks.plist, Chrome and Firefox history SQLite files, history JSON,
+  password CSV files and Search settings transfer files.
+- **Unified Export menu**: File › Export saves bookmarks (HTML or key file),
+  history (HTML or JSON), spaces, settings and shortcuts, or everything to one
+  folder.
+- **Welcome and What's New**: a first-run welcome panel with import shortcuts
+  and the latest release notes, plus Help › What's New.
+- **History JSON/HTML import and export**: the history panel and File › Export
+  share the same formats, and imported visits land in the address field's
+  suggestions.
+- **Local only**: files are read in place, never uploaded; passwords go only
+  into the system keyring.
+
+## 1.0.28 — Documents and Tabs
+- Local Markdown preview and editing (Ctrl+S saves), text viewer with encoding
+  detection, ZIP/TAR listing with Extract All, and remote Markdown loading.
+- Tab memory, split view and reopen closed tab improvements.
+
+## 1.0.0 — First Linux Release
+- GTK 4 + WebKitGTK 6.0 browser with sidebar tabs, spaces, bookmarks, history,
+  downloads, reader mode, translation, ad blocking and settings transfer.

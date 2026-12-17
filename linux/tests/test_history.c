@@ -1,4 +1,5 @@
 #include "history.h"
+#include "migration.h"
 
 #include <glib/gstdio.h>
 #include <stdio.h>
@@ -107,6 +108,17 @@ int main(void) {
     EXPECT(strstr(json, "\"version\": 1") != NULL, "json has version");
     EXPECT(strstr(json, "https://example.com/d") != NULL, "json has url");
     EXPECT(strstr(json, "D <tag> & \\\"quote\\\"") != NULL, "json escapes quotes");
+    // Round trip: the exported JSON imports back through the migration reader.
+    GError *jerr = NULL;
+    GPtrArray *round = migration_history_json(json, &jerr);
+    EXPECT(jerr == NULL, "history export JSON imports without error");
+    EXPECT(round != NULL && round->len == 2, "history export JSON round trips two entries");
+    if (round != NULL && round->len == 2) {
+        ImportedPlace *p = g_ptr_array_index(round, 0);
+        EXPECT(strstr(p->url, "https://example.com/") != NULL, "round-trip url");
+        EXPECT(p->time == 5000000 || p->time == 6000000, "round-trip time");
+    }
+    migration_places_free(round);
     char *html = history_export_html(h);
     EXPECT(strstr(html, "<!DOCTYPE html>") != NULL, "html export is a document");
     EXPECT(strstr(html, "https://example.com/c") != NULL, "html has url");
@@ -114,7 +126,19 @@ int main(void) {
     g_free(json);
     g_free(html);
 
-    EXPECT(history_clear(h) == 2, "clear all reports removed");
+    // Bulk import saves once and dedupes against existing visits.
+    const char *bulk_urls[] = { "https://bulk.example/1", "https://bulk.example/2",
+                                "https://example.com/c" };
+    const char *bulk_titles[] = { "Bulk 1", "Bulk 2", "C again" };
+    const gint64 bulk_times[] = { 7000000, 8000000, 9000000 };
+    EXPECT(history_add_many(h, bulk_urls, bulk_titles, bulk_times, 3) == 3,
+           "history_add_many adds three");
+    EXPECT(history_count(h) == 4, "bulk import dedupes existing URL");
+    EXPECT(history_remove(h, "https://bulk.example/2"), "bulk entry removable");
+    EXPECT(history_remove(h, "https://bulk.example/1"), "bulk entry 1 removable");
+    EXPECT(history_remove(h, "https://example.com/c"), "bulk replacement removable");
+    EXPECT(history_count(h) == 1, "one entry left after bulk cleanup");
+    EXPECT(history_clear(h) == 1, "clear all reports removed");
     EXPECT(history_count(h) == 0, "clear all empties");
     history_free(h);
     History *empty = history_open(path);

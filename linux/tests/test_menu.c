@@ -95,7 +95,9 @@ int main(void) {
     // The entries the menu promises to offer.
     static const char *required[] = {
         "new-tab", "new-private-tab", "new-space", "reopen-tab", "open-address", "open-file",
-        "import-bookmarks", "close-tab", "close-window", "print",
+        "import", "import-bookmarks", "close-tab", "close-window", "print",
+        "export-bookmarks-html", "export-bookmarks-file", "export-history-html",
+        "export-history-json", "export-settings", "export-all", "whats-new", "welcome",
         "undo", "redo", "cut", "copy", "paste", "paste-match", "select-all",
         "find", "find-next", "find-previous",
         "show-sidebar", "zoom-in", "zoom-out", "actual-size", "reload", "reload-origin",
@@ -331,9 +333,13 @@ int main(void) {
     flat_add(model, flat);
     gboolean found_sidebar = FALSE, found_newtab = FALSE, found_quit = FALSE;
     gboolean found_themes = FALSE, found_space = FALSE;
+    gboolean found_export = FALSE, found_whatsnew = FALSE;
     for (guint i = 0; i < flat->len; i++) {
         Flat *f = &g_array_index(flat, Flat, i);
         EXPECT(f->label != NULL && f->label[0], "shown entry has a label");
+        if (g_strcmp0(f->action, "win.export-bookmarks-html") == 0) found_export = TRUE;
+        if (g_strcmp0(f->action, "win.export-all") == 0) found_export = TRUE;
+        if (g_strcmp0(f->action, "win.whats-new") == 0) found_whatsnew = TRUE;
         if (g_strcmp0(f->label, "Space 1") == 0 && g_strcmp0(f->action, "win.goto-space-1") == 0)
             found_space = TRUE;
         if (g_strcmp0(f->label, "New Tab") == 0 && i == 0) {
@@ -359,6 +365,8 @@ int main(void) {
     EXPECT(found_sidebar, "View has Show Sidebar");
     EXPECT(found_themes, "View has the theme radios");
     EXPECT(found_space, "Tabs has the Go to Space submenu");
+    EXPECT(found_export, "File has the unified Export submenu entries");
+    EXPECT(found_whatsnew, "Help has What's New");
     EXPECT(found_quit, "Quit is in the root");
     flat_clear(flat);
     g_array_free(flat, TRUE);

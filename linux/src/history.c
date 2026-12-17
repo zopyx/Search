@@ -188,6 +188,32 @@ void history_add(History *history, const char *url, const char *title, gint64 ti
     save(history);
 }
 
+guint history_add_many(History *history, const char *const *urls, const char *const *titles,
+                       const gint64 *times, guint count) {
+    if (history == NULL || urls == NULL) return 0;
+    guint added = 0;
+    for (guint n = 0; n < count; n++) {
+        const char *url = urls[n];
+        if (url == NULL || url[0] == '\0') continue;
+        for (guint i = 0; i < history->entries->len; i++) {
+            HistoryEntry *e = g_ptr_array_index(history->entries, i);
+            if (strcmp(e->url, url) == 0) {
+                g_ptr_array_remove_index(history->entries, i);
+                break;
+            }
+        }
+        g_ptr_array_insert(history->entries, 0,
+                           entry_new(url, titles != NULL ? titles[n] : "", times != NULL ? times[n] : 0));
+        if (history->entries->len > HISTORY_MOST) {
+            g_ptr_array_remove_range(history->entries, HISTORY_MOST,
+                                     history->entries->len - HISTORY_MOST);
+        }
+        added++;
+    }
+    if (added > 0) save(history);
+    return added;
+}
+
 GPtrArray *history_suggest(History *history, const char *text, guint limit) {
     GPtrArray *found = g_ptr_array_new_with_free_func(entry_free);
     if (history == NULL) return found;

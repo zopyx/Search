@@ -107,6 +107,8 @@ typedef struct {
     int reader_font_size;   // px, 14..28
     int reader_line_width;  // px, 480..1200
     ReaderTheme reader_theme;
+    gboolean welcomed;      // the first-run welcome was shown and left
+    gboolean first_run;     // no settings.ini existed when the profile opened
 } Settings;
 
 Settings *settings_open(const char *path);

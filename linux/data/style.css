@@ -808,3 +808,25 @@ row.tab-group > box { padding: 0 8px; }
 .extension-actions { margin-top: 2px; }
 .extension-dialog-box { padding: 16px; }
 .extension-dialog-title { font-weight: 700; font-size: 15px; }
+
+/* Welcome, What's New and the Import dialog */
+.welcome-window, .whatsnew-window, .import-window { background-color: #ffffff; color: #171717; }
+.welcome-window.dark, .whatsnew-window.dark, .import-window.dark { background-color: #1c1c1c; color: #ededed; }
+.welcome-box { padding: 24px; }
+.import-box { padding: 18px; }
+.welcome-title { font-size: 26px; font-weight: 700; }
+.import-title { font-size: 19px; font-weight: 700; }
+.dark .welcome-title, .dark .import-title, .dark .welcome-section, .dark .import-label { color: #ededed; }
+.light .welcome-title, .light .import-title, .light .welcome-section, .light .import-label { color: #171717; }
+.welcome-section { font-size: 14px; font-weight: 600; margin-top: 4px; }
+.import-label { font-size: 12px; font-weight: 600; }
+.welcome-hint, .import-hint { font-size: 12px; opacity: 0.72; }
+.whatsnew-text { font-size: 12px; }
+.import-status { font-size: 13px; font-weight: 600; padding: 4px 0; }
+.light .import-status { color: #18794e; }
+.dark .import-status { color: #8fe3b0; }
+.welcome-window entry, .import-window entry {
+  border-radius: 8px; min-height: 34px; padding: 0 10px; border-width: 1px;
+}
+.light .import-window entry { background-color: #f6f6f6; border-color: #e0e0e0; color: #171717; }
+.dark .import-window entry { background-color: #262626; border-color: #333333; color: #ededed; }

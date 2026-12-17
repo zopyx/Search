@@ -370,6 +370,36 @@ so the frame is rebuilt in GTK.
   (Chrome, Firefox, Safari, Arc), keeps its folder hierarchy, adds the links
   and opens the bookmarks panel. (`Ctrl+Shift+I` also opens the Web
   Inspector; reassign either key in Settings › Keyboard & Mouse › Shortcuts.)
+- **Import from other browsers** (`src/migration.c`, File › **Import…**): a
+  unified Import dialog with a source picker, file path entry and **Choose
+  File…** button. It detects the kind automatically and reads files locally
+  only: Netscape bookmark HTML; Chrome/Chromium/Edge/Brave Bookmarks JSON
+  (`roots` structure); Firefox `bookmarks.json`; Safari `Bookmarks.plist` (XML
+  plist subset); Chrome/Chromium/Edge/Brave History SQLite (`urls`, WebKit
+  timestamps converted to Unix); Firefox `places.sqlite`; Search-style history
+  JSON (`data_type: history`, `time_usec`); password CSV (the Chrome/Edge/
+  Brave/Arc importer from Settings › Passwords, stored only in the keyring);
+  Search spaces JSON; and Search settings/shortcuts transfer `.ini`. SQLite
+  files are opened through the system's `libsqlite3.so.0` at runtime (no
+  development headers or build dependency; the dialog reports when the library
+  is missing). Imported history lands in `history.jsonl` for address-field
+  suggestions, imported bookmarks keep their folders, and errors/status are
+  shown in the dialog and logged without secrets.
+- **Unified Export menu** (File › **Export**): **Bookmarks as HTML
+  (Netscape)…**, **Bookmarks as Bookmark File (.ini)…**, **History as HTML…**,
+  **History as JSON…**, **Spaces (JSON)…**, **Settings and Shortcuts…**, and
+  **Everything to a Folder…**, which writes `bookmarks.html`, `history.html`,
+  `history.json`, `spaces.json` and `search-settings.ini` into one chosen
+  folder. History JSON and HTML use the same formats as the History panel
+  exports.
+- **Welcome and What's New** (`data/whatsnew.txt`, `Help › What's New…`,
+  `Help › Welcome to Search…`): a new profile (no `settings.ini` yet) shows a
+  first-run **Welcome to Search** panel once, with import shortcuts (Import
+  from Another Browser…, Import Passwords CSV…, Open Settings…), a short
+  tour, and the latest bundled release notes. It is marked `welcomed=true` in
+  `settings.ini` when closed or left and is not shown again; **What's New**
+  opens the bundled notes any time. Existing profiles and test fixtures with
+  an existing `settings.ini` start straight into the browser.
 - **Tab groups**: right-click a tab → **New Group…** (name it in the dialog)
   or **Move to Group** to put another tab in an existing group; the group gets
   a header in the column, click it to collapse or expand, right-click the
@@ -868,7 +898,7 @@ Passwords.
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-  make test          # address, omnibox, history, settings/settings index/transfer, bookmarks, session, tab sleep, profiles, spaces export, password tools/autofill, downloads, filter/adblock/suggest/translate/ai/privacy, markdown, text, archive and document logic (AI also against tests/mock_ai.py and search-mcp)
+  make test          # address, omnibox, history, settings/settings index/transfer, bookmarks, session, tab sleep, profiles, spaces export, migration/import/export parsers, password tools/autofill, downloads, filter/adblock/suggest/translate/ai/privacy, markdown, text, archive and document logic (AI also against tests/mock_ai.py and search-mcp)
   ./tests/ui_omnibox_xvfb.sh      # optional Xvfb UI test (display :69): keywords, commands, e-mail typo, Clean Link, IDN
   ./tests/ui_documents_xvfb.sh   # optional Xvfb UI test (Markdown/text/archive/remote/PDF, display :62)
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
@@ -876,6 +906,7 @@ make               # ./search.bin, started by ./search
 ./tests/ui_sidebar_xvfb.sh     # sidebar/tabs layout UI test (display :66)
 ./tests/ui_themes_xvfb.sh      # optional Xvfb UI test (new-tab backgrounds/darken, display :65)
 ./tests/ui_pip_xvfb.sh         # Picture-in-Picture, MPRIS and video fullscreen UI test (display :61)
+./tests/ui_import_export_xvfb.sh # welcome + unified Import UI test (display :58)
 ./search           # start it
 ```
 
@@ -938,6 +969,15 @@ the icons-only strip and persistence across a restart, hiding the Bookmarks
 button in Settings › Sidebar & Tabs, switching to tabs across the top and its
 persistence, and clicking a tab in the horizontal top strip. Set
 `EVIDENCE_DIR=…` to keep the screenshots and app log.
+
+`tests/ui_import_export_xvfb.sh` runs under Xvfb `:58` (`UI_DISPLAY`
+overrides) with `/tmp/xdo/usr/bin/xdotool`: it checks that a fresh profile
+shows the Welcome panel with the import shortcuts and bundled What's New notes
+(OCR), opens the Import dialog from the welcome shortcut, imports the fixture
+files for Netscape HTML, Chrome Bookmarks JSON, history JSON and Chrome
+History SQLite through the same dialog, verifies the resulting `bookmarks.ini`
+and `history.jsonl`, closes the dialog, and restarts to verify that Welcome does
+not appear a second time and `welcomed=true` was saved.
 
 `tests/ui_themes_xvfb.sh` runs on `Xvfb :65` (`UI_DISPLAY` overrides), checks
 the blank new tab's Ocean gradient, opens Settings › Appearance, clicks a
@@ -1003,6 +1043,8 @@ WebKit libraries to the helpers.
 | `src/hides.c` | Per-host hidden-element rules |
 | `src/adblock.c` | Adblock Plus syntax parser → WebKit content-rule JSON, filter lists, per-site exceptions (`FilterRules.swift`, `Shield.swift`) |
 | `src/importer.c` | Netscape bookmark HTML parser (links and folder hierarchy) |
+| `src/migration.c` | Other-browser import: Chrome/Firefox bookmark JSON, Safari plist, history SQLite (runtime libsqlite3) and JSON, detection and What's New notes parser |
+| `data/whatsnew.txt` | Bundled release notes for the Welcome panel and Help › What's New |
 | `src/sites.c` | Per-site permissions and tracker-blocking overrides (`sites.ini`) |
 | `src/secrets.c` | Saved passwords in the system keyring (libsecret) |
 | `src/autofill.c` | Address/card models, validation, Luhn/brand/expiry, mask, JSON and store payloads |
@@ -1028,7 +1070,7 @@ WebKit libraries to the helpers.
 | `search-mcp` | Stdio MCP server for AI tools (stdlib Python) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_settings_index.c`, `test_settings_transfer.c`, `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
 
 ## Still to port
 
@@ -1059,6 +1101,13 @@ WebKit libraries to the helpers.
   iCloud sync, Handoff, Messages verification codes, Apple Passwords shared
   groups, the Mac auto-updater: no Linux counterpart. The port's own
   lightweight loader is described under "Extensions" above.
+- Import extras not ported: automatic discovery of installed browsers' live
+  profile folders (files are chosen explicitly in File › Import…), Safari
+  binary `Bookmarks.plist` (only the XML plist subset is read), Safari
+  history/reading-list import, password keychain extraction from Chrome/Firefox
+  (use the CSV export), open-tab/session import, and extension import. The Mac
+  four-page welcome wizard is a single Welcome panel plus What's New dialog
+  here; default-browser registration and e-mail opt-in are not included.
 - AI gaps: the bundled llama.cpp engine (`Engine/search-ai-engine.cpp`,
   `engine.sh`, model download/pinning) is macOS-only (codesign, Metal); Linux
   uses a configurable OpenAI-compatible endpoint (local Ollama, LM Studio,
