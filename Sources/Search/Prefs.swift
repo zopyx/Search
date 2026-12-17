@@ -29,23 +29,50 @@ enum Glyph: String, CaseIterable, Identifiable {
     }
 }
 
+/// How Spotify's row at the foot of the sidebar is drawn: one thin line as
+/// the tab rows are, or taller with the album cover and the song and artist
+/// on two lines (Spotify.swift).
+enum SpotifyRowStyle: String, CaseIterable, Identifiable {
+    case thin, artwork
+
+    nonisolated static let key = "sidebar.spotify.style"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .thin: return "Thin"
+        case .artwork: return "Album art"
+        }
+    }
+}
+
 /// Peek uses modified left clicks, leaving plain clicks and Control-click alone.
 enum PeekClick: String, CaseIterable {
     case shift, optionShift, optionCommand
+    /// The middle button on a link, in place of a new tab (#2613): it
+    /// comes through MiddleRelay, never as a navigation with modifiers, so
+    /// `flags` is empty and the policy check leaves it out (see `modified`).
+    case middle
 
     var title: String {
         switch self {
         case .shift: return "Shift-click"
         case .optionShift: return "Option-Shift-click"
         case .optionCommand: return "Option-Command-click"
+        case .middle: return "Middle-click"
         }
     }
+
+    /// A left click with keys held, read off a link's navigation.
+    var modified: Bool { self != .middle }
 
     var flags: NSEvent.ModifierFlags {
         switch self {
         case .shift: return .shift
         case .optionShift: return [.option, .shift]
         case .optionCommand: return [.option, .command]
+        case .middle: return []
         }
     }
 }
@@ -647,6 +674,20 @@ final class Preferences: ObservableObject {
     @Published var showsPlayer: Bool {
         didSet { store.set(showsPlayer, forKey: "sidebar.player") }
     }
+    /// The Spotify app's song shows at the foot of the sidebar too, with its
+    /// pause (see Spotify.swift). Off until turned on: it asks macOS to let
+    /// Search control Spotify.
+    @Published var showsSpotifyPlayer: Bool {
+        didSet {
+            store.set(showsSpotifyPlayer, forKey: SpotifyPlayer.settingKey)
+            SpotifyPlayer.shared.setEnabled(showsSpotifyPlayer)
+        }
+    }
+    /// Thin, or taller with the album cover and two lines (Spotify.swift).
+    /// Thin unless chosen.
+    @Published var spotifyRowStyle: SpotifyRowStyle {
+        didSet { store.set(spotifyRowStyle.rawValue, forKey: SpotifyRowStyle.key) }
+    }
     /// One tab's line in the column, and the size its title is set in.
     var sideRow: CGFloat { iconColumn ? Metrics.iconTile : roomyTabs ? 36 : 28 }
     var sideTitle: CGFloat { roomyTabs ? 14 : 12.5 }
@@ -753,6 +794,12 @@ final class Preferences: ObservableObject {
     /// turned on.
     @Published var glass: Bool {
         didSet { store.set(glass, forKey: "window.glass") }
+    }
+    /// The pages on the glass too: they leave out the ground they draw
+    /// under themselves, so where a site leaves its own background out
+    /// (an extension's styles, say) the glass shows through the page.
+    @Published var glassPages: Bool {
+        didSet { store.set(glassPages, forKey: "window.glass.pages") }
     }
     /// How much grain lies over it, nought to one (GlassGround.mostGrain).
     @Published var glassGrain: Double {
@@ -1008,6 +1055,9 @@ final class Preferences: ObservableObject {
     @Published var newTabAfterCurrent: Bool {
         didSet { store.set(newTabAfterCurrent, forKey: "tabs.newAfterCurrent") }
     }
+    @Published var groupsCommandLinks: Bool {
+        didSet { store.set(groupsCommandLinks, forKey: "tabs.groupCommandLinks") }
+    }
     /// Where a new tab goes in the row. Next unless asked for.
     @Published var newTabPlace: NewTabPlace {
         didSet { store.set(newTabPlace.rawValue, forKey: "tabs.newPlace") }
@@ -1160,10 +1210,10 @@ final class Preferences: ObservableObject {
             if tidiesTitles != oldValue { TidyTitles.turned(tidiesTitles) }
         }
     }
-    /// A click on the tab you're on renames it, as Rename in its menu does,
-    /// instead of opening its address. Not in the column of icons, which has
-    /// no title to type over (see Browser.clickRenamesTab). Off unless
-    /// turned on.
+    /// A double-click on a tab renames it, as Rename in its menu does; a
+    /// click on the tab you're on still opens its address. Not in the column
+    /// of icons, which has no title to type over (see
+    /// Browser.clickedTabOnScreen). Off unless turned on.
     @Published var tabClickRenames: Bool {
         didSet { store.set(tabClickRenames, forKey: "tabs.clickRenames") }
     }
@@ -1551,6 +1601,12 @@ final class Preferences: ObservableObject {
     @Published var peekStays: Bool {
         didSet { store.set(peekStays, forKey: "links.peek.stays") }
     }
+    /// The button beside a peek's other buttons that lays every peek in the
+    /// window out as cards, like Mission Control (PeekMission.swift). Off
+    /// unless turned on; Settings › Keyboard & Mouse › Peek and Split View.
+    @Published var peekMissionControl: Bool {
+        didSet { store.set(peekMissionControl, forKey: "links.peek.mission") }
+    }
     /// ⌥-click on a link opens it in Split View, as its menu's Open Link in
     /// Split View does (see Browser.openLinkBeside). Safari's ⌥-click
     /// downloads the link instead, so off unless asked for; off, a ⌥-click
@@ -1754,6 +1810,12 @@ final class Preferences: ObservableObject {
     @Published var showsDownloadSpeed: Bool {
         didSet { store.set(showsDownloadSpeed, forKey: "downloads.speed") }
     }
+    /// ⌘1–9 always stay on the tab they go to: a pin's number pressed again
+    /// on that pin does nothing, rather than going back to the tab before it
+    /// (`pinNumberGoesBack`). Off unless turned on (#2604).
+    @Published var tabNumberStays: Bool {
+        didSet { store.set(tabNumberStays, forKey: "tabs.numberStays") }
+    }
     /// Where Downloads opens, from its button, ⇧⌘J or the menu (see
     /// Browser.showDownloads). A tab unless asked for.
     @Published var downloadsOpening: DownloadsOpening {
@@ -1786,6 +1848,9 @@ final class Preferences: ObservableObject {
     /// Dia have it (GoToSelection.swift). On unless turned off.
     @Published var goToSelection: Bool {
         didSet { store.set(goToSelection, forKey: "menu.goToSelection") }
+    }
+    @Published var offersOtherBrowsers: Bool {
+        didSet { store.set(offersOtherBrowsers, forKey: "menu.otherBrowsers") }
     }
     /// Whether the bookmarks bar is in the column now: the bar shown, asked
     /// for there, and the tabs down a side. With the bar hidden it is hidden
@@ -1971,6 +2036,12 @@ final class Preferences: ObservableObject {
     /// pointer rests on its heading (FolderPeek.swift). Off unless turned on.
     @Published var pinFolderPeek: Bool {
         didSet { store.set(pinFolderPeek, forKey: "pins.folderPeek") }
+    }
+    /// A folded pin folder keeps its own pins that are open listed under
+    /// its heading, as Arc does, until ⌘W puts one away (Tab.keptInView,
+    /// #1603). Off unless turned on: off, only the page in front shows there.
+    @Published var folderKeepsOpen: Bool {
+        didSet { store.set(folderKeepsOpen, forKey: "pins.folderKeepsOpen") }
     }
     /// The card pins show on hover (pinPreviews) on every tab too: a row in
     /// the column, a tile in the column of icons, a page in a peek list.
@@ -2201,6 +2272,12 @@ final class Preferences: ObservableObject {
     @Published var recentInNewTab: Bool {
         didSet { store.set(recentInNewTab, forKey: "newtab.recent") }
     }
+    /// The address field's list puts places from History first and your
+    /// bookmarks after them (see Browser.placeOffers). Off unless asked for:
+    /// bookmarks first is how the list has always been.
+    @Published var bookmarksAfterHistory: Bool {
+        didSet { store.set(bookmarksAfterHistory, forKey: "field.bookmarksAfter") }
+    }
     /// The floating field finds your open tabs and pins as you type, above
     /// the places a new tab would go, and Return goes to the open one, as
     /// Arc's ⌘T does (Browser.tabOffers). Off unless asked for.
@@ -2282,6 +2359,8 @@ final class Preferences: ObservableObject {
         narrowed = store.bool(forKey: "sidebar.narrowed")
         // Built in, with no switch since 27 Nov 2026; a choice made before stands (see Retired).
         showsPlayer = Retired.on("sidebar.player", store)
+        showsSpotifyPlayer = store.bool(forKey: SpotifyPlayer.settingKey)
+        spotifyRowStyle = store.string(forKey: SpotifyRowStyle.key).flatMap(SpotifyRowStyle.init) ?? .thin
         let width = store.object(forKey: "sidebar.width") as? Double ?? Double(Metrics.side)
         sideWidth = min(Metrics.sideMax, max(Metrics.sideMin, CGFloat(width)))
         cards = store.object(forKey: "layout.cards") as? Bool ?? true
@@ -2301,6 +2380,7 @@ final class Preferences: ObservableObject {
         addressWidth = store.string(forKey: "address.width").flatMap(AddressWidth.init) ?? .small
         addressPlace = store.string(forKey: "address.place").flatMap(AddressPlace.init) ?? .side
         glass = store.bool(forKey: "window.glass")
+        glassPages = store.bool(forKey: "window.glass.pages")
         glassGrain = (store.object(forKey: "window.glass.grain") as? Double).map { min(1, max(0, $0)) } ?? 0.2
         glassClear = (store.object(forKey: "window.glass.clear") as? Double).map { min(1, max(0, $0)) } ?? 0.5
         glassStyle = store.string(forKey: "window.glass.style").flatMap(GlassStyle.init) ?? .frosted
@@ -2363,6 +2443,7 @@ final class Preferences: ObservableObject {
         newTabsArePrivate = store.bool(forKey: "tabs.newPrivate")
         newTabEveryTime = store.bool(forKey: "tabs.newEveryTime")
         newTabAfterCurrent = store.bool(forKey: "tabs.newAfterCurrent")
+        groupsCommandLinks = store.bool(forKey: "tabs.groupCommandLinks")
         newTabPlace = store.string(forKey: "tabs.newPlace").flatMap(NewTabPlace.init(rawValue:)) ?? .next
         startsFresh = store.bool(forKey: Preferences.freshKey)
         confirmsQuit = store.bool(forKey: Preferences.confirmQuitKey)
@@ -2471,6 +2552,7 @@ final class Preferences: ObservableObject {
         // Built in, with no switch since 27 Nov 2026; a choice made before stands (see Retired).
         pinFolders = Retired.on("pins.folders", store)
         pinFolderPeek = store.bool(forKey: "pins.folderPeek")
+        folderKeepsOpen = store.bool(forKey: "pins.folderKeepsOpen")
         tabPreviews = store.bool(forKey: "tabs.preview")
         pinCommandOpensTab = store.bool(forKey: "pins.commandNewTab")
         pinLinksOpenTabs = store.bool(forKey: "pins.linksNewTab")
@@ -2531,6 +2613,7 @@ final class Preferences: ObservableObject {
         peeksLinks = store.object(forKey: "links.peek") as? Bool ?? true
         peekClick = store.string(forKey: "links.peekClick").flatMap(PeekClick.init(rawValue:)) ?? .shift
         peekStays = store.bool(forKey: "links.peek.stays")
+        peekMissionControl = store.bool(forKey: "links.peek.mission")
         optionClickSplits = store.bool(forKey: "links.optionSplit")
         // On unless turned off: a tab let go on another makes a split, as
         // in Arc.
@@ -2570,9 +2653,12 @@ final class Preferences: ObservableObject {
         bookmarksNewTabOnly = store.bool(forKey: "bookmarks.newTabOnly")
         bookmarksFromMenu = store.bool(forKey: "bookmarks.fromMenu")
         goToSelection = store.object(forKey: "menu.goToSelection") as? Bool ?? true
+        offersOtherBrowsers = store.bool(forKey: "menu.otherBrowsers")
         alwaysShowsDownloads = store.bool(forKey: "downloads.button")
         downloadIcons = store.bool(forKey: "downloads.icons")
         showsDownloadSpeed = store.bool(forKey: "downloads.speed")
+        tabNumberStays = store.bool(forKey: "tabs.numberStays")
+        bookmarksAfterHistory = store.bool(forKey: "field.bookmarksAfter")
         downloadsOpening = store.string(forKey: "downloads.open").flatMap(DownloadsOpening.init(rawValue:)) ?? .tab
         let links = store.object(forKey: "links.show") as? Bool ?? true
         showsLinks = links
@@ -2652,6 +2738,7 @@ final class Preferences: ObservableObject {
         for key in ["mind.model", "mind.effort", "mind.acting", "mind.width", "mind.open"] {
             store.removeObject(forKey: key)
         }
+        SpotifyPlayer.shared.setEnabled(showsSpotifyPlayer)
     }
 
     /// The folder the settings file is in, watched for as long as the app
@@ -2706,6 +2793,7 @@ final class Preferences: ObservableObject {
         take(\.slidesColumn, store.bool(forKey: Motion.slidesKey))
         take(\.roomyTabs, store.bool(forKey: "sidebar.roomy"))
         take(\.showsGroupColourBelowTabs, store.bool(forKey: "tabs.groupColourBelow"))
+        take(\.peekMissionControl, store.bool(forKey: "links.peek.mission"))
         take(\.roomySquares, "sidebar.roomy.squares", store.object(forKey: "sidebar.roomy.squares") as? Bool, or: true)
         take(\.pinCorner, Preferences.pinCornerKey, store.string(forKey: Preferences.pinCornerKey).flatMap(PinCorner.init), or: .rounded)
         take(\.pinSize, Preferences.pinSizeKey, store.string(forKey: Preferences.pinSizeKey).flatMap(PinSize.init), or: .compact)
@@ -2726,6 +2814,8 @@ final class Preferences: ObservableObject {
         take(\.narrowsToIcons, store.object(forKey: "sidebar.narrowIcons") as? Bool ?? true)
         take(\.stripHelm, store.bool(forKey: "sidebar.narrowIcons.helm"))
         take(\.narrowed, store.bool(forKey: "sidebar.narrowed"))
+        take(\.showsSpotifyPlayer, store.bool(forKey: SpotifyPlayer.settingKey))
+        take(\.spotifyRowStyle, SpotifyRowStyle.key, store.string(forKey: SpotifyRowStyle.key).flatMap(SpotifyRowStyle.init), or: .thin)
         take(\.sideWidth, "sidebar.width", (store.object(forKey: "sidebar.width") as? Double).map { CGFloat($0) }
             .flatMap { (Metrics.sideMin...Metrics.sideMax).contains($0) ? $0 : nil }, or: Metrics.side)
         take(\.sidePanelWidth, "sidepanel.width", (store.object(forKey: "sidepanel.width") as? Double).map { CGFloat($0) }
@@ -2745,6 +2835,7 @@ final class Preferences: ObservableObject {
         take(\.addressWidth, "address.width", store.string(forKey: "address.width").flatMap(AddressWidth.init), or: .small)
         take(\.addressPlace, "address.place", store.string(forKey: "address.place").flatMap(AddressPlace.init), or: .side)
         take(\.glass, store.bool(forKey: "window.glass"))
+        take(\.glassPages, store.bool(forKey: "window.glass.pages"))
         take(\.glassGrain, "window.glass.grain", (store.object(forKey: "window.glass.grain") as? Double).map { min(1, max(0, $0)) }, or: 0.2)
         take(\.glassClear, "window.glass.clear", (store.object(forKey: "window.glass.clear") as? Double).map { min(1, max(0, $0)) }, or: 0.5)
         take(\.glassStyle, "window.glass.style", store.string(forKey: "window.glass.style").flatMap(GlassStyle.init), or: .frosted)
@@ -2769,6 +2860,7 @@ final class Preferences: ObservableObject {
         take(\.bookmarksInSidebar, store.bool(forKey: "bookmarks.side"))
         take(\.bookmarksIconsOnly, store.bool(forKey: "bookmarks.iconsOnly"))
         take(\.bookmarksNewTabOnly, store.bool(forKey: "bookmarks.newTabOnly"))
+        take(\.folderKeepsOpen, store.bool(forKey: "pins.folderKeepsOpen"))
         take(\.alwaysShowsDownloads, store.bool(forKey: "downloads.button"))
     }
 

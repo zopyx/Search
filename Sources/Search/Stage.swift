@@ -136,7 +136,8 @@ struct Page: View {
             }
 
             if let failure = tab.failure {
-                Trouble(message: failure) { tab.reload() }
+                Trouble(message: failure, address: tab.failedAt ?? tab.address,
+                        back: tab.canGoBack ? { tab.back() } : nil) { tab.reload() }
                     .transition(.opacity)
             }
 
@@ -343,6 +344,12 @@ struct WebStage: NSViewRepresentable {
 }
 
 final class StageView: NSView {
+    /// The stage runs under the window's hidden title bar, edge to edge, as
+    /// the page and a docked Web Inspector do: nothing above them is chrome
+    /// to keep clear of. Left to AppKit, a side-docked inspector inherited
+    /// the title bar's safe area and lost the top of its tab row to it.
+    override var safeAreaInsets: NSEdgeInsets { NSEdgeInsetsZero }
+
     /// What this stage has been told to show, and the only thing it keeps.
     ///
     /// It used to track that *and* what it was holding, and reconcile the two.
@@ -589,9 +596,50 @@ final class StageView: NSView {
         super.layout()
         applyCard()
         settle()
+        fitInspectors()
         // The glass under the window leaves the page out only while it
         // stands still (GlassPanes).
         GlassPanes.unsettle(window)
+    }
+
+    /// WebKit docks an inspector beside the page in this view, but clips it
+    /// to the window's contentLayoutRect, below the title bar. As the stage
+    /// runs up under the hidden title bar, a side-docked inspector was left
+    /// with a strip of the window's background above its tab bar. It fills
+    /// the stage's height here; docked underneath it already does and keeps
+    /// its height. WebKit lays it out again whenever the window's
+    /// contentLayoutRect or the page's frame changes, so the frame is
+    /// followed rather than only laid out once.
+    private func fitInspector(_ view: NSView) {
+        guard view.superview === self, Self.isInspector(view) else { return }
+        let frame = view.frame
+        // A bottom dock spans the whole stage across; a side dock is narrower.
+        guard frame.width < bounds.width - 0.5 else { return }
+        let full = CGRect(x: frame.minX, y: bounds.minY, width: frame.width, height: bounds.height)
+        if frame != full { view.frame = full }
+    }
+
+    private func fitInspectors() {
+        for view in subviews where Self.isInspector(view) { fitInspector(view) }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        fitInspectors()
+    }
+
+    @objc private func inspectorMoved(_ note: Notification) {
+        guard let view = note.object as? NSView else { return }
+        fitInspector(view)
+    }
+
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        guard Self.isInspector(subview) else { return }
+        subview.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(inspectorMoved(_:)),
+                                               name: NSView.frameDidChangeNotification, object: subview)
+        fitInspector(subview)
     }
 
     /// A key the page didn't use, stopped here. WebKit gives such a key back
@@ -890,6 +938,9 @@ final class StageView: NSView {
     /// WebKit's placeholder gone: the page that came home is put away.
     override func willRemoveSubview(_ subview: NSView) {
         super.willRemoveSubview(subview)
+        if Self.isInspector(subview) {
+            NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: subview)
+        }
         // Not while this stage itself goes: a view being let go of takes its
         // subviews out, and can't be referred to, even weakly, any more.
         guard window != nil, Self.isPlaceholder(subview) else { return }
@@ -967,36 +1018,6 @@ final class CallWatch: NSObject {
     override func observeValue(forKeyPath keyPath: String?, of object: Any?,
                                change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
         DispatchQueue.main.async { [weak self] in self?.changed() }
-    }
-}
-
-/// What there is to say when the page never came. One line, and the only thing
-/// worth offering — another go. A second line in the message is a hint,
-/// drawn smaller under it.
-struct Trouble: View {
-    let message: String
-    let retry: () -> Void
-
-    var body: some View {
-        let lines = message.split(separator: "\n", maxSplits: 1).map(String.init)
-        VStack(spacing: 10) {
-            VStack(spacing: 4) {
-                Text(lines.first ?? message)
-                    .font(.system(size: 14))
-                    .foregroundStyle(Palette.ink)
-                if lines.count > 1 {
-                    Text(lines[1])
-                        .font(.system(size: 12))
-                        .foregroundStyle(Palette.muted)
-                }
-            }
-            Button("Try again", action: retry)
-                .buttonStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(Palette.muted)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Palette.ground)
     }
 }
 

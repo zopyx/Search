@@ -30,7 +30,7 @@ final class FollowFileTests: XCTestCase {
             // added: the column's slide, buttons at the top, the card in full
             // screen, the address bar and its width, the scroll bars, the glass window and the
             // Liquid Glass tab, the bounce, and ⌘1–⌘9 for spaces.
-            "slidesColumn", "doorsUp", "cardsInFullScreen", "squareFolded", "addressLine", "scrollbarsFade", "addressWidth", "glass", "glassGrain",
+            "slidesColumn", "doorsUp", "cardsInFullScreen", "squareFolded", "addressLine", "scrollbarsFade", "addressWidth", "glass", "glassPages", "showsSpotifyPlayer", "spotifyRowStyle", "glassGrain", "peekMissionControl",
             "glassClear", "glassStyle", "liquidTabs", "bounces", "spacesOnCommand",
             // The Liquid Glass tab on the live pinned square too (#2060).
             "liquidPins",
@@ -92,6 +92,8 @@ final class FollowFileTests: XCTestCase {
             "ringsKeptAwakeTabs",
             // The opened icons as one pill per tab (#2483).
             "openedIconPills",
+            // Open pins under a folded pin folder (#1603).
+            "folderKeepsOpen",
         ])
     }
 

@@ -179,7 +179,7 @@ final class Bookmarks {
         // The address starting with what was typed first, then the name,
         // then a word anywhere, then a typo; among equals, the shorter
         // address.
-        let typed = words.map { Array($0.utf8) }
+        let typed = words.map { Fuzzy.Word(Array($0.utf8)) }
         var best: [(site: Site, score: Int)] = []
         for site in sites ?? [] {
             guard let found = Fuzzy.match(typed, in: site.findable) else { continue }
@@ -241,8 +241,20 @@ final class Bookmarks {
     /// The sites of the top-level folder called Home, for a blank tab's grid
     /// (HomeGrid.swift): sixteen at most, four to a row.
     var homeSites: [Bookmark] {
-        let home = roots.first { $0.isFolder && $0.title.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare("Home") == .orderedSame }
-        return Array((home?.children ?? []).filter { !$0.isFolder && $0.address != nil }.prefix(16))
+        homeSites(limit: 16) { _ in true }
+    }
+
+    /// Stop as soon as the visible places are filled. In a large Home
+    /// folder even making a URL for every remaining bookmark adds up.
+    func homeSites(limit: Int, accepting accepts: (URL) -> Bool) -> [Bookmark] {
+        guard limit > 0, let children = homeFolder?.children else { return [] }
+        var sites: [Bookmark] = []
+        for child in children {
+            guard let address = child.address, accepts(address) else { continue }
+            sites.append(child)
+            if sites.count == limit { break }
+        }
+        return sites
     }
 
     private func first(where test: (Bookmark) -> Bool) -> Bookmark? {

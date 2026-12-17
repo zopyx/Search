@@ -690,12 +690,13 @@ final class History: ObservableObject {
 
         // Room left: a typo (#762), fit 1. Slowest, so only then, from three letters.
         guard best.count < limit, needle.count >= 3 else { return best.map(\.0) }
+        let fuzzy = words.map(Fuzzy.Word.init)
         for (key, text) in pageText {
-            guard Fuzzy.match(words, in: text.findable) == 0, let visit = visits[key] else { continue }
+            guard Fuzzy.match(fuzzy, in: text.findable) == 0, let visit = visits[key] else { continue }
             visited(visit, text, 1)
         }
         for site in History.knownText where !visitedHosts.contains(site.host) {
-            guard Fuzzy.match(words, in: site.findable) == 0 else { continue }
+            guard Fuzzy.match(fuzzy, in: site.findable) == 0 else { continue }
             known(site, 1)
         }
 
@@ -729,7 +730,7 @@ final class History: ObservableObject {
     /// host's subdomains, or under its path for one like google.com/maps —
     /// so a site counts at least as often as any part of it.
     func visits(to sites: [String]) -> [String: Int] {
-        let wanted = sites.map { site -> (site: String, host: String, path: String) in
+        let wanted = Set(sites).map { site -> (site: String, host: String, path: String) in
             let bare = site.lowercased().hasPrefix("www.") ? String(site.lowercased().dropFirst(4)) : site.lowercased()
             let host = bare.split(separator: "/", maxSplits: 1).first.map(String.init) ?? bare
             return (site, host, String(bare.dropFirst(host.count)))

@@ -697,7 +697,11 @@ extension Browser {
 
     /// The tabs the column draws loose, out of any group (SideBar.looseTabs).
     var looseRow: [Tab] {
-        displayedTabs.filter { $0.pin == nil && (!prefs.usesTabGroups || group(of: $0) == nil) }
+        guard prefs.usesTabGroups else { return displayedTabs.filter { $0.pin == nil } }
+        let loose = tabs(in: nil)
+        guard prefs.splitView, !splits.isEmpty else { return loose }
+        let off = pairedOff
+        return loose.filter { !off.contains($0.id) }
     }
 
     /// The rows of `leaving`, the loose tabs of the space gone, for the
@@ -1291,6 +1295,7 @@ extension Browser {
         // itself if one was showing it (the list's change moves it).
         for other in Browsers.all where other !== self { other.forget(space: id) }
         Pins.forget(id)
+        Twins.forget(id)
         // A space signed in with the others has nothing of its own to erase:
         // its cookies are theirs.
         if !shared { Spaces.erase(id) }
@@ -1517,6 +1522,7 @@ struct SpaceButtons: View {
     /// When a drag last ended: the click that ends it isn't a click.
     @MainActor static var dropped = Date.distantPast
     private static let gap: CGFloat = 2
+    @State private var widths: [UUID: CGFloat] = [:]
     private static let row = "spaceButtons"
 
     var body: some View {
@@ -1524,7 +1530,7 @@ struct SpaceButtons: View {
             let layout = vertical ? AnyLayout(VStackLayout(spacing: Self.gap)) : AnyLayout(HStackLayout(spacing: Self.gap))
             let here = browser.spaceHeading ?? browser.spaceID
             let dots = browser.prefs.spaceDots
-            let sizes = browser.spaces.map { SpaceButton.slot(dot: dots && $0.id != here) }
+            let sizes = Self.sizes(for: browser.spaces, current: here, dots: dots, widths: widths)
             let numbers = browser.spaceShortcutNumbers
             let from = held.flatMap { id in browser.spaces.firstIndex { $0.id == id } }
             layout {
@@ -1533,6 +1539,12 @@ struct SpaceButtons: View {
                     SpaceButton(browser: browser, space: space, index: index, current: space.id == here,
                                 squeezes: squeezes, number: numbers[space.id], dots: dots, vertical: vertical,
                                 carried: space.id == held)
+                        // The foot can squeeze each button independently. Measure
+                        // before the drag moves it or its neighbours out of place.
+                        .onGeometryChange(for: CGFloat?.self, of: { [measure = squeezes && !vertical] proxy in
+                            measure ? proxy.size.width : nil
+                        }) { widths[space.id] = $0 }
+                        .onDisappear { widths[space.id] = nil }
                         .offset(x: vertical ? 0 : shift, y: vertical ? shift : 0)
                         // Under the fingers exactly; the others make room on a spring.
                         .transaction { if space.id == held { $0.animation = nil } }
@@ -1545,6 +1557,10 @@ struct SpaceButtons: View {
             }
             .coordinateSpace(name: Self.row)
         }
+    }
+
+    static func sizes(for spaces: [Space], current: UUID, dots: Bool, widths: [UUID: CGFloat]) -> [CGFloat] {
+        spaces.map { widths[$0.id] ?? SpaceButton.slot(dot: dots && $0.id != current) }
     }
 
     /// Where a button is drawn while one is in hand: the held one under the
@@ -1690,6 +1706,50 @@ private struct SpaceButtonPressStyle: ButtonStyle {
     }
 }
 
+private struct SpaceDragName: View {
+    let name: String
+
+    var body: some View {
+        Text(name)
+            .font(.system(size: 11, weight: .semibold))
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .foregroundStyle(Palette.ground)
+            .background(Palette.ink, in: Capsule())
+            .allowsHitTesting(false)
+            .transition(.opacity)
+    }
+}
+
+/// The icon strip clips its rows. Draw the name on the page side of
+/// that clip, following the button as it moves (#2552).
+struct CarriedSpace: PreferenceKey {
+    let name: String
+    let centre: Anchor<CGPoint>
+
+    static var defaultValue: CarriedSpace? { nil }
+    static func reduce(value: inout CarriedSpace?, nextValue: () -> CarriedSpace?) {
+        value = nextValue() ?? value
+    }
+}
+
+extension View {
+    func spaceDragNames(onRight: Bool) -> some View {
+        overlayPreferenceValue(CarriedSpace.self) { carried in
+            if let carried {
+                GeometryReader { geo in
+                    SpaceDragName(name: carried.name)
+                        .frame(width: 0, height: 0, alignment: onRight ? .trailing : .leading)
+                        .position(x: onRight ? -4 : geo.size.width + 4, y: geo[carried.centre].y)
+                }
+                .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
 private struct SpaceButton: View {
     @Environment(\.greys) private var greys
     let browser: Browser
@@ -1779,20 +1839,11 @@ private struct SpaceButton: View {
         .animation(Motion.quick, value: carried)
         .shadow(color: .black.opacity(carried ? 0.16 : 0), radius: 8, y: 2)
         // Its name while it's in hand, so you know which space you hold.
-        .overlay(alignment: vertical ? .leading : .top) {
-            if carried {
-                Text(space.name)
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .foregroundStyle(Palette.ground)
-                    .background(Palette.ink, in: Capsule())
-                    .offset(x: vertical ? 32 : 0, y: vertical ? 0 : -26)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
+        .overlay(alignment: .top) {
+            if carried && !vertical { SpaceDragName(name: space.name).offset(y: -26) }
+        }
+        .anchorPreference(key: CarriedSpace.self, value: .center) { centre in
+            carried && vertical ? CarriedSpace(name: space.name, centre: centre) : nil
         }
         // Its name and its key as it stands: ⌃N, ⌘N with ⌘1–⌘9 on spaces,
         // or one of yours. The one you're in says its click opens the menu.
@@ -2490,6 +2541,10 @@ enum Ask {
 extension Browser {
     /// Close a parked row, bringing any video it owns back first.
     private func closeParkedSpace(_ id: UUID) {
+        // A swipe can draw a blank tab without ever landing on it. The
+        // preview and scroll position live outside the parked row.
+        blanksAhead.removeValue(forKey: id)?.close()
+        mapScrolled[id] = nil
         // While a space with its own sign-ins is on screen, the shared player can
         // still be running in the row being deleted. Give it to a surviving row.
         // Only a parked row's: the one on screen hands its pages over as

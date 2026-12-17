@@ -25,6 +25,7 @@ struct SettingsPanel: View {
     @Environment(\.asTab) private var asTab
 
     @ObservedObject private var updater = Updater.shared
+    @ObservedObject private var spotify = SpotifyPlayer.shared
     @ObservedObject private var shield = Shield.shared
     @ObservedObject private var sync = Sync.shared
     @ObservedObject private var icloud = ICloudSync.shared
@@ -828,6 +829,11 @@ struct SettingsPanel: View {
         case "shield": return shield.trouble ?? item.detail
         case "updates.version": return versionDetail
         case "arc.import": return arcHere ? item.detail : "Arc isn't on this Mac. Bring Things Over can read an export"
+        case SpotifyPlayer.settingKey:
+            // Denied once in macOS's question: say where to allow it again.
+            return prefs.showsSpotifyPlayer && spotify.permission == .denied
+                ? "macOS didn't allow it: System Settings › Privacy & Security › Automation"
+                : item.detail
         default: return item.detail
         }
     }
@@ -974,6 +980,8 @@ struct SettingsPanel: View {
         case "downloads.button": Switch(on: $prefs.alwaysShowsDownloads)
         case "downloads.icons": Switch(on: $prefs.downloadIcons)
         case "downloads.speed": Switch(on: $prefs.showsDownloadSpeed)
+        case "tabs.numberStays": Switch(on: $prefs.tabNumberStays)
+        case "field.bookmarksAfter": Switch(on: $prefs.bookmarksAfterHistory)
         case "downloads.screenshots": ScreenshotsSwitch(prefs: prefs)
         case "downloads.open":
             Picker("Open Downloads", selection: $prefs.downloadsOpening) {
@@ -1004,6 +1012,9 @@ struct SettingsPanel: View {
                      ))
         case "sidebar.hides": Switch(on: $prefs.sideHides)
         case "sidebar.slides": Switch(on: $prefs.slidesColumn)
+        case SpotifyPlayer.settingKey: Switch(on: $prefs.showsSpotifyPlayer)
+        case SpotifyRowStyle.key:
+            Segmented(options: SpotifyRowStyle.allCases.map { ($0, $0.title) }, selection: $prefs.spotifyRowStyle)
         case "sidebar.foldIcons": Switch(on: $prefs.foldsToIcons)
         case "sidebar.icons.pills": Switch(on: $prefs.openedIconPills)
         case "sidebar.icons.crossMiddle": Switch(on: $prefs.iconCrossInMiddle)
@@ -1033,6 +1044,7 @@ struct SettingsPanel: View {
                                         selection: Binding(get: { prefs.addressPlace },
                                                            set: { place in withAnimation(Motion.glide) { prefs.addressPlace = place } }))
         case "window.glass": Switch(on: $prefs.glass)
+        case "window.glass.pages": Switch(on: $prefs.glassPages)
         case "window.glass.style": Segmented(options: GlassStyle.allCases.map { ($0, $0.title) }, selection: $prefs.glassStyle)
         case "window.glass.clear": Slider(value: $prefs.glassClear, in: 0...1).controlSize(.small).frame(width: 160)
         case "window.glass.grain": Slider(value: $prefs.glassGrain, in: 0...1).controlSize(.small).frame(width: 160)
@@ -1103,9 +1115,6 @@ struct SettingsPanel: View {
         case "bookmarks.bar": Switch(on: $prefs.bookmarksBar)
         case "bookmarks.iconsOnly": Switch(on: $prefs.bookmarksIconsOnly)
         case "bookmarks.newTabOnly": Switch(on: $prefs.bookmarksNewTabOnly)
-        case "bookmarks.fromMenu":
-            Ticks(items: [("Bookmark", $prefs.bookmarksFromMenu),
-                          ("Go to selected address", $prefs.goToSelection)])
         case "bookmarks.side":
             Switch(on: Binding(
                 get: { prefs.bookmarksInSidebar },
@@ -1135,6 +1144,7 @@ struct SettingsPanel: View {
         case "tabs.newPrivate": Switch(on: $prefs.newTabsArePrivate)
         case "tabs.newEveryTime": Switch(on: $prefs.newTabEveryTime)
         case "tabs.newAfterCurrent": Switch(on: $prefs.newTabAfterCurrent)
+        case "tabs.groupCommandLinks": Switch(on: $prefs.groupsCommandLinks)
         case "tabs.keepWindow": Switch(on: $prefs.keepWindowAfterLast)
         case "tabs.closeWindowWithPage": Switch(on: $prefs.closesWindowWithLastPage)
         case "tabs.closeUnderField": Switch(on: $prefs.closeUnderField)
@@ -1308,6 +1318,7 @@ struct SettingsPanel: View {
         case "pins.listedTiles": Switch(on: $prefs.listedPinsTiles)
         case "pins.folderPeek": Switch(on: $prefs.pinFolderPeek)
         case "tabs.preview": Switch(on: $prefs.tabPreviews)
+        case "pins.folderKeepsOpen": Switch(on: $prefs.folderKeepsOpen)
         case "pins.slash": Switch(on: $prefs.pinSlash)
         case "pins.commandNewTab": Switch(on: $prefs.pinCommandOpensTab)
         case "pins.linksNewTab": Switch(on: $prefs.pinLinksOpenTabs)
@@ -1404,6 +1415,7 @@ struct SettingsPanel: View {
             .pickerStyle(.menu)
             .fixedSize()
         case "links.peek.stays": Switch(on: $prefs.peekStays)
+        case "links.peek.mission": Switch(on: $prefs.peekMissionControl)
         case "links.optionSplit": Switch(on: $prefs.optionClickSplits)
         case "split.controls": Switch(on: $prefs.splitControls)
         case "tabs.dropOnto": Switch(on: $prefs.splitsOnDrop)
@@ -1417,6 +1429,12 @@ struct SettingsPanel: View {
         case "autoscroll": Switch(on: $prefs.autoScroll)
         case "wheel.smooth": Switch(on: $prefs.wheelGlides)
         case "wheel.zoom": Switch(on: $prefs.wheelZoom)
+        case "bookmarks.fromMenu":
+            VStack(alignment: .leading, spacing: 6) {
+                Ticks(items: [("Bookmark", $prefs.bookmarksFromMenu),
+                              ("Go to selected address", $prefs.goToSelection)])
+                Ticks(items: [("Open in another browser", $prefs.offersOtherBrowsers)])
+            }
         case "launcher.on": Switch(on: $prefs.launcher)
         case "launcher.key": LauncherKeyBox(prefs: prefs)
         case "launcher.little": Switch(on: $prefs.launcherLittle)

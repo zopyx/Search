@@ -431,6 +431,16 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     }
     let extensionReturn = ExtensionReturnNavigation()
 
+    /// A typed address may go into history alongside the page it redirects
+    /// to, but only if it was this navigation that reached that page.
+    var typedAddress: (url: URL, at: Date, navigation: WKNavigation?)?
+
+    func finishTypedAddress(_ navigation: WKNavigation?) -> URL? {
+        guard let navigation, let typedAddress, typedAddress.navigation === navigation else { return nil }
+        self.typedAddress = nil
+        return Date().timeIntervalSince(typedAddress.at) < 30 ? typedAddress.url : nil
+    }
+
     /// Whether its page was made with the extension controller in it — every
     /// ordinary tab, and a private one only when extensions were allowed
     /// there as it was made (a controller can't be added to a page later).
@@ -466,6 +476,9 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     }
     /// The stylesheet a page not yet built is to be armed with.
     private var veils = ""
+    /// Private picks belong to this document, including when its tab moves windows.
+    var passingVeils: [Veil] = []
+    var passingCSS: String { passingVeils.map { "\n" + $0.rule }.joined() }
 
     @Published private(set) var title = "" {
         didSet { if title != oldValue { TidyTitles.saw(self) } }
@@ -509,6 +522,7 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     /// connection, and which passwords a sign-in box is offered, go by this
     /// one, set when the new page has arrived.
     @Published private(set) var committed: URL?
+    var printCancellations: PrintSheet.Cancellations?
     /// The view has drawn its first frame; until then the peek shows its
     /// skeleton (see PeekSkeleton). True from the start on a WebKit that
     /// doesn't say when.
@@ -547,6 +561,9 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
 
     func didCommit() {
         documentGeneration &+= 1
+        needsTopColor = true
+        if pageColor != nil { pageColor = nil }
+        passingVeils = []
         codeFieldID = nil
         built?.clearMessageCodeHint()
         built?.stopSmartZoom()
@@ -578,6 +595,7 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         // one before it, and is offered nothing that belonged to it.
         if let built {
             if let url = built.url { committed = url }
+            PrintSheet.didCommit(self)
             DevToolsPackages.documentChanged(built)
         }
         // A link followed out of an article is a page, not an article: ⇧⌘R
@@ -1067,11 +1085,10 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     var isKept: ((Tab) -> Bool)?
     /// "Add to Search" was pressed on the Chrome Web Store page this tab shows.
     var onStoreAdd: ((Tab) -> Void)?
-    /// The middle button was let go over a link. The browser opens it in a
-    /// tab of its own beside this one, without leaving the page you are on.
-    /// ⌘-click on a link the page would have kept for itself: the same,
-    /// in front when ⇧ was held too (see MiddleRelay).
-    var onMiddleClick: ((Tab, URL, Bool) -> Void)?
+    /// Only ⌘-click can start a group, though the middle button opens a
+    /// tab behind the page too (see MiddleRelay).
+    enum LinkClick { case middle, command, shiftCommand }
+    var onLinkClick: ((Tab, URL, LinkClick) -> Void)?
     /// A page on this Mac's link to another file, clicked: here, or in a
     /// tab of its own for target="_blank" (see MiddleRelay).
     var onFileLink: ((Tab, URL, Bool) -> Void)?
@@ -1091,6 +1108,7 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     private let images = ImageRelay()
     private let selections = SelectionRelay()
     private let media = MediaKeys()
+    var mediaFrames: [WKFrameInfo] { media.frames }
     /// Counting down once the page's sound stops, to give the media keys
     /// back (see MediaKeys.swift). One at most.
     private var quiet: Timer?
@@ -1302,7 +1320,11 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     private(set) var pending: URL? {
         didSet {
             if pending == nil, oldValue != nil { TidyTitles.saw(self) }
-            if pending == nil { restored = false }
+            if pending == nil {
+                restored = false
+                tucked = false
+            }
+            if pending == nil, oldValue != nil { keptInViewChanged() }
             if pending == nil, sleepConfirmation != nil { sleepConfirmation = nil }
         }
     }
@@ -1311,6 +1333,32 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     /// back (from the last session, or reopened): not let go of, as a tab
     /// put down with ⌘W or put to sleep is.
     private(set) var restored = false
+
+    /// Put down with ⌘W (`rest`) and not opened since: told apart from a
+    /// tab the browser put to sleep, which `sleep(picture:)` leaves asleep
+    /// just the same. In memory only, as `restored` is (#1603). Mostly
+    /// asleep too; on one of Search's own pages, which has no page to let
+    /// go of, it is the only sign of the ⌘W.
+    private(set) var tucked = false
+
+    /// Kept in view under its folded folder, with Settings › Spaces & Pins ›
+    /// Open pins stay under a folded folder on (Browser.pinRowLines): open,
+    /// or put to sleep by the browser, by the clock or by hand. Not one
+    /// waiting since launch, nor one closed with ⌘W: only that tucks it
+    /// back in (#1603).
+    var keptInView: Bool { Tab.keptInView(asleep: asleep, restored: restored, tucked: tucked) }
+
+    nonisolated static func keptInView(asleep: Bool, restored: Bool, tucked: Bool) -> Bool {
+        !tucked && !(asleep && restored)
+    }
+
+    /// The column works a folded folder's lines out from the browser: a
+    /// pin woken, or closed with ⌘W, says so, and only while that switch
+    /// is on.
+    private func keptInViewChanged() {
+        guard pin != nil, Shared.prefs.folderKeepsOpen else { return }
+        (delegate as? Browser)?.objectWillChange.send()
+    }
 
     /// Shown faded, as a tab holding no page is: not a pin that is only
     /// waiting to be opened since launch. Pins stay awake, and one that was
@@ -1361,28 +1409,42 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
 
     private var watch: [NSKeyValueObservation] = []
 
-    /// The page's background, then, once it has drawn, the colour along its
-    /// top edge, which is what the row above meets: a site's header is
-    /// often darker or brighter than the page under it (GitHub's).
+    /// The toolbar meets the header, which can be a different colour from
+    /// the page. Sample only when that toolbar is in use (#2250).
+    private var needsTopColor = true
+    private var colorRequest = 0
+
     private func takeColor() {
-        guard let web = built else { return }
-        let color: NSColor? = web.underPageBackgroundColor ?? web.themeColor
-        if pageColor == nil, color != pageColor { pageColor = color }
-        sampleTop()
+        needsTopColor = true
+        refreshPageColor()
     }
 
-    private func sampleTop() {
-        // Only for the row that wears it (Show only the site): a snapshot of
-        // every page as it loads costs, for a colour nobody would see.
-        guard Shared.prefs.siteOnlyAddress, Shared.prefs.toolbar else { return }
-        guard let web = built, web.bounds.width > 8, web.window != nil else { return }
+    /// A background load may finish with no window to sample. Try again
+    /// when the page or the site-only toolbar comes back into view.
+    func refreshPageColor() {
+        // WebKit can report white before it presents even a dark page.
+        guard needsTopColor, let web = built, !web.unpainted, !web.isLoading, web.url != nil else { return }
+        guard Shared.prefs.siteOnlyAddress, Shared.prefs.toolbar else {
+            // A little window also uses the page background under its line.
+            let color: NSColor? = web.underPageBackgroundColor ?? web.themeColor
+            if color != pageColor { pageColor = color }
+            return
+        }
+        guard web.bounds.width > 8, web.window != nil else { return }
+        needsTopColor = false
+        colorRequest &+= 1
+        let request = colorRequest, document = documentGeneration
         let config = WKSnapshotConfiguration()
         config.rect = CGRect(x: 0, y: web.isFlipped ? 0 : web.bounds.height - 2, width: web.bounds.width, height: 2)
         config.snapshotWidth = 96
-        config.afterScreenUpdates = false
-        web.takeSnapshot(with: config) { [weak self] image, _ in
+        web.takeSnapshot(with: config) { [weak self, weak web] image, _ in
             MainActor.assumeIsolated {
-                guard let self, let image, let color = Tab.commonColor(in: image) else { return }
+                guard let self, let web, self.built === web, self.documentGeneration == document,
+                      self.colorRequest == request else { return }
+                guard web.window != nil, let image, let color = Tab.commonColor(in: image) else {
+                    self.needsTopColor = true
+                    return
+                }
                 if color != self.pageColor { self.pageColor = color }
             }
         }
@@ -1637,6 +1699,7 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         // zero-wide view and stayed a thin strip that zoom couldn't bring
         // to a readable size (#2488). An HTML page lays out again anyway.
         let web = PageView(frame: NSRect(origin: .zero, size: PageView.lastSize), configuration: configuration)
+        if ClearPages.on { ClearPages.apply(web) }
         // The trackpad pinch is WebKit's own: it magnifies what is on screen
         // and lets you move around inside it, the way pinching does everywhere
         // else on a Mac. ⌘+ and ⌘- are the other thing — they lay the page out
@@ -1680,8 +1743,10 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
             guard let self else { return }
             self.onOpenHistory?(self, url, foreground)
         }
+        web.onAttached = { [weak self] in self?.refreshPageColor() }
         web.onFirstFrame = { [weak self] in
             self?.painted = true
+            self?.takeColor()
             // A tab waking from sleep: this view is the page coming back.
             // WebKit puts a page back where it was scrolled to as it first
             // lays it out, which is ahead of this, so nothing moves under the
@@ -1981,9 +2046,9 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         // Every frame, in Search's world: a paused video gives the media keys
         // back (see MediaKeys.swift).
         add(MediaKeys.watch, .atDocumentStart, mainFrameOnly: false, in: Web.world)
-        // The main frame, where the float looks: a video WebKit paused as
-        // the page went out of sight still floats (see Isolate.watch).
-        add(Isolate.watch, .atDocumentStart, mainFrameOnly: true, in: Web.world)
+        // Every frame, so a video WebKit paused as the page went out of sight
+        // still floats, including embedded players (see Isolate.watch).
+        add(Isolate.watch, .atDocumentStart, mainFrameOnly: false, in: Web.world)
         // The store's "Add to Search" only where Search can add extensions.
         // Before macOS 15.4 it was drawn all the same, and pressing it did
         // nothing at all; Settings › Extensions says what they need instead.
@@ -2757,7 +2822,15 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     /// Browser.close passes it when the tab was on an extension's page and
     /// `home` is a website (see there).
     func rest(at home: URL? = nil, websiteConfiguration: WKWebViewConfiguration? = nil) {
-        guard let url = home ?? address else { return }
+        guard let url = home ?? address else {
+            // On one of Search's own pages there is no page to let go of,
+            // but the pin is still put away in its folded folder (#1603).
+            if page != nil {
+                tucked = true
+                keptInViewChanged()
+            }
+            return
+        }
         guard leaveMarkdown() else { return }
         clearMarkdownHistory()
         // The title was the page it is leaving; the host stands in until the
@@ -2768,6 +2841,8 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         }
         pending = url
         restored = false
+        tucked = true
+        keptInViewChanged()
         memory = nil
         picture = nil
         reading = 0
@@ -3151,6 +3226,12 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     /// with a second one of its own for the same address.
     @discardableResult
     func wake() -> Bool {
+        // One of Search's own pages, put away with ⌘W, had nothing to wake:
+        // opened again, it is out of its folded folder all the same.
+        if tucked, pending == nil {
+            tucked = false
+            keptInViewChanged()
+        }
         guard let url = pending else { return false }
         if markdown != nil {
             pending = nil
@@ -3381,8 +3462,10 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     /// Called when the tab is thrown away. Without it the view keeps running
     /// whatever the page left behind — timers, video, sockets.
     func close() {
+        (delegate as? Browser)?.tabSwitcher.forget(id)
         sleepingSession = nil
         sleepingPlace = nil
+        printCancellations = nil
         // Background operations (removing a space, retiring a window) can
         // reach teardown without going through Close Tab or windowShouldClose.
         // Move the actual draft, even if its file no longer exists.
@@ -3395,6 +3478,8 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         }
         if showsMarkdown { showsMarkdown = false; markdown = nil; markdownEditor = nil }
         clearMarkdownHistory()
+        (delegate as? Browser)?.forgetSettings(for: id)
+        (delegate as? Browser)?.rowKeys[id] = nil
         TidyTitles.closed(self)
         onZoom = nil
         onLink = nil
@@ -3625,9 +3710,11 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     /// `closing`: the tab is closed or put down for good, nothing of its
     /// page wanted any more, and the page is closed at once (see the end).
     private func discard(closing: Bool = false) {
+        passingVeils = []
         clearPullRequestStatus()
         pullRequestPreference = nil
         loadGeneration &+= 1
+        typedAddress = nil
         seekingTwin = false
         sent = nil
         popupGesture.clear()
@@ -3925,10 +4012,11 @@ final class MiddleRelay: NSObject, WKScriptMessageHandler {
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https"
         else { return }
-        let front = body["front"] as? Bool ?? false
+        // Only a ⌘-click carries the Shift key's state, even when false.
+        let click: Tab.LinkClick = (body["front"] as? Bool).map { $0 ? .shiftCommand : .command } ?? .middle
         MainActor.assumeIsolated { [weak self] in
             guard let self, let tab else { return }
-            tab.onMiddleClick?(tab, url, front)
+            tab.onLinkClick?(tab, url, click)
         }
     }
 }
@@ -4098,6 +4186,8 @@ final class PageView: WKWebView, NSTextContent {
     /// page in it itself; Search adding them again showed each one twice.
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
+        let link = menuLink
+        menuLink = nil
         // Over a picture (ImageRelay, told just before this menu, for this
         // menu only): one that is no link gets this app's picture menu; one
         // that is keeps this one, its Copy Image and Download Image, which
@@ -4137,6 +4227,9 @@ final class PageView: WKWebView, NSTextContent {
                 front.isAlternate = true
                 menu.insertItem(front, at: index + 1)
             }
+            // Keep the new-tab item and its Option alternate together.
+            var at = index + 1
+            while at < menu.items.count, menu.items[at].isAlternate { at += 1 }
             // With Split View on, the link beside this page instead, the two
             // as a pair. A copy of WebKit's item, for what WebKit reads off
             // it when the action reaches it.
@@ -4147,10 +4240,8 @@ final class PageView: WKWebView, NSTextContent {
                 beside.isAlternate = false
                 beside.target = self
                 beside.action = #selector(openLinkBeside(_:))
-                // After Open Link in New Tab and the item ⌥ turns it into.
-                var at = index + 1
-                while at < menu.items.count, menu.items[at].isAlternate { at += 1 }
                 menu.insertItem(beside, at: at)
+                at += 1
             }
             // Open Link in Private Tab (#902), as the bookmarks bar has it:
             // after the items above, in a tab that keeps nothing. Not on a
@@ -4162,10 +4253,13 @@ final class PageView: WKWebView, NSTextContent {
                 shy.isAlternate = false
                 shy.target = self
                 shy.action = #selector(openLinkPrivate(_:))
-                var at = index + 1
-                while at < menu.items.count,
-                      menu.items[at].isAlternate || menu.items[at].identifier?.rawValue == "SearchOpenLinkInSplitView" { at += 1 }
                 menu.insertItem(shy, at: at)
+                at += 1
+            }
+            if let link, Date().timeIntervalSince(link.at) < 1,
+               let browsers = OtherBrowsers(link.url, from: PopupGestureRelay.tab(for: self),
+                                            enabled: Shared.prefs.offersOtherBrowsers) {
+                menu.insertItem(browsers.linkItem, at: at)
             }
             openLink = (item.target, item.action)
             item.title = "Open Link in New Tab"
@@ -4352,10 +4446,12 @@ final class PageView: WKWebView, NSTextContent {
 
     @objc private func inspectFromPage(_ item: NSMenuItem) {
         if let point = inspectPoint, let browser, DevToolsPackages.inspect(at: point, in: self, browser: browser) { return }
-        DevToolsPackages.yieldInspector(self)
-        guard let action = inspectItem.action else { return }
-        NSApp.sendAction(action, to: inspectItem.target, from: item)
-        browser?.dressInspector(of: self)
+        let target = inspectItem.target, action = inspectItem.action
+        DevToolsPackages.yieldInspector(self) { [weak self] in
+            guard let self, let action else { return }
+            NSApp.sendAction(action, to: target, from: item)
+            self.browser?.dressInspector(of: self)
+        }
     }
 
     /// WebKit's Open Link in New Window, handed on once the tab it makes is
@@ -4363,6 +4459,8 @@ final class PageView: WKWebView, NSTextContent {
     /// the page's process (Browser's createWebViewWith), so the mark lasts a
     /// second and is used up by the first tab asked for.
     private var openLink: (target: AnyObject?, action: Selector?) = (nil, nil)
+    /// The link under this right-click only, told by PopupGestureRelay.
+    var menuLink: (url: URL, at: Date)?
     private var behindSince: Date?
 
     @objc private func openLinkBehind(_ item: NSMenuItem) {
@@ -4475,6 +4573,8 @@ final class PageView: WKWebView, NSTextContent {
     /// Zooms its tab's page by a factor: ⌘ and a mouse wheel's notch, with
     /// Settings asking (WheelZoom).
     var onWheelZoom: ((CGFloat) -> Void)?
+    /// Called after the stage has had a turn to size a newly attached view.
+    var onAttached: (() -> Void)?
     /// The page's first frame is on screen (see showFirstFrame).
     var onFirstFrame: (() -> Void)?
     /// Told when the keys come to this page, however they got here — a
@@ -4713,13 +4813,14 @@ final class PageView: WKWebView, NSTextContent {
             LoadTurns.shared.shown(self)
             DNSRetry.shown(self)
         }
-        guard window != nil, onWindow != nil else { return }
+        guard window != nil, onWindow != nil || onAttached != nil else { return }
         // Not in this very step: the stage puts the view in its window and
         // only then gives it its size, and a page asked to load before that
         // starts out laid out at no size.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.window != nil else { return }
             self.arrived()
+            self.onAttached?()
         }
     }
 
@@ -5825,8 +5926,8 @@ extension WKWebView {
     /// JavaScript run in Search's own world (see Web.world), where its page
     /// scripts are, answered the way `evaluateJavaScript` answers: the value,
     /// or nil for none or an error.
-    func evaluateInSearch(_ js: String, then: ((Any?) -> Void)? = nil) {
-        evaluateJavaScript(js, in: nil, in: Web.world) { result in
+    func evaluateInSearch(_ js: String, in frame: WKFrameInfo? = nil, then: ((Any?) -> Void)? = nil) {
+        evaluateJavaScript(js, in: frame, in: Web.world) { result in
             then?(try? result.get())
         }
     }

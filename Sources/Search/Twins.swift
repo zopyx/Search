@@ -71,6 +71,13 @@ enum Twins {
 
     static func turnedOff() { live = false }
 
+    /// A deleted space can no longer publish an empty row. Keep the IDs
+    /// used to recognise closed tabs, but release its titles, URLs and groups.
+    static func forget(_ space: UUID) {
+        rows[space] = nil
+        groupsBy[space] = nil
+    }
+
     /// A window's row for a space as it now is, passed to the other windows
     /// when it differs from what was there. Only the groups that hold one
     /// of its tabs, each open: folding a group is each window's own. A group
@@ -567,12 +574,16 @@ extension Browser {
         return twins(of: id).contains { $0.browser.isOpen && $0.browser.visibleTabIDs.contains($0.tab.id) }
     }
 
+    func canShowTwin(_ tab: Tab, in destination: Browser) -> Bool {
+        mirrors && twinsJoined && twinnable(tab) && destination.prefs.mirrorsTabs
+    }
+
     /// Move to Window with every window listing the tab: it is there
     /// already, so that window goes to its own tab for it, in the same
     /// space, and this one keeps it. False for a tab the windows don't
     /// share, which moves as it always did.
     func showTwin(_ tab: Tab, in destination: Browser) -> Bool {
-        guard mirrors, twinsJoined, twinnable(tab), destination.prefs.mirrorsTabs else { return false }
+        guard canShowTwin(tab, in: destination) else { return false }
         publishTwins()
         guard let id = tab.twinID else { return false }
         if !destination.twinsJoined { destination.joinTwins() }

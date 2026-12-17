@@ -1727,6 +1727,7 @@ final class Bench {
             // The whole front stack, bottom first, and the tabs of the pages
             // showing with it (see Peek.swift).
             out["peeks"] = browser.allPeekPages.map { $0.address?.absoluteString ?? "" }
+            out["peekMission"] = browser.peekMission
             out["peeksShown"] = browser.peekInFront
                 ? (browser.peekBelow + [browser.peekTab].compactMap { $0 }).map { Bench.short($0) }
                 : []
@@ -6434,6 +6435,8 @@ final class Bench {
                 "screens": LittleWindow.all.map { $0.tab.screens ?? 0 },
                 "activeID": browser.activeID.map { String($0.uuidString.prefix(8)).lowercased() } ?? "",
                 "fronted": address(LittleWindow.fronted),
+                // What ⌘P in one printed (#2548).
+                "printed": address(LittleWindow.printed),
                 "littles": LittleWindow.all.map { $0.tab.address?.absoluteString ?? "" },
                 // Darken pages in each (#2368): darkened, and how its site was seen.
                 "littlesDusked": LittleWindow.all.map { $0.tab.dusked },
@@ -7252,6 +7255,9 @@ final class Bench {
             // The tab on screen clicked again: its address opened, as typed
             // into nothing yet, the site card under it.
             if request["opentab"] as? Bool == true, let tab = browser.active { browser.beginTabEdit(tab) }
+            // The tab on screen clicked as its row hears it: `clicktab`, the
+            // click's count, 2 for a double-click's second.
+            if let clicks = request["clicktab"] as? Int, let tab = browser.active { browser.clickedTabOnScreen(tab, clicks: clicks) }
             // The address kept in sight clicked: its field, in place, as
             // AddressLine's own click opens it.
             if request["inline"] as? Bool == true, !browser.editing { browser.edit(inAddressLine: true) }

@@ -4,17 +4,29 @@ import Foundation
 // swapped still finds what it meant (#762). Only a fallback, ranked below
 // exact matches.
 //
-// Works on bytes because it runs over the whole history on every key, and
-// String's own search was several times slower.
+// Keep exact search and ASCII typos on bytes: this runs over the whole
+// history on every key, and String's own search was several times slower.
 
 enum Fuzzy {
+    /// Prepared once per query. One letter can span several UTF-8 bytes,
+    /// and swapping two such letters still costs just one edit.
+    struct Word {
+        let bytes: [UInt8]
+        let letters: [Character]?
+
+        init(_ bytes: [UInt8]) {
+            self.bytes = bytes
+            letters = bytes.contains { $0 >= 0x80 } ? Array(String(decoding: bytes, as: UTF8.self)) : nil
+        }
+    }
+
     /// 1 if every word is in `text` as typed, 0 if one needed a typo
     /// forgiven, nil if one isn't there. Both are lowercased.
-    static func match(_ typed: [[UInt8]], in text: String) -> Int? {
+    static func match(_ typed: [Word], in text: String) -> Int? {
         var text = text
         return text.withUTF8 { text in
             var slipped = false
-            for word in typed where !contains(text, word) {
+            for word in typed where !contains(text, word.bytes) {
                 guard nearly(word, in: text) else { return nil }
                 slipped = true
             }
@@ -26,7 +38,7 @@ enum Fuzzy {
     /// two in long words. None under four letters, where a guess is noise.
     static func nearly(_ typed: [UInt8], in text: String) -> Bool {
         var text = text
-        return text.withUTF8 { nearly(typed, in: $0) }
+        return text.withUTF8 { nearly(Word(typed), in: $0) }
     }
 
     /// "dwn" for downloads: the letters in order, starting with the first.
@@ -61,7 +73,22 @@ enum Fuzzy {
         byte >= 0x80 || (byte >= 0x30 && byte <= 0x39) || (byte >= 0x61 && byte <= 0x7A)
     }
 
-    private static func nearly(_ typed: [UInt8], in text: UnsafeBufferPointer<UInt8>) -> Bool {
+    private static func nearly(_ word: Word, in text: UnsafeBufferPointer<UInt8>) -> Bool {
+        guard let letters = word.letters else {
+            return nearly(word.bytes, in: text, inWord: inWord)
+        }
+        guard letters.count >= 4 else { return false }
+        // Most addresses contain no possible first letter for a word in
+        // another script. Avoid decoding them just to reject them.
+        if !letters[0].isASCII, !letters[1].isASCII, !text.contains(where: { $0 >= 0x80 }) { return false }
+        let characters = Array(String(decoding: text, as: UTF8.self))
+        return characters.withUnsafeBufferPointer { buffer in
+            nearly(letters, in: buffer) { $0.isLetter || $0.isNumber }
+        }
+    }
+
+    private static func nearly<Letter: Equatable>(_ typed: [Letter], in text: UnsafeBufferPointer<Letter>,
+                                                   inWord: (Letter) -> Bool) -> Bool {
         let allowed = typed.count < 4 ? 0 : typed.count < 8 ? 1 : 2
         guard allowed > 0 else { return false }
         // Edit distance to the start of each word, where swapping two
@@ -95,7 +122,13 @@ enum Fuzzy {
             for i in 1...typed.count {
                 row[0] = i
                 var least = i
-                for j in 1...columns {
+                // A length difference alone costs that many edits. Only
+                // visit the band that can still match. Fence off both
+                // edges since the reused rows can hold an earlier word.
+                let low = max(1, i - allowed), high = min(columns, i + allowed)
+                if low > 1 { row[low - 1] = allowed + 1 }
+                if high < columns { row[high + 1] = allowed + 1 }
+                for j in low...high {
                     var best = min(above[j] + 1, row[j - 1] + 1, above[j - 1] + (typed[i - 1] == word[j - 1] ? 0 : 1))
                     if i > 1, j > 1, typed[i - 1] == word[j - 2], typed[i - 2] == word[j - 1] {
                         best = min(best, before[j - 2] + 1)
@@ -107,7 +140,7 @@ enum Fuzzy {
                 if least > allowed { far = true; break }
                 (before, above, row) = (above, row, before)
             }
-            if !far, above[1...columns].contains(where: { $0 <= allowed }) { return true }
+            if !far, above[(typed.count - allowed)...columns].contains(where: { $0 <= allowed }) { return true }
         }
         return false
     }

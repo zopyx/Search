@@ -20,6 +20,7 @@ struct SideBar: View {
     @ObservedObject var prefs: Preferences
     @ObservedObject private var agents = AgentControl.shared
     @ObservedObject private var updater = Updater.shared
+    @ObservedObject private var spotify = SpotifyPlayer.shared
     @Environment(\.colorScheme) private var colourScheme
     /// On the window's ground, beside the page's card (see CardEdge): the
     /// ground's colour and no edge of its own, the card's edge being the line.
@@ -474,6 +475,7 @@ struct SideBar: View {
                 $0.modifier(EndInset(bottom: footHeight))
             }
             .padding(.bottom, CGFloat(browser.players.count) * (rowHeight + SideBar.playerGap)
+                     + (spotifyHere ? SpotifyRow.height(prefs: prefs) + SideBar.playerGap : 0)
                      + (!icons ? agentCards : 0)
                      + (updateHere ? rowHeight + SideBar.playerGap : 0))
 
@@ -490,6 +492,13 @@ struct SideBar: View {
                 // One row for each tab playing out of sight, the newest on top.
                 ForEach(browser.players, id: \.id) { tab in
                     PlayerRow(browser: browser, prefs: prefs, tab: tab)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, SideBar.playerGap)
+                        .transition(.opacity)
+                }
+                // The Spotify app's song, beside the tabs' rows (Spotify.swift).
+                if spotifyHere {
+                    SpotifyRow(prefs: prefs, player: spotify)
                         .padding(.horizontal, 10)
                         .padding(.bottom, SideBar.playerGap)
                         .transition(.opacity)
@@ -593,6 +602,7 @@ struct SideBar: View {
         }
         // Rows on their way to or from another space stay in the column.
         .clipped()
+        .spaceDragNames(onRight: onRight)
         .onAppear { SpaceSwipe.shared.start(for: browser) }
         .background {
             let overHome = browser.homeBehindChrome && !browser.folded
@@ -651,6 +661,8 @@ struct SideBar: View {
         }
         .animation(Motion.quick, value: landing)
         .animation(Motion.quick, value: browser.players.map(\.id))
+        .animation(Motion.quick, value: spotifyHere)
+        .animation(Motion.quick, value: prefs.spotifyRowStyle)
         .animation(Motion.glide, value: browser.activeID)
         .animation(Motion.glide, value: browser.editingTab)
         .animation(Motion.settle, value: browser.tabs.map(\.id))
@@ -1113,7 +1125,7 @@ struct SideBar: View {
         let grid = tileListed ? listed : []
         let pinLines = folders.isEmpty
             ? (tileListed ? [] : listed.map { PinRowLine.pin($0, depth: 0) })
-            : Browser.pinRowLines(listed, folders: folders, showing: row.active)
+            : Browser.pinRowLines(listed, folders: folders, showing: row.active, keepsOpen: prefs.folderKeepsOpen)
         let bands = folders.isEmpty ? [:] : PinFolderBand.pieces(pinLines)
         let (groups, rest) = row.drawn(groupsOn: prefs.usesTabGroups, splitView: prefs.splitView)
         let keeps = showsLine(kept: pins.count + listed.count + groups.count, listed: listed.count, loose: rest.filter { !$0.isBlank }.count)
@@ -1354,15 +1366,13 @@ struct SideBar: View {
     /// up the same way, with a few points to spare: what decides whether
     /// they scroll.
     private var rowsHeight: CGFloat {
-        let displayed = browser.displayedTabs
+        let looseTabs = browser.looseRow
         let listed = browser.listedPins.count
-        let ungrouped = browser.looseRow.count
+        let ungrouped = looseTabs.count
         let listBlock = listedHeight(listed)
             + (showsLine(kept: keptCount, listed: listed, loose: ungrouped) ? KeepLine.height + SideBar.gap : 0)
         let grouped = prefs.usesTabGroups ? browser.tabGroups.map { browser.visibleTabs(in: $0) } : []
-        let rows = prefs.usesTabGroups
-            ? displayed.filter { $0.pin == nil && browser.group(of: $0) == nil } + grouped.flatMap { $0 }
-            : displayed.filter { $0.pin == nil }
+        let rows = looseTabs + grouped.flatMap { $0 }
         // A split is a line for each page (see SplitTabItem): the lines
         // past the first. One line, side by side, has none.
         let pairs = prefs.splitsInOneLine ? 0
@@ -2554,6 +2564,8 @@ struct SideBar: View {
     /// "Update ready" is showing at the foot (UpdateNotice): its row, or in
     /// the column of icons, with no room for its words, its tile.
     private var updateHere: Bool { UpdateNotice.shown(updater, prefs) != nil }
+    /// The Spotify app's row is showing at the foot (Spotify.swift).
+    private var spotifyHere: Bool { spotify.shows(in: prefs) }
     /// An agent's card is showing in this window (AgentControl).
     private var agentHere: Bool { !agents.shown(in: browser).isEmpty }
 
@@ -3663,7 +3675,7 @@ private struct SideRow: View, Equatable {
         .modifier(OneClick(double: false, standsAside: { CornerSpeaker.hovered.contains(tab.id) }) {
             guard interactive, !selectedOnPress, TabClick.flags.intersection([.command, .shift, .option]).isEmpty else { return }
             browser.clearTabSelection()
-            if live { browser.beginTabEdit(tab) } else { browser.select(tab, taking: true) }
+            if live { browser.clickedTabOnScreen(tab, clicks: TabClick.clicks) } else { browser.select(tab, taking: true) }
         })
         .modifier(ModifiedTabClick(browser: browser, tab: tab, enabled: interactive && !editing))
         .overlay { if interactive { MiddleClick(act: close) } }
