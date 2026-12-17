@@ -62,7 +62,7 @@ endif
 
 GLIB_CFLAGS := $(shell pkg-config --cflags glib-2.0 gobject-2.0 gio-2.0 2>/dev/null)
 GLIB_LIBS := $(shell pkg-config --libs glib-2.0 gobject-2.0 gio-2.0 2>/dev/null)
-SUGGEST_TEST_INCLUDES :=
+SUGGEST_TEST_INCLUDES := $(shell pkg-config --cflags libsoup-3.0 2>/dev/null)
 SUGGEST_TEST_LIBS := $(GLIB_LIBS) -lsoup-3.0
 ifneq ($(wildcard $(SYSROOT)/.complete),)
 SUGGEST_TEST_INCLUDES := -I$(SYS_INC)/libsoup-3.0
