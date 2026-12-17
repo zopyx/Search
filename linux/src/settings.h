@@ -22,6 +22,20 @@ typedef enum {
     THEME_DARK,
 } Theme;
 
+typedef enum {
+    READER_THEME_AUTO,
+    READER_THEME_LIGHT,
+    READER_THEME_DARK,
+    READER_THEME_SEPIA,
+} ReaderTheme;
+
+#define READER_FONT_MIN 14
+#define READER_FONT_MAX 28
+#define READER_WIDTH_MIN 480
+#define READER_WIDTH_MAX 1200
+#define READER_FONT_DEFAULT 19
+#define READER_WIDTH_DEFAULT 680
+
 typedef struct {
     char *path;
     Engine engine;
@@ -46,6 +60,10 @@ typedef struct {
     gboolean translate_enabled; // page context menu offers Translate to …
     char *translate_target;     // target language code, "en" by default
     char *translate_endpoint;   // endpoint template with {lang} and {q}
+    // Reader mode typography and colours (Settings › General).
+    int reader_font_size;   // px, 14..28
+    int reader_line_width;  // px, 480..1200
+    ReaderTheme reader_theme;
 } Settings;
 
 Settings *settings_open(const char *path);
@@ -58,5 +76,8 @@ const char *settings_engine_template(Engine engine);
 
 const char *settings_theme_name(Theme theme);
 Theme settings_theme_from_name(const char *name);
+
+const char *settings_reader_theme_name(ReaderTheme theme);
+ReaderTheme settings_reader_theme_from_name(const char *name);
 
 #endif

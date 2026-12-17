@@ -47,6 +47,8 @@ static const MenuItem menu_table[] = {
     { MENU_VIEW, "reload", "Reload Page", "<Control>r", MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, "reload-origin", "Reload Page From Origin", "<Control><Alt>r", MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, "reader", "Reading Mode", "<Control><Shift>r", MENU_ITEM_CHECK, NULL },
+    { MENU_VIEW, "page-outline", "Page Outline", "<Control><Shift>o", MENU_ITEM_CHECK, NULL },
+    { MENU_VIEW, "auto-scroll", "AutoScroll", "<Control><Shift>a", MENU_ITEM_CHECK, NULL },
     { MENU_VIEW, "hide-elements", "Hide Elements…", "<Control><Shift>h", MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, "hidden-on-site", "Hidden on This Site…", "<Control><Shift>u", MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, "site-settings", "Site Settings…", NULL, MENU_ITEM_ACTION, NULL },
@@ -200,7 +202,8 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
     if (strcmp(a, "print") == 0 || strcmp(a, "undo") == 0 || strcmp(a, "redo") == 0 ||
         strcmp(a, "cut") == 0 || strcmp(a, "copy") == 0 || strcmp(a, "paste") == 0 ||
         strcmp(a, "paste-match") == 0 || strcmp(a, "select-all") == 0 || strcmp(a, "find") == 0 ||
-        strcmp(a, "reader") == 0 || strcmp(a, "hide-elements") == 0 || strcmp(a, "site-settings") == 0)
+        strcmp(a, "reader") == 0 || strcmp(a, "page-outline") == 0 || strcmp(a, "auto-scroll") == 0 ||
+        strcmp(a, "hide-elements") == 0 || strcmp(a, "site-settings") == 0)
         return is_web(ctx);
     // A private tab writes no bookmark and changes no saved hide rules.
     if (strcmp(a, "bookmark-this-page") == 0 || strcmp(a, "hidden-on-site") == 0)
@@ -237,6 +240,8 @@ gboolean menu_item_checked(const MenuItem *item, const MenuContext *ctx) {
     if (strcmp(a, "restore-session") == 0) return ctx->restore_session;
     if (strcmp(a, "full-screen") == 0) return ctx->full_screen;
     if (strcmp(a, "reader") == 0) return ctx->reader;
+    if (strcmp(a, "auto-scroll") == 0) return ctx->autoscroll;
+    if (strcmp(a, "page-outline") == 0) return ctx->panel_outline;
     if (strcmp(a, "developer-mode") == 0) return ctx->developer_mode;
     if (strcmp(a, "bookmark-this-page") == 0) return ctx->bookmarked;
     if (strcmp(a, "show-bookmarks") == 0) return ctx->panel_bookmarks;

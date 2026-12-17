@@ -119,6 +119,11 @@ row.tab-row:hover .tab-close, row.tab-row.active:hover .tab-close { opacity: 1; 
 .dark .findbar { background-color: #262626; border-color: #333333; color: #ededed; }
 .findbar entry { border: none; box-shadow: none; background: transparent; min-width: 180px; }
 .findbar label { font-size: 12px; }
+.findbar label.find-count {
+  font-size: 13px; font-weight: 600; padding: 2px 7px; border-radius: 8px; min-width: 34px;
+}
+.light .findbar label.find-count { background-color: #f6f6f6; color: #171717; }
+.dark .findbar label.find-count { background-color: #333333; color: #ededed; }
 .light .findbar label { color: #8c8c8c; }
 .dark .findbar label { color: #949494; }
 
@@ -158,6 +163,12 @@ row.tab-row:hover .tab-close, row.tab-row.active:hover .tab-close { opacity: 1; 
 .panel-empty { padding: 14px; font-size: 12px; }
 .light .panel-empty { color: #8c8c8c; }
 .dark .panel-empty { color: #949494; }
+
+/* Outline headings in the panel: level 2/3 sit slightly smaller than h1. */
+.outline-row .panel-row { padding-top: 5px; padding-bottom: 5px; }
+.outline-row .panel-row-title { font-weight: 500; }
+.light .outline-row .panel-row-title { color: #171717; }
+.dark .outline-row .panel-row-title { color: #ededed; }
 
 /* The tab switcher (Ctrl+K) and a popover menu */
 .switcher-box { border-radius: 12px; border-width: 1px; padding: 8px; min-width: 460px; }

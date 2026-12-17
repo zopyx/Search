@@ -71,10 +71,35 @@ so the frame is rebuilt in GTK.
   `version: 1` shape with `url`, `title`, `visits_count`, `time_usec`).
 - **Tab switcher** (`Ctrl+K`): type to filter open tabs across spaces, Enter or
   click to switch.
-- **Find in page** (`Ctrl+F`): match count, Enter next, Shift+Enter previous,
-  Esc closes.
+- **Find in page** (`Ctrl+F`): the find bar shows the current match over the
+  total (`3 / 17`) while `Enter` moves to the next match and `Shift+Enter` to
+  the previous one; `Esc` closes. A thin rail on the right edge of the page
+  (`data/find.js`) marks every match in amber and the current match in red so
+  the hits are visible on long pages, alongside WebKit's own match
+  highlighting.
 - **Reader mode** (`Ctrl+Shift+R`): extracts the article (`data/reader.js`),
-  toggling again reloads the page.
+  keeps the title, a source line linking to the original page and the title
+  image (`og:image` or the first image), preserves ordinary links (including
+  relative and `mailto:` links) while dropping script URLs, forms, frames and
+  page chrome, and reloads the page when toggled off. Typography and colours
+  come from Settings › General (**Reader text size** 14–28 px, **Reader line
+  width** narrow/medium/wide, **Reader theme** match browser, light, dark or
+  sepia), stored in `~/.config/search-linux/settings.ini` as
+  `reader-font-size`, `reader-line-width` and `reader-theme`; changing them
+  updates an open reader page live, and the menu tick follows whether the
+  extraction actually succeeded.
+- **Page outline** (`Ctrl+Shift+O`): collects the visible `h1`–`h3` headings
+  (`data/outline.js`) into the right-side panel with nested indentation and
+  the panel's filter box; clicking a row scrolls the page to that heading and
+  briefly outlines it. The panel refreshes on page load, tab switch and
+  reader toggle.
+- **AutoScroll** (`Ctrl+Shift+A`) and middle-click on the page (not on a
+  link, which still opens it in a new tab): smoothly scrolls down until
+  toggled off, the end of the page is reached or the page navigates; the
+  menu entry is ticked while it runs.
+- **Scroll position per tab**: each tab keeps its last `scrollX/scrollY`
+  (`data/scroll.js` reports it to the window), so switching tabs with
+  `Ctrl+1–9`, `Ctrl+K` or the tab list restores the page where it was.
 - **Page translation**: right-click a page (not a link) → **Translate to …**
   and pick English, German, French, Spanish, Italian, Dutch, Polish, Russian
   or Chinese. The page script (`data/translate.js`, isolated script world)
@@ -94,8 +119,9 @@ so the frame is rebuilt in GTK.
   translate are sent.** Settings › General has the toggle, target language
   and endpoint template (`{lang}`, `{q}`). Private tabs can translate too
   without using the shared cache or changing remembered settings.
-- **Zoom** per tab: `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, remembered per site in
-  `~/.config/search-linux/zooms.ini`.
+- **Zoom** per tab: `Ctrl+=` / `Ctrl+-` / `Ctrl+0` or `Ctrl` + mouse wheel,
+  remembered per site in `~/.config/search-linux/zooms.ini` (reset drops the
+  site entry).
 - **Internal pages**: `search://history`, `search://bookmarks`,
   `search://downloads` and `search://about` as pages of their own (typed in
   the field), light and dark.
@@ -306,6 +332,8 @@ Settings › Keyboard & Mouse › Shortcuts (stored in
 | `Ctrl+L` | Edit the address (Enter goes, Esc closes the field) |
 | `Ctrl+O` | Open a local file in a new tab |
 | `Ctrl+R` / `Ctrl+Alt+R` / `Ctrl+Shift+R` | Reload / reload from origin / reader mode |
+| `Ctrl+Shift+O` | Page Outline panel (headings, click to jump) |
+| `Ctrl+Shift+A` | AutoScroll on/off (middle-click on the page toggles too) |
 | `Ctrl+[` / `Ctrl+]` | Back / forward (`Alt+←` / `Alt+→` stay as aliases) |
 | `Ctrl+Shift+[` / `Ctrl+Shift+]` | Previous / next tab (`Ctrl+Shift+Tab` stays as alias) |
 | `Ctrl+Tab` | Tab switcher (`Ctrl+K` opens the filterable switcher too) |
@@ -327,7 +355,7 @@ Settings › Keyboard & Mouse › Shortcuts (stored in
 | `Ctrl+Alt+C` | Inspect Element (opens the inspector) |
 | `Ctrl+Alt+Shift+I` | Developer Mode for this site |
 | `Ctrl+S` / `Ctrl+Shift+S` | Hide the sidebar / show the sidebar |
-| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset (also `Ctrl` + mouse wheel) |
 | `Ctrl+Alt+N` | Split / add the active tab to a split view |
 | `Ctrl+Alt+Shift+N` | Separate Split Tabs (dissolve the split view) |
 | `Ctrl+P` | Print |
@@ -410,15 +438,20 @@ WebKit libraries to the helpers.
 | `data/login.js` | Login form detection and filling |
 | `src/internal.c` | `search://` pages as HTML |
 | `src/zoom.c` | Zoom levels remembered per site |
+| `src/reading.c` | Find indicator state, page-outline line parser, scroll-message parser, reader option JS preambles |
 | `data/hide-picker.js` | Element picker for "hide for good" |
 | `data/peek.js` | Link peek badge under the configured modifier |
 | `data/style.css` | Colours and spacing (`Design.swift`) |
-| `data/reader.js` | Reader mode extraction |
+| `data/reader.js` | Reader mode extraction, sanitizer, options and live theme updates |
+| `data/outline.js` | Heading extraction and jump-to-heading for the Outline panel |
+| `data/find.js` | Find match scroll-marker rail (amber matches, red current match) |
+| `data/autoscroll.js` | Smooth AutoScroll loop and middle-click toggle |
+| `data/scroll.js` | Per-tab scroll offset reporting and restore helper |
 | `data/adblock-base.txt` | Built-in ABP filter list: ad/tracker hosts, cosmetic slots |
 | `data/adblock-media.txt` | Built-in ABP list: YouTube and SoundCloud rules |
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-| `tests/` | Unit tests for the logic modules, including a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI test for translation, plus `ui_passwords_test.sh` (Xvfb) |
+| `tests/` | Unit tests for the logic modules, including a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI test for translation, `ui_passwords_test.sh` (Xvfb), and `ui_reader_xvfb.sh` (Xvfb :63) with `reader_test_page.html` for reader options, outline, find indicators, wheel zoom, AutoScroll and scroll memory |
 
 ## Still to port
 

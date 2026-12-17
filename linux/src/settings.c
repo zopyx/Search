@@ -58,6 +58,23 @@ Theme settings_theme_from_name(const char *name) {
     return THEME_SYSTEM;
 }
 
+const char *settings_reader_theme_name(ReaderTheme theme) {
+    switch (theme) {
+    case READER_THEME_LIGHT: return "light";
+    case READER_THEME_DARK: return "dark";
+    case READER_THEME_SEPIA: return "sepia";
+    case READER_THEME_AUTO: return "auto";
+    }
+    return "auto";
+}
+
+ReaderTheme settings_reader_theme_from_name(const char *name) {
+    if (g_strcmp0(name, "light") == 0) return READER_THEME_LIGHT;
+    if (g_strcmp0(name, "dark") == 0) return READER_THEME_DARK;
+    if (g_strcmp0(name, "sepia") == 0) return READER_THEME_SEPIA;
+    return READER_THEME_AUTO;
+}
+
 Settings *settings_open(const char *path) {
     Settings *s = g_new0(Settings, 1);
     s->path = g_strdup(path);
@@ -82,6 +99,9 @@ Settings *settings_open(const char *path) {
     s->translate_enabled = TRUE;
     s->translate_target = g_strdup(TRANSLATE_DEFAULT_TARGET);
     s->translate_endpoint = g_strdup(TRANSLATE_DEFAULT_ENDPOINT);
+    s->reader_font_size = READER_FONT_DEFAULT;
+    s->reader_line_width = READER_WIDTH_DEFAULT;
+    s->reader_theme = READER_THEME_AUTO;
 
     GKeyFile *file = g_key_file_new();
     GError *error = NULL;
@@ -166,6 +186,25 @@ Settings *settings_open(const char *path) {
         b = g_key_file_get_boolean(file, "general", "translate-enabled", &e);
         if (e) g_clear_error(&e);
         else s->translate_enabled = b;
+        gint v = g_key_file_get_integer(file, "general", "reader-font-size", &e);
+        if (e) g_clear_error(&e);
+        else {
+            if (v < READER_FONT_MIN) v = READER_FONT_MIN;
+            if (v > READER_FONT_MAX) v = READER_FONT_MAX;
+            s->reader_font_size = (int)v;
+        }
+        v = g_key_file_get_integer(file, "general", "reader-line-width", &e);
+        if (e) g_clear_error(&e);
+        else {
+            if (v < READER_WIDTH_MIN) v = READER_WIDTH_MIN;
+            if (v > READER_WIDTH_MAX) v = READER_WIDTH_MAX;
+            s->reader_line_width = (int)v;
+        }
+        char *reader_theme = g_key_file_get_string(file, "general", "reader-theme", NULL);
+        if (reader_theme) {
+            s->reader_theme = settings_reader_theme_from_name(reader_theme);
+            g_free(reader_theme);
+        }
     }
     if (error) g_error_free(error);
     g_key_file_free(file);
@@ -198,6 +237,9 @@ void settings_save(Settings *s) {
                           s->translate_target ? s->translate_target : TRANSLATE_DEFAULT_TARGET);
     g_key_file_set_string(file, "general", "translate-endpoint",
                           s->translate_endpoint ? s->translate_endpoint : TRANSLATE_DEFAULT_ENDPOINT);
+    g_key_file_set_integer(file, "general", "reader-font-size", s->reader_font_size);
+    g_key_file_set_integer(file, "general", "reader-line-width", s->reader_line_width);
+    g_key_file_set_string(file, "general", "reader-theme", settings_reader_theme_name(s->reader_theme));
     gsize len = 0;
     char *data = g_key_file_to_data(file, &len, NULL);
     char *dir = g_path_get_dirname(s->path);

@@ -23,6 +23,7 @@
 #include "adblock.h"
 #include "suggest.h"
 #include "translate.h"
+#include "reading.h"
 
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
@@ -54,6 +55,9 @@ typedef struct {
     char *pending_uri;      // restored tab, loaded when first activated
     double zoom;
     gboolean reader;
+    gboolean autoscroll;
+    int scroll_x; // last reported window.scrollX while this tab was visible
+    int scroll_y;
     int group;    // 0: not in a group
     int split_id; // 0: one page in the window, else a split group in its space
     int split_pos; // pane position inside the split (used while restoring)
@@ -124,7 +128,7 @@ typedef struct {
     gint64 last_paint;
 } DownloadItem;
 
-enum PanelMode { PANEL_NONE, PANEL_BOOKMARKS, PANEL_HISTORY, PANEL_DOWNLOADS };
+enum PanelMode { PANEL_NONE, PANEL_BOOKMARKS, PANEL_HISTORY, PANEL_DOWNLOADS, PANEL_OUTLINE };
 
 struct App {
     GtkApplication *gapp;
@@ -159,6 +163,7 @@ struct App {
     GtkWidget *find_revealer;
     GtkEntry *find_entry;
     GtkLabel *find_label;
+    FindState find;
 
     // Panels: bookmarks, history, downloads
     GtkWidget *panel_revealer;
@@ -212,6 +217,11 @@ struct App {
     char *login_js;
     char *peek_js;
     char *translate_js;
+    char *outline_js;
+    char *find_js;
+    char *autoscroll_js;
+    char *scroll_js;
+    Outline *outline; // headings extracted from the active page (panel)
     TranslateCache *translate_cache;
     GtkWidget *add_space_button;
     Hides *hides;
@@ -276,6 +286,14 @@ static GdkContentProvider *on_row_drag_prepare(GtkDragSource *source, double x, 
 static gboolean on_permission_request(WebKitWebView *view, WebKitPermissionRequest *request, gpointer data);
 static void on_hide_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void on_login_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
+static void on_scroll_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
+static void on_autoscroll_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
+static gboolean on_view_wheel_scroll(GtkEventControllerScroll *controller, double dx, double dy,
+                                     gpointer data);
+static void request_outline(App *app);
+static void apply_reader_options(App *app);
+static void find_step(App *app, gboolean previous);
+static void tab_save_scroll_now(Tab *tab);
 static void show_fill_bar(App *app, Tab *tab);
 static void apply_proxy(App *app);
 static void apply_developer_extras(App *app);
@@ -607,6 +625,8 @@ static void tab_rename(App *app, Tab *tab, const char *title) {
 static void activate_tab(App *app, Tab *tab) {
     if (tab == NULL) return;
     suggest_reset(app);
+    Tab *old_active = app->active;
+    if (old_active != NULL && old_active != tab) tab_save_scroll_now(old_active);
     gboolean space_changed = app->active_space != tab->space;
     app->active_space = tab->space;
     tab->space->active = tab;
@@ -635,8 +655,77 @@ static void activate_tab(App *app, Tab *tab) {
             hide_entry(app);
         }
     }
+    if (tab->scroll_x > 0 || tab->scroll_y > 0) {
+        char *script = g_strdup_printf("window.scrollTo(%d, %d);", tab->scroll_x, tab->scroll_y);
+        webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), script, -1, NULL, NULL, NULL,
+                                            NULL, NULL);
+        g_free(script);
+    }
+    if (gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer)) &&
+        app->panel_mode == PANEL_OUTLINE)
+        request_outline(app);
     if (!entry_shown(app)) gtk_widget_grab_focus(tab->view);
     schedule_save(app);
+}
+
+typedef struct {
+    App *app;
+    Tab *tab;
+} ScrollSaveCtx;
+
+static void on_scroll_saved(GObject *source, GAsyncResult *res, gpointer data) {
+    ScrollSaveCtx *ctx = data;
+    GError *error = NULL;
+    JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), res, &error);
+    if (value != NULL && jsc_value_is_string(value) && tab_still_open(ctx->app, ctx->tab)) {
+        char *text = jsc_value_to_string(value);
+        int x = 0, y = 0;
+        if (reading_parse_scroll(text, &x, &y)) {
+            ctx->tab->scroll_x = x;
+            ctx->tab->scroll_y = y;
+        }
+        g_free(text);
+    }
+    if (error != NULL) g_error_free(error);
+    if (value != NULL) g_object_unref(value);
+    g_free(ctx);
+}
+
+// Ask the page for its exact scroll offset before switching away; the
+// scroll.js listener normally keeps it up to date already.
+static void tab_save_scroll_now(Tab *tab) {
+    if (tab == NULL || tab->view == NULL) return;
+    ScrollSaveCtx *ctx = g_new0(ScrollSaveCtx, 1);
+    ctx->app = tab->app;
+    ctx->tab = tab;
+    webkit_web_view_evaluate_javascript(
+        WEBKIT_WEB_VIEW(tab->view),
+        "(window.__searchScroll ? window.__searchScroll.current() : "
+        "(Math.round(window.scrollX || 0) + ',' + Math.round(window.scrollY || 0)))",
+        -1, NULL, NULL, NULL, on_scroll_saved, ctx);
+}
+
+static void on_scroll_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
+    (void)manager;
+    Tab *tab = data;
+    if (!jsc_value_is_string(value)) return;
+    char *text = jsc_value_to_string(value);
+    int x = 0, y = 0;
+    if (reading_parse_scroll(text, &x, &y)) {
+        tab->scroll_x = x;
+        tab->scroll_y = y;
+    }
+    g_free(text);
+}
+
+static void on_autoscroll_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
+    (void)manager;
+    Tab *tab = data;
+    if (!jsc_value_is_string(value)) return;
+    char *text = jsc_value_to_string(value);
+    tab->autoscroll = g_strcmp0(text, "on") == 0;
+    g_free(text);
+    if (tab->app->active == tab) menu_refresh(tab->app);
 }
 
 static void on_view_title(GObject *object, GParamSpec *spec, gpointer data) {
@@ -658,6 +747,9 @@ static void on_view_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpo
     App *app = tab->app;
     if (event == WEBKIT_LOAD_STARTED) {
         tab->reader = FALSE;
+        tab->autoscroll = FALSE;
+        tab->scroll_x = 0;
+        tab->scroll_y = 0;
         adblock_tab_apply(tab, webkit_web_view_get_uri(view));
         tab->adblock_started_with_filter = tab->adblock_active;
         tab->translate_gen++;
@@ -693,6 +785,9 @@ static void on_view_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpo
     g_free(zoom_host);
     if (app->active == tab) sync_window_title(app);
     if (app->panel_mode == PANEL_HISTORY) render_panel(app);
+    if (app->active == tab && app->panel_mode == PANEL_OUTLINE &&
+        gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer)))
+        request_outline(app);
     schedule_save(app);
     menu_refresh(app);
 }
@@ -1049,6 +1144,27 @@ static void install_content_scripts(App *app, Tab *tab) {
         webkit_user_script_unref(peek_script);
         g_free(peek);
     }
+    if (app->scroll_js != NULL) {
+        WebKitUserScript *scroll_script =
+            webkit_user_script_new(app->scroll_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                   WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
+        webkit_user_content_manager_add_script(manager, scroll_script);
+        webkit_user_script_unref(scroll_script);
+    }
+    if (app->autoscroll_js != NULL) {
+        WebKitUserScript *auto_script =
+            webkit_user_script_new(app->autoscroll_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                   WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
+        webkit_user_content_manager_add_script(manager, auto_script);
+        webkit_user_script_unref(auto_script);
+    }
+    if (app->find_js != NULL) {
+        WebKitUserScript *find_script =
+            webkit_user_script_new(app->find_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                   WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
+        webkit_user_content_manager_add_script(manager, find_script);
+        webkit_user_script_unref(find_script);
+    }
     if (app->translate_js != NULL) {
         // Isolated script world, so page scripts cannot see or replace our
         // translation helpers while the DOM edits still land in the page.
@@ -1192,6 +1308,15 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     webkit_user_content_manager_register_script_message_handler(manager, "searchhide", NULL);
     g_signal_connect(manager, "script-message-received::searchlogin", G_CALLBACK(on_login_message), tab);
     webkit_user_content_manager_register_script_message_handler(manager, "searchlogin", NULL);
+    g_signal_connect(manager, "script-message-received::searchscroll", G_CALLBACK(on_scroll_message), tab);
+    webkit_user_content_manager_register_script_message_handler(manager, "searchscroll", NULL);
+    g_signal_connect(manager, "script-message-received::searchautoscroll",
+                     G_CALLBACK(on_autoscroll_message), tab);
+    webkit_user_content_manager_register_script_message_handler(manager, "searchautoscroll", NULL);
+    GtkEventController *wheel = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+    gtk_event_controller_set_propagation_phase(wheel, GTK_PHASE_CAPTURE);
+    g_signal_connect(wheel, "scroll", G_CALLBACK(on_view_wheel_scroll), tab);
+    gtk_widget_add_controller(tab->view, wheel);
     install_content_scripts(app, tab);
 
     // The row in the column: favicon, title, close.
@@ -2583,17 +2708,32 @@ static gboolean find_open(App *app) {
     return gtk_revealer_get_reveal_child(GTK_REVEALER(app->find_revealer));
 }
 
+static void update_find_label(App *app) {
+    char *label = find_state_label(&app->find);
+    gtk_label_set_text(app->find_label, label);
+    g_free(label);
+}
+
+static void find_clear_markers(App *app) {
+    if (app->active == NULL) return;
+    webkit_web_view_evaluate_javascript(
+        WEBKIT_WEB_VIEW(app->active->view),
+        "(window.__searchFindMarkers && window.__searchFindMarkers.clear())", -1, NULL, NULL, NULL,
+        NULL, NULL);
+}
+
 static void on_counted_matches(WebKitFindController *fc, guint count, gpointer data) {
     (void)fc;
     Tab *tab = data;
     if (tab != tab->app->active) return;
-    char *label = count ? g_strdup_printf("%u", count) : g_strdup("None");
-    gtk_label_set_text(tab->app->find_label, label);
-    g_free(label);
+    find_state_set_total(&tab->app->find, count);
+    update_find_label(tab->app);
 }
 
 static void open_find(App *app) {
     if (app->active == NULL) return;
+    find_state_reset(&app->find);
+    gtk_label_set_text(app->find_label, "");
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->find_revealer), TRUE);
     gtk_editable_set_text(GTK_EDITABLE(app->find_entry), "");
     gtk_widget_grab_focus(GTK_WIDGET(app->find_entry));
@@ -2605,7 +2745,10 @@ static void close_find(App *app) {
     if (app->active) {
         WebKitFindController *fc = webkit_web_view_get_find_controller(WEBKIT_WEB_VIEW(app->active->view));
         webkit_find_controller_search_finish(fc);
+        find_clear_markers(app);
     }
+    find_state_reset(&app->find);
+    gtk_label_set_text(app->find_label, "");
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->find_revealer), FALSE);
     if (app->active) gtk_widget_grab_focus(app->active->view);
     menu_refresh(app);
@@ -2616,37 +2759,124 @@ static void on_find_changed(GtkEditable *editable, gpointer data) {
     if (app->active == NULL) return;
     const char *text = gtk_editable_get_text(editable);
     WebKitFindController *fc = webkit_web_view_get_find_controller(WEBKIT_WEB_VIEW(app->active->view));
+    find_state_begin_search(&app->find);
+    gtk_label_set_text(app->find_label, "");
     if (text[0] == '\0') {
         webkit_find_controller_search_finish(fc);
-        gtk_label_set_text(app->find_label, "");
+        find_clear_markers(app);
         return;
     }
     guint32 options = WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE | WEBKIT_FIND_OPTIONS_WRAP_AROUND;
     webkit_find_controller_search(fc, text, options, G_MAXUINT);
     webkit_find_controller_count_matches(fc, text, options, G_MAXUINT);
+    char *quoted = translate_json_quote(text);
+    char *script = g_strdup_printf(
+        "(window.__searchFindMarkers && window.__searchFindMarkers.set(%s))", quoted);
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(app->active->view), script, -1, NULL, NULL,
+                                        NULL, NULL, NULL);
+    g_free(script);
+    g_free(quoted);
+}
+
+static void find_step(App *app, gboolean previous) {
+    if (app->active == NULL) return;
+    const char *text = gtk_editable_get_text(GTK_EDITABLE(app->find_entry));
+    if (text == NULL || text[0] == '\0') return;
+    WebKitFindController *fc = webkit_web_view_get_find_controller(WEBKIT_WEB_VIEW(app->active->view));
+    if (previous) webkit_find_controller_search_previous(fc);
+    else webkit_find_controller_search_next(fc);
+    if (app->find.total > 0) {
+        if (previous) find_state_prev(&app->find);
+        else find_state_next(&app->find);
+        update_find_label(app);
+    }
+    webkit_web_view_evaluate_javascript(
+        WEBKIT_WEB_VIEW(app->active->view),
+        previous ? "(window.__searchFindMarkers && window.__searchFindMarkers.prev())"
+                 : "(window.__searchFindMarkers && window.__searchFindMarkers.next())",
+        -1, NULL, NULL, NULL, NULL, NULL);
 }
 
 static void on_find_activate(GtkEntry *entry, gpointer data) {
     (void)entry;
-    App *app = data;
-    if (app->active == NULL) return;
-    WebKitFindController *fc = webkit_web_view_get_find_controller(WEBKIT_WEB_VIEW(app->active->view));
-    webkit_find_controller_search_next(fc);
+    find_step(data, FALSE);
 }
 
 // ── zoom and reader mode ────────────────────────────────────────────────────
 
-static void apply_zoom(App *app, double zoom) {
-    if (app->active == NULL) return;
+static void apply_zoom_tab(App *app, Tab *tab, double zoom) {
+    if (tab == NULL) return;
     if (zoom < 0.25) zoom = 0.25;
     if (zoom > 5.0) zoom = 5.0;
-    app->active->zoom = zoom;
-    webkit_web_view_set_zoom_level(WEBKIT_WEB_VIEW(app->active->view), zoom);
-    char *host = host_of(tab_url(app->active));
-    if (privacy_persist_zoom(app->active->is_private, host)) {
+    tab->zoom = zoom;
+    webkit_web_view_set_zoom_level(WEBKIT_WEB_VIEW(tab->view), zoom);
+    char *host = host_of(tab_url(tab));
+    if (privacy_persist_zoom(tab->is_private, host)) {
         zoom_set(app->zooms, host, zoom);
     }
     g_free(host);
+}
+
+static void apply_zoom(App *app, double zoom) {
+    if (app->active == NULL) return;
+    apply_zoom_tab(app, app->active, zoom);
+}
+
+// Ctrl + wheel zooms the page like the keyboard shortcuts and remembers the
+// level per site.
+static gboolean on_view_wheel_scroll(GtkEventControllerScroll *controller, double dx, double dy,
+                                     gpointer data) {
+    (void)dx;
+    Tab *tab = data;
+    if (tab == NULL || tab->view == NULL || dy == 0.0) return FALSE;
+    GdkModifierType state =
+        gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller));
+    if ((state & GDK_CONTROL_MASK) == 0) return FALSE;
+    apply_zoom_tab(tab->app, tab, tab->zoom * (dy < 0 ? 1.1 : 1.0 / 1.1));
+    return TRUE;
+}
+
+static void apply_reader_options(App *app) {
+    if (app == NULL || app->active == NULL || app->active->view == NULL) return;
+    char *script = reading_reader_update_script(
+        app->settings->reader_font_size, app->settings->reader_line_width,
+        settings_reader_theme_name(app->settings->reader_theme));
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(app->active->view), script, -1, NULL, NULL,
+                                        NULL, NULL, NULL);
+    g_free(script);
+}
+
+typedef struct {
+    App *app;
+    Tab *tab;
+} ReaderApplyCtx;
+
+static void on_reader_applied(GObject *source, GAsyncResult *res, gpointer data) {
+    ReaderApplyCtx *ctx = data;
+    App *app = ctx->app;
+    Tab *tab = ctx->tab;
+    GError *error = NULL;
+    JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), res, &error);
+    gboolean ok = TRUE;
+    if (error != NULL || value == NULL) {
+        ok = FALSE;
+        if (error != NULL) g_error_free(error);
+        if (value != NULL) g_object_unref(value);
+    } else {
+        if (jsc_value_is_boolean(value)) ok = jsc_value_to_boolean(value);
+        else if (jsc_value_is_undefined(value) || jsc_value_is_null(value)) ok = FALSE;
+        g_object_unref(value);
+    }
+    if (tab_still_open(app, tab)) {
+        if (!ok && tab->reader) {
+            tab->reader = FALSE;
+            if (app->active == tab) menu_refresh(app);
+        } else if (ok && app->active == tab && app->panel_mode == PANEL_OUTLINE &&
+                   gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer))) {
+            request_outline(app);
+        }
+    }
+    g_free(ctx);
 }
 
 static void toggle_reader(App *app) {
@@ -2662,8 +2892,15 @@ static void toggle_reader(App *app) {
     }
     if (app->reader_js == NULL) return;
     tab->reader = TRUE;
-    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), app->reader_js, -1, NULL, NULL, NULL,
-                                        NULL, NULL);
+    char *script = reading_reader_script(app->reader_js, app->settings->reader_font_size,
+                                         app->settings->reader_line_width,
+                                         settings_reader_theme_name(app->settings->reader_theme));
+    ReaderApplyCtx *ctx = g_new0(ReaderApplyCtx, 1);
+    ctx->app = app;
+    ctx->tab = tab;
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), script, -1, NULL, NULL, NULL,
+                                        on_reader_applied, ctx);
+    g_free(script);
     gtk_widget_grab_focus(tab->view);
     menu_refresh(app);
 }
@@ -2766,6 +3003,19 @@ static void panel_add_empty(App *app, const char *text) {
 static void on_panel_row_activated(GtkListBox *list, GtkListBoxRow *row, gpointer data) {
     (void)list;
     App *app = data;
+    gpointer outline_data = g_object_get_data(G_OBJECT(row), "outline-index");
+    if (outline_data != NULL && app->panel_mode == PANEL_OUTLINE && app->active != NULL) {
+        int index = GPOINTER_TO_INT(outline_data) - 1;
+        if (index >= 0) {
+            char *script = g_strdup_printf("(window.__searchOutline && window.__searchOutline.jump(%d))",
+                                           index);
+            webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(app->active->view), script, -1,
+                                                NULL, NULL, NULL, NULL, NULL);
+            g_free(script);
+            gtk_widget_grab_focus(app->active->view);
+        }
+        return;
+    }
     DownloadItem *item = g_object_get_data(G_OBJECT(row), "download");
     if (item != NULL) {
         if (item->info.done) open_download_file(item);
@@ -3723,6 +3973,48 @@ static void rebuild_panel_actions(App *app) {
     }
 }
 
+typedef struct {
+    App *app;
+    Tab *tab;
+} OutlineCtx;
+
+static void on_outline_extracted(GObject *source, GAsyncResult *res, gpointer data) {
+    OutlineCtx *ctx = data;
+    App *app = ctx->app;
+    Tab *tab = ctx->tab;
+    GError *error = NULL;
+    JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), res, &error);
+    if (error != NULL || value == NULL) {
+        if (error != NULL) g_error_free(error);
+        if (value != NULL) g_object_unref(value);
+        g_free(ctx);
+        return;
+    }
+    char *text = jsc_value_is_string(value) ? jsc_value_to_string(value) : g_strdup("");
+    g_object_unref(value);
+    if (tab_still_open(app, tab) && tab == app->active &&
+        app->panel_mode == PANEL_OUTLINE &&
+        gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer))) {
+        outline_free(app->outline);
+        app->outline = outline_parse(text);
+        render_panel(app);
+    }
+    g_free(text);
+    g_free(ctx);
+}
+
+static void request_outline(App *app) {
+    if (app == NULL || app->active == NULL || app->active->view == NULL || app->outline_js == NULL) return;
+    char *script = g_strdup_printf("%s\n(window.__searchOutline ? window.__searchOutline.extract() : '')",
+                                   app->outline_js);
+    OutlineCtx *ctx = g_new0(OutlineCtx, 1);
+    ctx->app = app;
+    ctx->tab = app->active;
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(app->active->view), script, -1, NULL, NULL,
+                                        NULL, on_outline_extracted, ctx);
+    g_free(script);
+}
+
 static void render_panel(App *app) {
     GtkWidget *child;
     while ((child = gtk_widget_get_first_child(GTK_WIDGET(app->panel_rows))) != NULL) {
@@ -3837,6 +4129,26 @@ static void render_panel(App *app) {
             g_object_set_data(G_OBJECT(remove), "download", item);
             g_signal_connect(remove, "clicked", G_CALLBACK(on_download_remove_clicked), NULL);
         }
+    } else if (app->panel_mode == PANEL_OUTLINE) {
+        guint shown = 0;
+        char *needle = filter && filter[0] ? g_ascii_strdown(filter, -1) : NULL;
+        guint count = outline_count(app->outline);
+        for (guint i = 0; i < count; i++) {
+            const OutlineItem *item = outline_item(app->outline, i);
+            if (item == NULL) continue;
+            if (needle != NULL) {
+                char *low = g_ascii_strdown(item->title, -1);
+                gboolean match = strstr(low, needle) != NULL;
+                g_free(low);
+                if (!match) continue;
+            }
+            GtkListBoxRow *row = panel_row_new_indented(app, item->title, NULL, NULL, item->level - 1);
+            gtk_widget_add_css_class(GTK_WIDGET(row), "outline-row");
+            g_object_set_data(G_OBJECT(row), "outline-index", GINT_TO_POINTER(item->index + 1));
+            shown++;
+        }
+        g_free(needle);
+        if (shown == 0) panel_add_empty(app, filter && filter[0] ? "No headings match" : "No headings on this page");
     }
 }
 
@@ -3853,10 +4165,12 @@ static void toggle_panel(App *app, enum PanelMode mode) {
     app->panel_mode = mode;
     const char *title = mode == PANEL_BOOKMARKS ? "Bookmarks"
                         : mode == PANEL_HISTORY ? "History"
+                        : mode == PANEL_OUTLINE ? "Outline"
                                                 : "Downloads";
     gtk_label_set_text(GTK_LABEL(app->panel_title), title);
     gtk_editable_set_text(GTK_EDITABLE(app->panel_filter), "");
     rebuild_panel_actions(app);
+    if (mode == PANEL_OUTLINE) request_outline(app);
     render_panel(app);
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->panel_revealer), TRUE);
     menu_refresh(app);
@@ -5394,6 +5708,41 @@ static void on_theme_changed(GObject *dropdown, GParamSpec *spec, gpointer data)
     apply_theme(app);
 }
 
+static void on_reader_font_changed(GObject *dropdown, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(dropdown));
+    if (selected == GTK_INVALID_LIST_POSITION) return;
+    int size = READER_FONT_MIN + (int)selected;
+    if (size > READER_FONT_MAX) size = READER_FONT_MAX;
+    app->settings->reader_font_size = size;
+    settings_save(app->settings);
+    apply_reader_options(app);
+}
+
+static void on_reader_width_changed(GObject *dropdown, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(dropdown));
+    if (selected == GTK_INVALID_LIST_POSITION) return;
+    static const int widths[] = {520, 680, 860};
+    if (selected >= G_N_ELEMENTS(widths)) return;
+    app->settings->reader_line_width = widths[selected];
+    settings_save(app->settings);
+    apply_reader_options(app);
+}
+
+static void on_reader_theme_changed(GObject *dropdown, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(dropdown));
+    if (selected == GTK_INVALID_LIST_POSITION) return;
+    if (selected > READER_THEME_SEPIA) return;
+    app->settings->reader_theme = (ReaderTheme)selected;
+    settings_save(app->settings);
+    apply_reader_options(app);
+}
+
 static void on_adblock_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     (void)spec;
     App *app = data;
@@ -6291,6 +6640,36 @@ static GtkWidget *build_general_page(App *app) {
     gtk_drop_down_set_selected(GTK_DROP_DOWN(theme), (guint)app->settings->theme);
     g_signal_connect(theme, "notify::selected", G_CALLBACK(on_theme_changed), app);
     gtk_box_append(GTK_BOX(box), settings_label_row("Appearance", "Follow the desktop, or pick light or dark.", theme));
+
+    static const char *reader_font_names[] = {
+        "14 px", "15 px", "16 px", "17 px", "18 px", "19 px", "20 px", "21 px",
+        "22 px", "23 px", "24 px", "25 px", "26 px", "27 px", "28 px", NULL};
+    GtkWidget *reader_font = gtk_drop_down_new_from_strings(reader_font_names);
+    int font_index = app->settings->reader_font_size - READER_FONT_MIN;
+    if (font_index < 0 || font_index > READER_FONT_MAX - READER_FONT_MIN)
+        font_index = READER_FONT_DEFAULT - READER_FONT_MIN;
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(reader_font), (guint)font_index);
+    g_signal_connect(reader_font, "notify::selected", G_CALLBACK(on_reader_font_changed), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Reader text size", "Font size used by Reading Mode.", reader_font));
+
+    static const char *reader_width_names[] = {"Narrow (520 px)", "Medium (680 px)", "Wide (860 px)", NULL};
+    GtkWidget *reader_width = gtk_drop_down_new_from_strings(reader_width_names);
+    guint width_index = 1;
+    if (app->settings->reader_line_width <= 520) width_index = 0;
+    else if (app->settings->reader_line_width >= 860) width_index = 2;
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(reader_width), width_index);
+    g_signal_connect(reader_width, "notify::selected", G_CALLBACK(on_reader_width_changed), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Reader line width", "Column width of the extracted article.", reader_width));
+
+    static const char *reader_theme_names[] = {"Match browser", "Light", "Dark", "Sepia", NULL};
+    GtkWidget *reader_theme = gtk_drop_down_new_from_strings(reader_theme_names);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(reader_theme), (guint)app->settings->reader_theme);
+    g_signal_connect(reader_theme, "notify::selected", G_CALLBACK(on_reader_theme_changed), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Reader theme", "Colours for Reading Mode: follow the browser, light, dark or sepia.",
+                                      reader_theme));
 
     GtkWidget *proxy = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(proxy), "http://host:3128");
@@ -9524,6 +9903,8 @@ static void menu_fill_context(App *app, MenuContext *ctx) {
     ctx->panel_bookmarks = panel && app->panel_mode == PANEL_BOOKMARKS;
     ctx->panel_history = panel && app->panel_mode == PANEL_HISTORY;
     ctx->panel_downloads = panel && app->panel_mode == PANEL_DOWNLOADS;
+    ctx->panel_outline = panel && app->panel_mode == PANEL_OUTLINE;
+    ctx->autoscroll = tab != NULL && tab->autoscroll;
 }
 
 static void menu_apply_sidebar(App *app) {
@@ -9702,15 +10083,9 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
     } else if (strcmp(id, "find") == 0) {
         open_find(app);
     } else if (strcmp(id, "find-next") == 0) {
-        if (tab != NULL) {
-            WebKitFindController *fc = webkit_web_view_get_find_controller(WEBKIT_WEB_VIEW(tab->view));
-            webkit_find_controller_search_next(fc);
-        }
+        find_step(app, FALSE);
     } else if (strcmp(id, "find-previous") == 0) {
-        if (tab != NULL) {
-            WebKitFindController *fc = webkit_web_view_get_find_controller(WEBKIT_WEB_VIEW(tab->view));
-            webkit_find_controller_search_previous(fc);
-        }
+        find_step(app, TRUE);
     } else if (strcmp(id, "show-sidebar") == 0) {
         app->settings->sidebar = state;
         settings_save(app->settings);
@@ -9739,6 +10114,17 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
         if (tab != NULL) webkit_web_view_reload_bypass_cache(WEBKIT_WEB_VIEW(tab->view));
     } else if (strcmp(id, "reader") == 0) {
         if (tab != NULL && is_web_uri(tab_url(tab)) && tab->reader != state) toggle_reader(app);
+    } else if (strcmp(id, "page-outline") == 0) {
+        menu_set_panel(app, PANEL_OUTLINE, state);
+    } else if (strcmp(id, "auto-scroll") == 0) {
+        if (tab != NULL && is_web_uri(tab_url(tab))) {
+            tab->autoscroll = state;
+            char *script = g_strdup_printf("(window.__searchAutoScroll && window.__searchAutoScroll.set(%s))",
+                                           state ? "true" : "false");
+            webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), script, -1, NULL, NULL,
+                                                NULL, NULL, NULL);
+            g_free(script);
+        }
     } else if (strcmp(id, "hide-elements") == 0) {
         start_hide_picker(app);
     } else if (strcmp(id, "web-inspector") == 0) {
@@ -10148,8 +10534,7 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
             return FALSE;
         }
         if (keyval == GDK_KEY_Return && shift && find_open(app) && app->active) {
-            WebKitFindController *fc = webkit_web_view_get_find_controller(WEBKIT_WEB_VIEW(app->active->view));
-            webkit_find_controller_search_previous(fc);
+            find_step(app, TRUE);
             return TRUE;
         }
     }
@@ -10349,6 +10734,34 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
         app->translate_js = g_strndup(data_js, size);
         g_bytes_unref(translate);
     }
+    GBytes *outline = g_resources_lookup_data("/app/search/outline.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+    if (outline) {
+        gsize size = 0;
+        const char *data_js = g_bytes_get_data(outline, &size);
+        app->outline_js = g_strndup(data_js, size);
+        g_bytes_unref(outline);
+    }
+    GBytes *find = g_resources_lookup_data("/app/search/find.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+    if (find) {
+        gsize size = 0;
+        const char *data_js = g_bytes_get_data(find, &size);
+        app->find_js = g_strndup(data_js, size);
+        g_bytes_unref(find);
+    }
+    GBytes *autoscroll = g_resources_lookup_data("/app/search/autoscroll.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+    if (autoscroll) {
+        gsize size = 0;
+        const char *data_js = g_bytes_get_data(autoscroll, &size);
+        app->autoscroll_js = g_strndup(data_js, size);
+        g_bytes_unref(autoscroll);
+    }
+    GBytes *scroll = g_resources_lookup_data("/app/search/scroll.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+    if (scroll) {
+        gsize size = 0;
+        const char *data_js = g_bytes_get_data(scroll, &size);
+        app->scroll_js = g_strndup(data_js, size);
+        g_bytes_unref(scroll);
+    }
     app->translate_cache = translate_cache_new();
     app->secrets = secrets_new();
 
@@ -10535,6 +10948,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     g_signal_connect(app->find_entry, "changed", G_CALLBACK(on_find_changed), app);
     g_signal_connect(app->find_entry, "activate", G_CALLBACK(on_find_activate), app);
     app->find_label = GTK_LABEL(gtk_label_new(""));
+    gtk_widget_add_css_class(GTK_WIDGET(app->find_label), "find-count");
     gtk_box_append(GTK_BOX(find_wrap), GTK_WIDGET(app->find_entry));
     gtk_box_append(GTK_BOX(find_wrap), GTK_WIDGET(app->find_label));
     app->find_revealer = gtk_revealer_new();
