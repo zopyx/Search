@@ -14,6 +14,7 @@
 #include "zoom.h"
 #include "menu.h"
 #include "shortcuts.h"
+#include "suggest.h"
 
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
@@ -123,6 +124,10 @@ struct App {
     GtkEntry *entry;
     GtkEntryCompletion *completion;
     GtkListStore *completion_model;
+    SuggestClient *suggest;
+    GPtrArray *suggest_words; // char* from the engine for suggest_words_text
+    char *suggest_words_text;
+    gboolean suppress_entry_changed;
 
     // Find in page
     GtkWidget *find_revealer;
@@ -216,6 +221,8 @@ static Split *split_find(Space *space, int id);
 static void split_on_tab_closed(App *app, Tab *tab, Tab **replacement);
 static void on_view_focus_enter(GtkEventControllerFocus *controller, gpointer data);
 static gboolean on_content_drop(GtkDropTarget *target, const GValue *value, double x, double y, gpointer data);
+static void suggest_reset(App *app);
+static void refresh_suggestions(App *app, const char *text);
 static void on_tab_menu_new_group(GtkButton *button, gpointer data);
 static void on_tab_menu_leave_group(GtkButton *button, gpointer data);
 static void on_tab_menu_split(GtkButton *button, gpointer data);
@@ -422,6 +429,7 @@ static gboolean entry_shown(App *app) {
 }
 
 static void hide_entry(App *app) {
+    suggest_reset(app);
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->revealer), FALSE);
     if (app->active) gtk_widget_grab_focus(app->active->view);
 }
@@ -453,6 +461,7 @@ static void tab_rename(App *app, Tab *tab, const char *title) {
 
 static void activate_tab(App *app, Tab *tab) {
     if (tab == NULL) return;
+    suggest_reset(app);
     gboolean space_changed = app->active_space != tab->space;
     app->active_space = tab->space;
     tab->space->active = tab;
@@ -1720,37 +1729,123 @@ static gboolean match_all(GtkEntryCompletion *completion, const char *key, GtkTr
     return TRUE;
 }
 
-static void add_completion_row(App *app, GHashTable *seen, const char *url, const char *title) {
-    (void)title;
-    if (url == NULL || g_hash_table_contains(seen, url)) return;
-    g_hash_table_add(seen, g_strdup(url));
-    GtkTreeIter iter;
-    gtk_list_store_append(app->completion_model, &iter);
-    gtk_list_store_set(app->completion_model, &iter, 0, url, 1, title ? title : "", -1);
+static void suggest_reset(App *app) {
+    if (app->suggest != NULL) suggest_client_cancel(app->suggest);
+    if (app->suggest_words != NULL) {
+        g_ptr_array_unref(app->suggest_words);
+        app->suggest_words = NULL;
+    }
+    g_clear_pointer(&app->suggest_words_text, g_free);
 }
 
 static void refill_completion(App *app, const char *text) {
     gtk_list_store_clear(app->completion_model);
-    if (text == NULL || text[0] == '\0') return;
-    GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    GPtrArray *rows = history_suggest(app->history, text, SUGGESTIONS);
+    if (text == NULL) return;
+    char *trimmed = g_strstrip(g_strdup(text));
+    if (trimmed[0] == '\0') {
+        g_free(trimmed);
+        return;
+    }
+    GPtrArray *history = suggest_rows_new();
+    GPtrArray *rows = history_suggest(app->history, trimmed, SUGGESTIONS);
     for (guint i = 0; i < rows->len; i++) {
         HistoryEntry *e = g_ptr_array_index(rows, i);
-        add_completion_row(app, seen, e->url, e->title);
+        g_ptr_array_add(history, suggest_row_new(e->url, e->title, SUGGEST_SOURCE_HISTORY));
     }
     history_entries_free(rows);
-    GPtrArray *marks = bookmarks_suggest(app->bookmarks, text, SUGGESTIONS);
-    for (guint i = 0; i < marks->len; i++) {
-        Bookmark *b = g_ptr_array_index(marks, i);
-        add_completion_row(app, seen, b->url, b->title);
+    GPtrArray *marks = suggest_rows_new();
+    GPtrArray *bookmarks = bookmarks_suggest(app->bookmarks, trimmed, SUGGESTIONS);
+    for (guint i = 0; i < bookmarks->len; i++) {
+        Bookmark *b = g_ptr_array_index(bookmarks, i);
+        g_ptr_array_add(marks, suggest_row_new(b->url, b->title, SUGGEST_SOURCE_BOOKMARK));
     }
-    bookmarks_entries_free(marks);
-    g_hash_table_unref(seen);
+    bookmarks_entries_free(bookmarks);
+    GPtrArray *engine = NULL;
+    if (app->suggest_words != NULL && app->suggest_words_text != NULL &&
+        g_strcmp0(app->suggest_words_text, trimmed) == 0) {
+        engine = app->suggest_words;
+    }
+    GPtrArray *merged = suggest_merge(trimmed, history, marks, engine, SUGGESTIONS);
+    for (guint i = 0; i < merged->len; i++) {
+        SuggestRow *row = g_ptr_array_index(merged, i);
+        GtkTreeIter iter;
+        gtk_list_store_append(app->completion_model, &iter);
+        gtk_list_store_set(app->completion_model, &iter, 0, row->text, 1, row->title, -1);
+    }
+    g_ptr_array_unref(merged);
+    g_ptr_array_unref(history);
+    g_ptr_array_unref(marks);
+    g_free(trimmed);
+}
+
+static void on_engine_suggestions(GPtrArray *words, const char *asked, gpointer data) {
+    App *app = data;
+    if (!app->settings->suggest || app->active == NULL || app->active->is_private || !entry_shown(app)) {
+        g_ptr_array_unref(words);
+        return;
+    }
+    const char *text = gtk_editable_get_text(GTK_EDITABLE(app->entry));
+    char *trimmed = g_strstrip(g_strdup(text ? text : ""));
+    if (g_strcmp0(trimmed, asked) != 0) {
+        g_free(trimmed);
+        g_ptr_array_unref(words);
+        return;
+    }
+    g_free(trimmed);
+    if (app->suggest_words != NULL) g_ptr_array_unref(app->suggest_words);
+    app->suggest_words = words;
+    g_free(app->suggest_words_text);
+    app->suggest_words_text = g_strdup(asked);
+    refill_completion(app, text);
+    // GtkEntryCompletion listens to its inner text widget's "changed" signal
+    // and only opens the popup from there. Nudge that signal so asynchronously
+    // filled rows appear, without asking the engine again.
+    GtkWidget *inner = gtk_widget_get_first_child(GTK_WIDGET(app->entry));
+    app->suppress_entry_changed = TRUE;
+    if (inner != NULL && g_signal_lookup("changed", G_OBJECT_TYPE(inner)) != 0) {
+        g_signal_emit_by_name(inner, "changed");
+    } else {
+        g_signal_emit_by_name(app->entry, "changed");
+    }
+    app->suppress_entry_changed = FALSE;
+    gtk_entry_completion_complete(app->completion);
+}
+
+static const char *suggest_testing_endpoint(void) {
+    const char *testing = g_getenv("SEARCH_TESTING");
+    const char *test = g_getenv("SEARCH_TEST_SUGGEST_URL");
+    if (testing != NULL && testing[0] != '\0' && test != NULL && test[0] != '\0') return test;
+    return NULL;
+}
+
+static void ask_engine_suggestions(App *app, const char *text) {
+    if (app->suggest == NULL || !app->settings->suggest || app->active == NULL ||
+        app->active->is_private || !entry_shown(app)) {
+        return;
+    }
+    char *trimmed = g_strstrip(g_strdup(text ? text : ""));
+    if (trimmed[0] == '\0' || !suggest_sendable(trimmed)) {
+        g_free(trimmed);
+        return;
+    }
+    const char *endpoint = suggest_testing_endpoint();
+    if (endpoint == NULL) endpoint = suggest_endpoint_for_engine(app->settings->engine);
+    if (endpoint != NULL) {
+        suggest_client_ask(app->suggest, trimmed, endpoint, on_engine_suggestions, app);
+    }
+    g_free(trimmed);
+}
+
+static void refresh_suggestions(App *app, const char *text) {
+    suggest_reset(app);
+    refill_completion(app, text);
+    ask_engine_suggestions(app, text);
 }
 
 static void on_entry_changed(GtkEditable *editable, gpointer data) {
     App *app = data;
-    refill_completion(app, gtk_editable_get_text(editable));
+    if (app->suppress_entry_changed) return;
+    refresh_suggestions(app, gtk_editable_get_text(editable));
 }
 
 static void on_entry_activate(GtkEntry *entry, gpointer data) {
@@ -2281,6 +2376,9 @@ static void on_engine_changed(GObject *dropdown, GParamSpec *spec, gpointer data
     if (selected == GTK_INVALID_LIST_POSITION) return;
     app->settings->engine = (Engine)selected;
     settings_save(app->settings);
+    if (app->entry != NULL) {
+        refresh_suggestions(app, gtk_editable_get_text(GTK_EDITABLE(app->entry)));
+    }
 }
 
 static void on_theme_changed(GObject *dropdown, GParamSpec *spec, gpointer data) {
@@ -2308,6 +2406,16 @@ static void on_restore_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     app->settings->restore_session = gtk_switch_get_active(GTK_SWITCH(sw));
     settings_save(app->settings);
     menu_refresh(app);
+}
+
+static void on_suggest_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->suggest = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    if (app->entry != NULL) {
+        refresh_suggestions(app, gtk_editable_get_text(GTK_EDITABLE(app->entry)));
+    }
 }
 
 static void shortcuts_apply_accels(App *app) {
@@ -2623,6 +2731,14 @@ static GtkWidget *build_general_page(App *app) {
     g_signal_connect(restore, "notify::active", G_CALLBACK(on_restore_switch), app);
     gtk_box_append(GTK_BOX(box),
                    settings_label_row("Restore tabs and spaces", "Bring back the last run's tabs when Search starts.", restore));
+
+    GtkWidget *suggest = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(suggest), app->settings->suggest);
+    g_signal_connect(suggest, "notify::active", G_CALLBACK(on_suggest_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Suggestions from the search engine",
+        "Send what you type to the search engine for live suggestions. Off by default, never in private tabs.",
+        suggest));
     return box;
 }
 
@@ -3498,6 +3614,7 @@ static void apply_proxy(App *app) {
         webkit_network_session_set_proxy_settings(session, WEBKIT_NETWORK_PROXY_MODE_CUSTOM, settings);
         webkit_network_proxy_settings_free(settings);
     }
+    if (app->suggest != NULL) suggest_client_set_proxy(app->suggest, proxy);
     g_free(proxy);
 }
 
@@ -4357,6 +4474,11 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     path = config_path("settings.ini");
     app->settings = settings_open(path);
     g_free(path);
+    app->suggest = suggest_client_new();
+    const char *testing = g_getenv("SEARCH_TESTING");
+    if (testing != NULL && testing[0] != '\0') {
+        suggest_client_set_allow_http_loopback(app->suggest, TRUE);
+    }
     path = config_path("bookmarks.ini");
     app->bookmarks = bookmarks_open(path);
     g_free(path);

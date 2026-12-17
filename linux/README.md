@@ -36,6 +36,14 @@ so the frame is rebuilt in GTK.
 - **History** and **bookmarks** in `~/.local/share/search-linux/history.jsonl`
   and `~/.config/search-linux/bookmarks.ini`; the field completes from both;
   `Ctrl+D` toggles a bookmark for the page.
+- **Live suggestions from the search engine** (`src/suggest.c`, off by default
+  under Settings › General › Suggestions from the search engine): after a
+  200 ms pause the field asks the chosen engine's OpenSearch suggest endpoint
+  (Google, DuckDuckGo, Bing, Brave, Startpage, Ecosia, Qwant and Kagi), cancels
+  the request before it on the next keystroke, keeps at most eight rows and
+  ranks them together with history and bookmarks. Only plain words leave the
+  machine: addresses, host names, paths, email addresses, long pastes and
+  key-like tokens are filtered out, and private tabs never ask.
 - **Panels** sliding over the right (bookmarks, history, downloads) with a
   filter box; bookmarks can be removed there.
 - **Tab switcher** (`Ctrl+K`): type to filter open tabs across spaces, Enter or
@@ -84,9 +92,10 @@ so the frame is rebuilt in GTK.
   as tabs (also how a link from another program gets here).
 - **Settings** (`Ctrl+,`), two pages: *General* — search engine (Google,
   DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
-  (system/light/dark), ad blocking, session restore, proxy (empty follows the
-  desktop's own); *Keyboard & Mouse* — the **Shortcuts** editor (see below),
-  the **space number keys** option and the **link peek modifier**.
+  (system/light/dark), ad blocking, session restore, live search suggestions
+  (off), proxy (empty follows the desktop's own); *Keyboard & Mouse* — the
+  **Shortcuts** editor (see below), the **space number keys** option and the
+  **link peek modifier**.
 - **Keyboard shortcuts** (`src/shortcuts.c`): every default of the Mac app,
   mapped to Linux (`⌘` → `Ctrl`, `⌥` → `Alt`), shown in the menus and listed
   under Help › Keyboard Shortcuts. Settings › Keyboard & Mouse › Shortcuts
@@ -167,7 +176,7 @@ passwords window are still to port, and Duplicate Tab here is
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-make test          # address, history, settings, bookmarks, session logic
+make test          # address, history, settings, bookmarks, session, suggest logic
 ./search           # start it
 ```
 
@@ -195,6 +204,7 @@ WebKit libraries to the helpers.
 | `src/menu.c` | The main menu table: entries, keys, enable/tick rules, `GMenuModel` |
 | `src/address.c` | Typed text → URL or search (`Address.swift`, `Engine.swift`) |
 | `src/history.c` | History file, JSON-lines, suggestions |
+| `src/suggest.c` | Search-engine suggestions: endpoints, privacy filter, parsing, ranking, async libsoup client |
 | `src/bookmarks.c` | Bookmarks key file |
 | `src/settings.c` | Settings key file, search engines (`Engine.swift`) |
 | `src/shortcuts.c` | Shortcut table (defaults from the menu), combo parser, conflicts, `shortcuts.ini` |
@@ -210,7 +220,7 @@ WebKit libraries to the helpers.
 | `data/style.css` | Colours and spacing (`Design.swift`) |
 | `data/reader.js` | Reader mode extraction |
 | `data/trackers.json` | Tracker/ad blocking list |
-| `tests/` | Unit tests for the logic modules |
+| `tests/` | Unit tests for the logic modules, including a local mock HTTP suggest endpoint (`test_suggest.c`) |
 
 ## Still to port
 

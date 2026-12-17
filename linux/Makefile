@@ -2,7 +2,7 @@
 # unpacked into .sysroot by setup-dev.sh (no root needed).
 #
 #   ./setup-dev.sh && make        build ./search
-#   make test                     address and history unit tests
+#   make test                     unit tests (address, history, settings, suggest, ...)
 #   make run                      build and start it
 #   make clean
 
@@ -55,18 +55,25 @@ LIBS := \
 	-lgdk_pixbuf-2.0 -lgraphene-1.0 -lharfbuzz -lsoup-3.0 \
 	-lsecret-1 -lgio-2.0 -lgobject-2.0 -lglib-2.0 -lm
 else
-PKG_MODULES := gtk4 webkitgtk-6.0 libsecret-1
+PKG_MODULES := gtk4 webkitgtk-6.0 libsecret-1 libsoup-3.0
 INCLUDES := $(shell pkg-config --cflags $(PKG_MODULES))
 LIBS := $(shell pkg-config --libs $(PKG_MODULES)) -lm
 endif
 
 GLIB_CFLAGS := $(shell pkg-config --cflags glib-2.0 gobject-2.0 gio-2.0 2>/dev/null)
+GLIB_LIBS := $(shell pkg-config --libs glib-2.0 gobject-2.0 gio-2.0 2>/dev/null)
+SUGGEST_TEST_INCLUDES :=
+SUGGEST_TEST_LIBS := $(GLIB_LIBS) -lsoup-3.0
+ifneq ($(wildcard $(SYSROOT)/.complete),)
+SUGGEST_TEST_INCLUDES := -I$(SYS_INC)/libsoup-3.0
+SUGGEST_TEST_LIBS := $(GLIB_LIBS) -L$(SYS_LIB) -lsoup-3.0
+endif
 WARN := -Wall -Wextra -Wno-deprecated-declarations
 CFLAGS ?= -O2 -g
 ALL_CFLAGS := $(CFLAGS) $(WARN) $(INCLUDES) $(GLIB_CFLAGS)
 
 RESOURCES := $(BUILD)/resources.c
-CORE := src/address.c src/history.c src/settings.c src/bookmarks.c src/session.c src/hides.c src/importer.c src/secrets.c src/internal.c src/zoom.c src/menu.c src/shortcuts.c src/main.c
+CORE := src/address.c src/history.c src/settings.c src/bookmarks.c src/session.c src/hides.c src/importer.c src/secrets.c src/internal.c src/zoom.c src/menu.c src/shortcuts.c src/suggest.c src/main.c
 OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE)) $(BUILD)/resources.o
 
 .PHONY: all test run clean
@@ -77,7 +84,7 @@ all: search.bin
 search.bin: $(OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $(OBJS) $(LIBS)
 
-$(BUILD)/%.o: src/%.c src/address.h src/history.h src/settings.h src/bookmarks.h src/session.h src/hides.h src/importer.h src/secrets.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/address.h src/history.h src/settings.h src/bookmarks.h src/session.h src/hides.h src/importer.h src/secrets.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/suggest.h | $(BUILD)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 
 $(RESOURCES): $(wildcard data/*) | $(BUILD)
@@ -124,7 +131,10 @@ $(BUILD)/test_menu: tests/test_menu.c src/menu.c src/menu.h src/shortcuts.c src/
 $(BUILD)/test_shortcuts: tests/test_shortcuts.c src/shortcuts.c src/shortcuts.h src/menu.c src/menu.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_shortcuts.c src/shortcuts.c src/menu.c -lglib-2.0 -lgio-2.0 -lgobject-2.0
 
-test: $(BUILD)/test_address $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_hides $(BUILD)/test_importer $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_menu $(BUILD)/test_shortcuts
+$(BUILD)/test_suggest: tests/test_suggest.c src/suggest.c src/suggest.h src/address.c src/address.h src/settings.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(SUGGEST_TEST_INCLUDES) $(GLIB_CFLAGS) -o $@ tests/test_suggest.c src/suggest.c src/address.c $(SUGGEST_TEST_LIBS)
+
+test: $(BUILD)/test_address $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_hides $(BUILD)/test_importer $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_suggest
 	$(BUILD)/test_address
 	$(BUILD)/test_history
 	$(BUILD)/test_settings
@@ -136,6 +146,7 @@ test: $(BUILD)/test_address $(BUILD)/test_history $(BUILD)/test_settings $(BUILD
 	$(BUILD)/test_zoom
 	$(BUILD)/test_menu
 	$(BUILD)/test_shortcuts
+	$(BUILD)/test_suggest
 
 run: search.bin
 	./search

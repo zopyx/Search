@@ -64,6 +64,7 @@ Settings *settings_open(const char *path) {
     s->block_ads = TRUE;
     s->restore_session = TRUE;
     s->sidebar = TRUE;
+    s->suggest = FALSE;
     s->theme = THEME_SYSTEM;
     s->proxy = g_strdup("");
 
@@ -87,14 +88,17 @@ Settings *settings_open(const char *path) {
         }
         GError *e = NULL;
         gboolean b = g_key_file_get_boolean(file, "general", "block-ads", &e);
-        if (e) g_error_free(e);
+        if (e) g_clear_error(&e);
         else s->block_ads = b;
         b = g_key_file_get_boolean(file, "general", "restore-session", &e);
-        if (e) g_error_free(e);
+        if (e) g_clear_error(&e);
         else s->restore_session = b;
         b = g_key_file_get_boolean(file, "general", "sidebar", &e);
-        if (e) g_error_free(e);
+        if (e) g_clear_error(&e);
         else s->sidebar = b;
+        b = g_key_file_get_boolean(file, "general", "suggestions", &e);
+        if (e) g_clear_error(&e);
+        else s->suggest = b;
     }
     if (error) g_error_free(error);
     g_key_file_free(file);
@@ -110,6 +114,7 @@ void settings_save(Settings *s) {
     g_key_file_set_boolean(file, "general", "block-ads", s->block_ads);
     g_key_file_set_boolean(file, "general", "restore-session", s->restore_session);
     g_key_file_set_boolean(file, "general", "sidebar", s->sidebar);
+    g_key_file_set_boolean(file, "general", "suggestions", s->suggest);
     gsize len = 0;
     char *data = g_key_file_to_data(file, &len, NULL);
     char *dir = g_path_get_dirname(s->path);
