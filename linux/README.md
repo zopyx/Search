@@ -62,6 +62,12 @@ so the frame is rebuilt in GTK.
 - **Split View**: right-click a tab → **Open in Split View**, or drag a tab onto
   the page; up to four panes side by side, drag a tab onto the page to add it,
   close a pane to leave the split.
+- **Link menu** (right-click a link): **Open Link in New Tab**, **Open Link in
+  Private Tab**, **Open Link in Split View**, **Copy Link Address**; elsewhere
+  the WebKit default page menu (Back/Forward/Stop/Reload) appears.
+- **Private tabs**: an ephemeral WebKit network session (no cookies, cache or
+  storage kept), never written to history or the saved session, no password
+  offer.
 - **Drag tabs to reorder** them in the column; right-click a row for
   Pin/Unpin, Duplicate Tab, Mute/Unmute Tab, Close Tab.
 - **Permissions**: camera/microphone and notification requests ask Allow/Deny
