@@ -48,6 +48,8 @@ int main(void) {
 
     EXPECT(!privacy_offer_passwords(TRUE), "private tab does not offer passwords");
     EXPECT(privacy_offer_passwords(FALSE), "normal tab offers passwords");
+    EXPECT(!privacy_offer_autofill(TRUE), "private tab does not offer autofill");
+    EXPECT(privacy_offer_autofill(FALSE), "normal tab offers autofill");
 
     EXPECT(!privacy_accept_download(TRUE), "private tab discards downloads");
     EXPECT(privacy_accept_download(FALSE), "normal tab accepts downloads");

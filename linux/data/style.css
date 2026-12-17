@@ -389,6 +389,41 @@ row.tab-group > box { padding: 0 8px; }
 .light .password-info { border-top-color: #e8e8e8; }
 .dark .password-info { border-top-color: #333333; }
 
+/* Autofill page in Settings */
+.autofill-page { padding-bottom: 24px; }
+.autofill-section {
+  padding: 10px 12px; border-radius: 10px; border-width: 1px; border-style: solid;
+}
+.light .autofill-section { background-color: #fafafa; border-color: #e8e8e8; }
+.dark .autofill-section { background-color: #232323; border-color: #333333; }
+.autofill-list { background-color: transparent; }
+.autofill-list row { padding: 0; border-bottom: 1px solid transparent; }
+.autofill-row { padding: 8px 4px; }
+.autofill-title { font-size: 13px; font-weight: 600; }
+.autofill-sub { font-size: 11px; }
+.light .autofill-title { color: #171717; }
+.dark .autofill-title { color: #ededed; }
+.light .autofill-sub { color: #8c8c8c; }
+.dark .autofill-sub { color: #949494; }
+.autofill-action {
+  border: none; box-shadow: none; background: transparent;
+  padding: 4px 8px; border-radius: 6px; font-size: 11px;
+}
+.light .autofill-action { background-color: #f6f6f6; color: #171717; }
+.dark .autofill-action { background-color: #333333; color: #ededed; }
+.light .autofill-action:hover { background-color: #efefef; }
+.dark .autofill-action:hover { background-color: #3d3d3d; }
+.light .autofill-delete { color: #c92a2a; }
+.dark .autofill-delete { color: #ff8787; }
+.autofill-toast {
+  font-size: 12px; padding: 6px 10px; border-radius: 8px; border-width: 1px;
+}
+.light .autofill-toast { background-color: #f6f6f6; border-color: #e8e8e8; color: #171717; }
+.dark .autofill-toast { background-color: #262626; border-color: #333333; color: #ededed; }
+.autofill-empty { padding: 14px; font-size: 12px; }
+.light .autofill-empty { color: #8c8c8c; }
+.dark .autofill-empty { color: #949494; }
+
 /* Blocked popup bar above the page */
 .popupbar { padding: 6px 10px; border-radius: 10px; border-width: 1px; }
 .light .popupbar { background-color: #ffffff; border-color: #e8e8e8; color: #171717; }

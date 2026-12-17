@@ -11,6 +11,7 @@
 #include "importer.h"
 #include "devmode.h"
 #include "secrets.h"
+#include "autofill_secrets.h"
 #include "password_tools.h"
 #include "internal.h"
 #include "zoom.h"
@@ -210,6 +211,7 @@ struct App {
     GtkWidget *adblock_page_box; // Settings › Ad Blocking content while open
     char *reader_js;
     char *login_js;
+    char *autofill_js;
     char *peek_js;
     char *translate_js;
     TranslateCache *translate_cache;
@@ -217,6 +219,7 @@ struct App {
     Hides *hides;
     Sites *sites;
     Secrets *secrets;
+    AutofillSecrets *autofill;
     ZoomLevels *zooms;
     GtkWidget *site_button; // info button beside the address field
 
@@ -276,7 +279,9 @@ static GdkContentProvider *on_row_drag_prepare(GtkDragSource *source, double x, 
 static gboolean on_permission_request(WebKitWebView *view, WebKitPermissionRequest *request, gpointer data);
 static void on_hide_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void on_login_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
+static void on_autofill_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void show_fill_bar(App *app, Tab *tab);
+static void show_autofill_bar(App *app, Tab *tab, const char *kind);
 static void apply_proxy(App *app);
 static void apply_developer_extras(App *app);
 static WebKitWebInspector *tab_inspector(Tab *tab);
@@ -1040,6 +1045,13 @@ static void install_content_scripts(App *app, Tab *tab) {
         webkit_user_content_manager_add_script(manager, login_script);
         webkit_user_script_unref(login_script);
     }
+    if (app->autofill_js != NULL && privacy_offer_autofill(tab->is_private)) {
+        WebKitUserScript *autofill_script =
+            webkit_user_script_new(app->autofill_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                   WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
+        webkit_user_content_manager_add_script(manager, autofill_script);
+        webkit_user_script_unref(autofill_script);
+    }
     char *peek = build_peek_script(app);
     if (peek != NULL) {
         WebKitUserScript *peek_script =
@@ -1192,6 +1204,8 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     webkit_user_content_manager_register_script_message_handler(manager, "searchhide", NULL);
     g_signal_connect(manager, "script-message-received::searchlogin", G_CALLBACK(on_login_message), tab);
     webkit_user_content_manager_register_script_message_handler(manager, "searchlogin", NULL);
+    g_signal_connect(manager, "script-message-received::searchautofill", G_CALLBACK(on_autofill_message), tab);
+    webkit_user_content_manager_register_script_message_handler(manager, "searchautofill", NULL);
     install_content_scripts(app, tab);
 
     // The row in the column: favicon, title, close.
@@ -5527,6 +5541,7 @@ typedef struct {
 } ShortcutRow;
 
 typedef struct PasswordsUi PasswordsUi;
+typedef struct AutofillUi AutofillUi;
 
 typedef struct {
     App *app;
@@ -5537,6 +5552,7 @@ typedef struct {
     GArray *rows; // ShortcutRow
     gboolean updating; // set while refresh() fills the widgets back in
     PasswordsUi *passwords;
+    AutofillUi *autofill;
 
     // Privacy page
     GtkWidget *privacy_status;
@@ -5564,6 +5580,7 @@ struct PasswordsUi {
 static void settings_ui_refresh(SettingsUi *ui);
 static void open_capture(SettingsUi *ui, const ShortcutSpec *spec);
 static void passwords_ui_free(PasswordsUi *pui);
+static void autofill_ui_free(AutofillUi *aui);
 static void privacy_rules_refresh(SettingsUi *ui);
 
 static void set_privacy_status(App *app, const char *text) {
@@ -5577,6 +5594,7 @@ static void settings_ui_free(gpointer data) {
     SettingsUi *ui = data;
     if (ui == NULL) return;
     passwords_ui_free(ui->passwords);
+    autofill_ui_free(ui->autofill);
     if (ui->rows != NULL) g_array_free(ui->rows, TRUE);
     g_free(ui);
 }
@@ -7461,6 +7479,765 @@ static GtkWidget *build_passwords_page(SettingsUi *ui) {
     return box;
 }
 
+// ── Settings › Autofill (addresses and payment cards) ───────────────────────
+
+struct AutofillUi {
+    SettingsUi *ui;
+    GtkWidget *page;
+    GtkWidget *address_list;
+    GtkWidget *card_list;
+    GtkWidget *address_count;
+    GtkWidget *card_count;
+    GtkWidget *toast;
+    guint toast_source;
+    GPtrArray *addresses; // AutofillAddress*
+    GPtrArray *cards;     // AutofillCard*
+};
+
+static void autofill_ui_reload(AutofillUi *aui);
+static void autofill_addresses_rebuild(AutofillUi *aui);
+static void autofill_cards_rebuild(AutofillUi *aui);
+static void open_autofill_address_dialog(AutofillUi *aui, const char *edit_id);
+static void open_autofill_card_dialog(AutofillUi *aui, const char *edit_id);
+
+static gboolean hide_autofill_toast(gpointer data) {
+    AutofillUi *aui = data;
+    aui->toast_source = 0;
+    if (aui->toast != NULL) gtk_widget_set_visible(aui->toast, FALSE);
+    return G_SOURCE_REMOVE;
+}
+
+static void autofill_toast(AutofillUi *aui, const char *message) {
+    if (aui == NULL || aui->toast == NULL) return;
+    if (aui->toast_source != 0) {
+        g_source_remove(aui->toast_source);
+        aui->toast_source = 0;
+    }
+    gtk_label_set_text(GTK_LABEL(aui->toast), message ? message : "");
+    gtk_widget_set_visible(aui->toast, TRUE);
+    aui->toast_source = g_timeout_add(3000, hide_autofill_toast, aui);
+}
+
+static void autofill_ui_free(AutofillUi *aui) {
+    if (aui == NULL) return;
+    if (aui->toast_source != 0) g_source_remove(aui->toast_source);
+    if (aui->addresses != NULL) g_ptr_array_unref(aui->addresses);
+    if (aui->cards != NULL) g_ptr_array_unref(aui->cards);
+    g_free(aui);
+}
+
+static gint autofill_address_compare(gconstpointer pa, gconstpointer pb) {
+    const AutofillAddress *a = *(AutofillAddress *const *)pa;
+    const AutofillAddress *b = *(AutofillAddress *const *)pb;
+    int c = g_ascii_strcasecmp(a->name ? a->name : "", b->name ? b->name : "");
+    if (c != 0) return c;
+    return g_ascii_strcasecmp(a->city ? a->city : "", b->city ? b->city : "");
+}
+
+static gint autofill_card_compare(gconstpointer pa, gconstpointer pb) {
+    const AutofillCard *a = *(AutofillCard *const *)pa;
+    const AutofillCard *b = *(AutofillCard *const *)pb;
+    int c = g_ascii_strcasecmp(a->brand ? a->brand : "", b->brand ? b->brand : "");
+    if (c != 0) return c;
+    return g_ascii_strcasecmp(a->cardholder ? a->cardholder : "", b->cardholder ? b->cardholder : "");
+}
+
+static AutofillAddress *autofill_find_address(AutofillUi *aui, const char *id) {
+    if (aui == NULL || aui->addresses == NULL || id == NULL) return NULL;
+    for (guint i = 0; i < aui->addresses->len; i++) {
+        AutofillAddress *a = g_ptr_array_index(aui->addresses, i);
+        if (g_strcmp0(a->id, id) == 0) return a;
+    }
+    return NULL;
+}
+
+static AutofillCard *autofill_find_card(AutofillUi *aui, const char *id) {
+    if (aui == NULL || aui->cards == NULL || id == NULL) return NULL;
+    for (guint i = 0; i < aui->cards->len; i++) {
+        AutofillCard *c = g_ptr_array_index(aui->cards, i);
+        if (g_strcmp0(c->id, id) == 0) return c;
+    }
+    return NULL;
+}
+
+typedef struct {
+    AutofillUi *aui;
+    char *id;
+} AutofillActionCtx;
+
+static void autofill_action_ctx_free(gpointer data) {
+    AutofillActionCtx *ctx = data;
+    if (ctx == NULL) return;
+    g_free(ctx->id);
+    g_free(ctx);
+}
+
+static AutofillActionCtx *autofill_action_ctx_new(AutofillUi *aui, const char *id) {
+    AutofillActionCtx *ctx = g_new0(AutofillActionCtx, 1);
+    ctx->aui = aui;
+    ctx->id = g_strdup(id ? id : "");
+    return ctx;
+}
+
+static void on_autofill_address_edit(GtkButton *button, gpointer data) {
+    (void)button;
+    AutofillActionCtx *ctx = data;
+    open_autofill_address_dialog(ctx->aui, ctx->id);
+}
+
+static void on_autofill_card_edit(GtkButton *button, gpointer data) {
+    (void)button;
+    AutofillActionCtx *ctx = data;
+    open_autofill_card_dialog(ctx->aui, ctx->id);
+}
+
+typedef struct {
+    AutofillUi *aui;
+    char *kind;
+    char *id;
+    GtkWidget *window;
+} AutofillDeleteCtx;
+
+static void autofill_delete_ctx_free(gpointer data) {
+    AutofillDeleteCtx *ctx = data;
+    if (ctx == NULL) return;
+    g_free(ctx->kind);
+    g_free(ctx->id);
+    g_free(ctx);
+}
+
+static void on_autofill_delete_confirm(GtkButton *button, gpointer data) {
+    (void)button;
+    AutofillDeleteCtx *ctx = data;
+    AutofillUi *aui = ctx->aui;
+    App *app = aui->ui->app;
+    gboolean card = g_strcmp0(ctx->kind, "card") == 0;
+    gboolean ok = autofill_secrets_remove(app->autofill, ctx->kind, ctx->id);
+    autofill_ui_reload(aui);
+    const char *what = card ? "payment card" : "address";
+    char *msg = g_strdup_printf(ok ? "Deleted saved %s" : "Could not delete saved %s", what);
+    autofill_toast(aui, msg);
+    g_free(msg);
+    gtk_window_destroy(GTK_WINDOW(ctx->window));
+}
+
+static void open_autofill_address_delete(AutofillUi *aui, const char *id) {
+    AutofillAddress *a = autofill_find_address(aui, id);
+    const char *name = a && a->name && a->name[0] ? a->name : "this address";
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), "Delete Address");
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(aui->ui->window));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 420, -1);
+    gtk_window_set_resizable(GTK_WINDOW(win), FALSE);
+
+    AutofillDeleteCtx *ctx = g_new0(AutofillDeleteCtx, 1);
+    ctx->aui = aui;
+    ctx->kind = g_strdup("address");
+    ctx->id = g_strdup(id);
+    ctx->window = win;
+    g_object_set_data_full(G_OBJECT(win), "autofill-delete", ctx, autofill_delete_ctx_free);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_add_css_class(box, "settings-box");
+    char *question = g_strdup_printf("Delete the saved address for %s?", name);
+    GtkWidget *label = gtk_label_new(question);
+    g_free(question);
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_box_append(GTK_BOX(box), label);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy), win);
+    GtkWidget *del = gtk_button_new_with_label("Delete");
+    gtk_widget_add_css_class(del, "destructive-action");
+    g_signal_connect(del, "clicked", G_CALLBACK(on_autofill_delete_confirm), ctx);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), del);
+    gtk_box_append(GTK_BOX(box), buttons);
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+static void open_autofill_card_delete(AutofillUi *aui, const char *id) {
+    AutofillCard *c = autofill_find_card(aui, id);
+    char *masked = autofill_card_mask(c ? c->number : NULL);
+    const char *brand = c && c->brand && c->brand[0] ? c->brand : "card";
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), "Delete Payment Card");
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(aui->ui->window));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 420, -1);
+    gtk_window_set_resizable(GTK_WINDOW(win), FALSE);
+
+    AutofillDeleteCtx *ctx = g_new0(AutofillDeleteCtx, 1);
+    ctx->aui = aui;
+    ctx->kind = g_strdup("card");
+    ctx->id = g_strdup(id);
+    ctx->window = win;
+    g_object_set_data_full(G_OBJECT(win), "autofill-delete", ctx, autofill_delete_ctx_free);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_add_css_class(box, "settings-box");
+    char *question = g_strdup_printf("Delete the saved %s %s?", brand, masked);
+    GtkWidget *label = gtk_label_new(question);
+    g_free(question);
+    g_free(masked);
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_box_append(GTK_BOX(box), label);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy), win);
+    GtkWidget *del = gtk_button_new_with_label("Delete");
+    gtk_widget_add_css_class(del, "destructive-action");
+    g_signal_connect(del, "clicked", G_CALLBACK(on_autofill_delete_confirm), ctx);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), del);
+    gtk_box_append(GTK_BOX(box), buttons);
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+static void on_autofill_address_delete(GtkButton *button, gpointer data) {
+    (void)button;
+    AutofillActionCtx *ctx = data;
+    open_autofill_address_delete(ctx->aui, ctx->id);
+}
+
+static void on_autofill_card_delete(GtkButton *button, gpointer data) {
+    (void)button;
+    AutofillActionCtx *ctx = data;
+    open_autofill_card_delete(ctx->aui, ctx->id);
+}
+
+static GtkWidget *autofill_action_button(const char *label, const char *extra_class, GCallback cb,
+                                         AutofillUi *aui, const char *id) {
+    GtkWidget *btn = gtk_button_new_with_label(label);
+    gtk_widget_add_css_class(btn, "autofill-action");
+    if (extra_class != NULL) gtk_widget_add_css_class(btn, extra_class);
+    AutofillActionCtx *ctx = autofill_action_ctx_new(aui, id);
+    g_object_set_data_full(G_OBJECT(btn), "autofill-ctx", ctx, autofill_action_ctx_free);
+    g_signal_connect(btn, "clicked", cb, ctx);
+    return btn;
+}
+
+static GtkWidget *autofill_address_row_new(AutofillUi *aui, AutofillAddress *a) {
+    GtkWidget *row = gtk_list_box_row_new();
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), FALSE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(box, "autofill-row");
+
+    GtkWidget *info = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+    gtk_widget_set_hexpand(info, TRUE);
+    const char *title_text = a->name && a->name[0] ? a->name : "Address";
+    GtkWidget *title = gtk_label_new(title_text);
+    gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_END);
+    gtk_widget_add_css_class(title, "autofill-title");
+    gtk_box_append(GTK_BOX(info), title);
+
+    GString *where = g_string_new(a->street ? a->street : "");
+    if (a->zip && a->zip[0])
+        g_string_append_printf(where, "%s%s", where->len ? ", " : "", a->zip);
+    if (a->city && a->city[0])
+        g_string_append_printf(where, "%s%s", where->len ? " " : "", a->city);
+    if (a->country && a->country[0])
+        g_string_append_printf(where, "%s%s", where->len ? ", " : "", a->country);
+    GString *contact = g_string_new(NULL);
+    if (a->email && a->email[0]) g_string_append(contact, a->email);
+    if (a->phone && a->phone[0])
+        g_string_append_printf(contact, "%s%s", contact->len ? " \xc2\xb7 " : "", a->phone);
+    if (contact->len > 0)
+        g_string_append_printf(where, "%s%s", where->len ? " \xc2\xb7 " : "", contact->str);
+    g_string_free(contact, TRUE);
+
+    GtkWidget *sub = gtk_label_new(where->str);
+    g_string_free(where, TRUE);
+    gtk_label_set_xalign(GTK_LABEL(sub), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(sub), PANGO_ELLIPSIZE_END);
+    gtk_widget_add_css_class(sub, "autofill-sub");
+    gtk_box_append(GTK_BOX(info), sub);
+    gtk_box_append(GTK_BOX(box), info);
+
+    gtk_box_append(GTK_BOX(box),
+                   autofill_action_button("Edit", NULL, G_CALLBACK(on_autofill_address_edit), aui, a->id));
+    gtk_box_append(GTK_BOX(box),
+                   autofill_action_button("Delete", "autofill-delete",
+                                          G_CALLBACK(on_autofill_address_delete), aui, a->id));
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+    return row;
+}
+
+static GtkWidget *autofill_card_row_new(AutofillUi *aui, AutofillCard *c) {
+    GtkWidget *row = gtk_list_box_row_new();
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), FALSE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(box, "autofill-row");
+
+    GtkWidget *info = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+    gtk_widget_set_hexpand(info, TRUE);
+    char *mask = autofill_card_mask(c->number);
+    const char *brand = c->brand && c->brand[0] ? c->brand : "Card";
+    char *title_text = g_strdup_printf("%s %s", brand, mask);
+    g_free(mask);
+    GtkWidget *title = gtk_label_new(title_text);
+    g_free(title_text);
+    gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_END);
+    gtk_widget_add_css_class(title, "autofill-title");
+    gtk_box_append(GTK_BOX(info), title);
+
+    char *sub_text = g_strdup_printf("%s \xc2\xb7 %s",
+                                     c->cardholder && c->cardholder[0] ? c->cardholder : "-",
+                                     c->expiry && c->expiry[0] ? c->expiry : "-");
+    GtkWidget *sub = gtk_label_new(sub_text);
+    g_free(sub_text);
+    gtk_label_set_xalign(GTK_LABEL(sub), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(sub), PANGO_ELLIPSIZE_END);
+    gtk_widget_add_css_class(sub, "autofill-sub");
+    gtk_box_append(GTK_BOX(info), sub);
+    gtk_box_append(GTK_BOX(box), info);
+
+    gtk_box_append(GTK_BOX(box),
+                   autofill_action_button("Edit", NULL, G_CALLBACK(on_autofill_card_edit), aui, c->id));
+    gtk_box_append(GTK_BOX(box),
+                   autofill_action_button("Delete", "autofill-delete",
+                                          G_CALLBACK(on_autofill_card_delete), aui, c->id));
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+    return row;
+}
+
+static void autofill_clear_list(GtkWidget *list) {
+    if (list == NULL) return;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(list)) != NULL)
+        gtk_list_box_remove(GTK_LIST_BOX(list), child);
+}
+
+static void autofill_addresses_rebuild(AutofillUi *aui) {
+    if (aui == NULL || aui->address_list == NULL) return;
+    autofill_clear_list(aui->address_list);
+    guint total = aui->addresses ? aui->addresses->len : 0;
+    for (guint i = 0; i < total; i++)
+        gtk_list_box_append(GTK_LIST_BOX(aui->address_list),
+                            autofill_address_row_new(aui, g_ptr_array_index(aui->addresses, i)));
+    if (total == 0) {
+        GtkWidget *empty = gtk_label_new("No saved addresses yet.");
+        gtk_widget_add_css_class(empty, "autofill-empty");
+        gtk_list_box_append(GTK_LIST_BOX(aui->address_list), empty);
+    }
+    if (aui->address_count != NULL) {
+        char *msg = g_strdup_printf("%u saved %s", total, total == 1 ? "address" : "addresses");
+        gtk_label_set_text(GTK_LABEL(aui->address_count), msg);
+        g_free(msg);
+    }
+}
+
+static void autofill_cards_rebuild(AutofillUi *aui) {
+    if (aui == NULL || aui->card_list == NULL) return;
+    autofill_clear_list(aui->card_list);
+    guint total = aui->cards ? aui->cards->len : 0;
+    for (guint i = 0; i < total; i++)
+        gtk_list_box_append(GTK_LIST_BOX(aui->card_list),
+                            autofill_card_row_new(aui, g_ptr_array_index(aui->cards, i)));
+    if (total == 0) {
+        GtkWidget *empty = gtk_label_new("No saved payment cards yet.");
+        gtk_widget_add_css_class(empty, "autofill-empty");
+        gtk_list_box_append(GTK_LIST_BOX(aui->card_list), empty);
+    }
+    if (aui->card_count != NULL) {
+        char *msg = g_strdup_printf("%u saved payment %s", total, total == 1 ? "card" : "cards");
+        gtk_label_set_text(GTK_LABEL(aui->card_count), msg);
+        g_free(msg);
+    }
+}
+
+static void autofill_ui_reload(AutofillUi *aui) {
+    if (aui == NULL) return;
+    App *app = aui->ui->app;
+    if (aui->addresses != NULL) {
+        g_ptr_array_unref(aui->addresses);
+        aui->addresses = NULL;
+    }
+    if (aui->cards != NULL) {
+        g_ptr_array_unref(aui->cards);
+        aui->cards = NULL;
+    }
+    aui->addresses = autofill_secrets_list_addresses(app->autofill);
+    aui->cards = autofill_secrets_list_cards(app->autofill);
+    g_ptr_array_sort(aui->addresses, autofill_address_compare);
+    g_ptr_array_sort(aui->cards, autofill_card_compare);
+    autofill_addresses_rebuild(aui);
+    autofill_cards_rebuild(aui);
+}
+
+// ── add/edit dialogs ────────────────────────────────────────────────────────
+
+static GtkWidget *autofill_dialog_row(const char *label_text, GtkWidget *control) {
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    GtkWidget *label = gtk_label_new(label_text);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_widget_set_size_request(label, 90, -1);
+    gtk_widget_set_hexpand(control, TRUE);
+    gtk_box_append(GTK_BOX(row), label);
+    gtk_box_append(GTK_BOX(row), control);
+    return row;
+}
+
+static GtkWidget *autofill_dialog_entry(GtkWidget *box, const char *label, const char *placeholder,
+                                        const char *value) {
+    GtkWidget *entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), placeholder);
+    gtk_editable_set_text(GTK_EDITABLE(entry), value ? value : "");
+    gtk_box_append(GTK_BOX(box), autofill_dialog_row(label, entry));
+    return entry;
+}
+
+static char *autofill_entry_text(GtkWidget *entry) {
+    return g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(entry))));
+}
+
+static void autofill_dialog_error(GtkWidget *label, const char *message) {
+    gtk_label_set_text(GTK_LABEL(label), message ? message : "");
+    gtk_widget_set_visible(label, message != NULL && message[0] != '\0');
+}
+
+enum {
+    AF_ADDR_NAME,
+    AF_ADDR_EMAIL,
+    AF_ADDR_PHONE,
+    AF_ADDR_STREET,
+    AF_ADDR_CITY,
+    AF_ADDR_ZIP,
+    AF_ADDR_COUNTRY,
+    AF_ADDR_FIELDS,
+};
+
+typedef struct {
+    AutofillUi *aui;
+    GtkWidget *window;
+    GtkWidget *entries[AF_ADDR_FIELDS];
+    GtkWidget *error;
+    char *edit_id;
+} AutofillAddressDialog;
+
+static void autofill_address_dialog_free(gpointer data) {
+    AutofillAddressDialog *d = data;
+    if (d == NULL) return;
+    g_free(d->edit_id);
+    g_free(d);
+}
+
+static void on_autofill_address_save(GtkButton *button, gpointer data) {
+    (void)button;
+    AutofillAddressDialog *d = data;
+    AutofillUi *aui = d->aui;
+    App *app = aui->ui->app;
+    AutofillAddress *a = autofill_address_new();
+    if (d->edit_id != NULL) {
+        g_free(a->id);
+        a->id = g_strdup(d->edit_id);
+    }
+    g_free(a->name); a->name = autofill_entry_text(d->entries[AF_ADDR_NAME]);
+    g_free(a->email); a->email = autofill_entry_text(d->entries[AF_ADDR_EMAIL]);
+    g_free(a->phone); a->phone = autofill_entry_text(d->entries[AF_ADDR_PHONE]);
+    g_free(a->street); a->street = autofill_entry_text(d->entries[AF_ADDR_STREET]);
+    g_free(a->city); a->city = autofill_entry_text(d->entries[AF_ADDR_CITY]);
+    g_free(a->zip); a->zip = autofill_entry_text(d->entries[AF_ADDR_ZIP]);
+    g_free(a->country); a->country = autofill_entry_text(d->entries[AF_ADDR_COUNTRY]);
+    char *err = NULL;
+    if (!autofill_address_validate(a, &err)) {
+        autofill_dialog_error(d->error, err ? err : "Invalid address.");
+        g_free(err);
+        autofill_address_free(a);
+        return;
+    }
+    if (!autofill_secrets_save_address(app->autofill, a)) {
+        autofill_dialog_error(d->error, "Could not save the address to the system keyring.");
+        autofill_address_free(a);
+        return;
+    }
+    autofill_address_free(a);
+    autofill_ui_reload(aui);
+    autofill_toast(aui, "Saved address");
+    gtk_window_destroy(GTK_WINDOW(d->window));
+}
+
+static void open_autofill_address_dialog(AutofillUi *aui, const char *edit_id) {
+    if (aui == NULL) return;
+    AutofillAddress *existing = edit_id ? autofill_find_address(aui, edit_id) : NULL;
+    gboolean editing = existing != NULL;
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), editing ? "Edit Address" : "Add Address");
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(aui->ui->window));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 520, -1);
+
+    AutofillAddressDialog *d = g_new0(AutofillAddressDialog, 1);
+    d->aui = aui;
+    d->window = win;
+    d->edit_id = editing ? g_strdup(existing->id) : NULL;
+    g_object_set_data_full(G_OBJECT(win), "autofill-address-dialog", d, autofill_address_dialog_free);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(box, "settings-box");
+    GtkWidget *heading = gtk_label_new(editing ? "Edit saved address" : "Add a saved address");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "heading");
+    gtk_box_append(GTK_BOX(box), heading);
+
+    d->entries[AF_ADDR_NAME] = autofill_dialog_entry(box, "Name", "Alice Example",
+                                                     editing ? existing->name : "");
+    d->entries[AF_ADDR_EMAIL] = autofill_dialog_entry(box, "Email", "alice@example.com",
+                                                      editing ? existing->email : "");
+    d->entries[AF_ADDR_PHONE] = autofill_dialog_entry(box, "Phone", "+49 30 123456",
+                                                      editing ? existing->phone : "");
+    d->entries[AF_ADDR_STREET] = autofill_dialog_entry(box, "Street", "Musterstrasse 12",
+                                                       editing ? existing->street : "");
+    d->entries[AF_ADDR_CITY] = autofill_dialog_entry(box, "City", "Berlin",
+                                                     editing ? existing->city : "");
+    d->entries[AF_ADDR_ZIP] = autofill_dialog_entry(box, "ZIP", "10115",
+                                                    editing ? existing->zip : "");
+    d->entries[AF_ADDR_COUNTRY] = autofill_dialog_entry(box, "Country", "Germany",
+                                                        editing ? existing->country : "");
+
+    d->error = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(d->error), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(d->error), TRUE);
+    gtk_widget_add_css_class(d->error, "password-error");
+    gtk_widget_set_visible(d->error, FALSE);
+    gtk_box_append(GTK_BOX(box), d->error);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    gtk_widget_set_margin_top(buttons, 6);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy), win);
+    GtkWidget *save = gtk_button_new_with_label("Save");
+    gtk_widget_add_css_class(save, "suggested-action");
+    g_signal_connect(save, "clicked", G_CALLBACK(on_autofill_address_save), d);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), save);
+    gtk_box_append(GTK_BOX(box), buttons);
+
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_window_present(GTK_WINDOW(win));
+    gtk_widget_grab_focus(d->entries[AF_ADDR_NAME]);
+}
+
+enum {
+    AF_CARD_HOLDER,
+    AF_CARD_BRAND,
+    AF_CARD_NUMBER,
+    AF_CARD_EXPIRY,
+    AF_CARD_FIELDS,
+};
+
+typedef struct {
+    AutofillUi *aui;
+    GtkWidget *window;
+    GtkWidget *entries[AF_CARD_FIELDS];
+    GtkWidget *error;
+    char *edit_id;
+} AutofillCardDialog;
+
+static void autofill_card_dialog_free(gpointer data) {
+    AutofillCardDialog *d = data;
+    if (d == NULL) return;
+    g_free(d->edit_id);
+    g_free(d);
+}
+
+static void on_autofill_card_save(GtkButton *button, gpointer data) {
+    (void)button;
+    AutofillCardDialog *d = data;
+    AutofillUi *aui = d->aui;
+    App *app = aui->ui->app;
+    AutofillCard *c = autofill_card_new();
+    if (d->edit_id != NULL) {
+        g_free(c->id);
+        c->id = g_strdup(d->edit_id);
+    }
+    g_free(c->cardholder); c->cardholder = autofill_entry_text(d->entries[AF_CARD_HOLDER]);
+    g_free(c->brand); c->brand = autofill_entry_text(d->entries[AF_CARD_BRAND]);
+    g_free(c->number); c->number = autofill_entry_text(d->entries[AF_CARD_NUMBER]);
+    g_free(c->expiry); c->expiry = autofill_entry_text(d->entries[AF_CARD_EXPIRY]);
+    char *err = NULL;
+    if (!autofill_card_validate(c, &err)) {
+        autofill_dialog_error(d->error, err ? err : "Invalid payment card.");
+        g_free(err);
+        autofill_card_free(c);
+        return;
+    }
+    if (!autofill_secrets_save_card(app->autofill, c)) {
+        autofill_dialog_error(d->error, "Could not save the card to the system keyring.");
+        autofill_card_free(c);
+        return;
+    }
+    autofill_card_free(c);
+    autofill_ui_reload(aui);
+    autofill_toast(aui, "Saved payment card");
+    gtk_window_destroy(GTK_WINDOW(d->window));
+}
+
+static void open_autofill_card_dialog(AutofillUi *aui, const char *edit_id) {
+    if (aui == NULL) return;
+    AutofillCard *existing = edit_id ? autofill_find_card(aui, edit_id) : NULL;
+    gboolean editing = existing != NULL;
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), editing ? "Edit Payment Card" : "Add Payment Card");
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(aui->ui->window));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 480, -1);
+
+    AutofillCardDialog *d = g_new0(AutofillCardDialog, 1);
+    d->aui = aui;
+    d->window = win;
+    d->edit_id = editing ? g_strdup(existing->id) : NULL;
+    g_object_set_data_full(G_OBJECT(win), "autofill-card-dialog", d, autofill_card_dialog_free);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(box, "settings-box");
+    GtkWidget *heading = gtk_label_new(editing ? "Edit saved payment card" : "Add a payment card");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "heading");
+    gtk_box_append(GTK_BOX(box), heading);
+
+    d->entries[AF_CARD_HOLDER] = autofill_dialog_entry(box, "Cardholder", "Alice Example",
+                                                       editing ? existing->cardholder : "");
+    d->entries[AF_CARD_BRAND] = autofill_dialog_entry(box, "Brand", "Visa (detected automatically)",
+                                                      editing ? existing->brand : "");
+    d->entries[AF_CARD_NUMBER] = autofill_dialog_entry(box, "Card number", "4242 4242 4242 4242",
+                                                       editing ? existing->number : "");
+    d->entries[AF_CARD_EXPIRY] = autofill_dialog_entry(box, "Expiry", "MM/YY",
+                                                       editing ? existing->expiry : "");
+
+    d->error = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(d->error), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(d->error), TRUE);
+    gtk_widget_add_css_class(d->error, "password-error");
+    gtk_widget_set_visible(d->error, FALSE);
+    gtk_box_append(GTK_BOX(box), d->error);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    gtk_widget_set_margin_top(buttons, 6);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy), win);
+    GtkWidget *save = gtk_button_new_with_label("Save");
+    gtk_widget_add_css_class(save, "suggested-action");
+    g_signal_connect(save, "clicked", G_CALLBACK(on_autofill_card_save), d);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), save);
+    gtk_box_append(GTK_BOX(box), buttons);
+
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_window_present(GTK_WINDOW(win));
+    gtk_widget_grab_focus(d->entries[AF_CARD_HOLDER]);
+}
+
+static void on_add_autofill_address_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    open_autofill_address_dialog(data, NULL);
+}
+
+static void on_add_autofill_card_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    open_autofill_card_dialog(data, NULL);
+}
+
+static GtkWidget *autofill_section_new(AutofillUi *aui, gboolean card) {
+    GtkWidget *section = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_add_css_class(section, "autofill-section");
+    GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *title = gtk_label_new(card ? "Payment cards" : "Addresses");
+    gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+    gtk_widget_set_hexpand(title, TRUE);
+    gtk_widget_add_css_class(title, "heading");
+    GtkWidget *add = gtk_button_new_with_label(card ? "Add Card..." : "Add Address...");
+    if (card)
+        g_signal_connect(add, "clicked", G_CALLBACK(on_add_autofill_card_clicked), aui);
+    else
+        g_signal_connect(add, "clicked", G_CALLBACK(on_add_autofill_address_clicked), aui);
+    gtk_box_append(GTK_BOX(header), title);
+    gtk_box_append(GTK_BOX(header), add);
+    gtk_box_append(GTK_BOX(section), header);
+
+    GtkWidget *hint = gtk_label_new(
+        card ? "Card numbers are masked in this list and stored in the system keyring. "
+               "Click into a payment field on a page to see saved cards; clicking one fills the form."
+             : "Stored in the system keyring. Click into an address or contact field on a page "
+               "to see saved addresses; clicking one fills the form.");
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
+    gtk_widget_add_css_class(hint, "hint");
+    gtk_box_append(GTK_BOX(section), hint);
+
+    GtkWidget *count = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(count), 0.0f);
+    gtk_widget_add_css_class(count, "hint");
+    gtk_box_append(GTK_BOX(section), count);
+
+    GtkWidget *list = gtk_list_box_new();
+    gtk_widget_add_css_class(list, "autofill-list");
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
+    gtk_box_append(GTK_BOX(section), list);
+
+    if (card) {
+        aui->card_list = list;
+        aui->card_count = count;
+    } else {
+        aui->address_list = list;
+        aui->address_count = count;
+    }
+    return section;
+}
+
+static GtkWidget *build_autofill_page(SettingsUi *ui) {
+    AutofillUi *aui = g_new0(AutofillUi, 1);
+    aui->ui = ui;
+    ui->autofill = aui;
+
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
+    gtk_widget_add_css_class(box, "settings-box");
+    gtk_widget_add_css_class(box, "autofill-page");
+    aui->page = box;
+
+    GtkWidget *heading = gtk_label_new("Autofill");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "heading");
+    gtk_box_append(GTK_BOX(box), heading);
+    GtkWidget *intro = gtk_label_new(
+        "Saved addresses and payment cards are kept encrypted in the desktop keyring. "
+        "A suggestion bar appears when you click an address, contact or payment field; "
+        "nothing is filled until you click an entry, and private tabs never offer or store autofill data.");
+    gtk_label_set_xalign(GTK_LABEL(intro), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(intro), TRUE);
+    gtk_widget_add_css_class(intro, "hint");
+    gtk_box_append(GTK_BOX(box), intro);
+
+    aui->toast = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(aui->toast), 0.0f);
+    gtk_widget_add_css_class(aui->toast, "autofill-toast");
+    gtk_widget_set_visible(aui->toast, FALSE);
+    gtk_box_append(GTK_BOX(box), aui->toast);
+
+    gtk_box_append(GTK_BOX(box), autofill_section_new(aui, FALSE));
+    gtk_box_append(GTK_BOX(box), autofill_section_new(aui, TRUE));
+
+    autofill_ui_reload(aui);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
 static void open_settings(App *app) {
     if (app->settings_window) {
         gtk_window_present(GTK_WINDOW(app->settings_window));
@@ -7498,6 +8275,7 @@ static void open_settings(App *app) {
     gtk_stack_add_titled(GTK_STACK(stack), build_keyboard_page(ui), "keyboard", "Keyboard & Mouse");
     gtk_stack_add_titled(GTK_STACK(stack), build_sites_page(ui), "sites", "Site permissions");
     gtk_stack_add_titled(GTK_STACK(stack), build_passwords_page(ui), "passwords", "Passwords");
+    gtk_stack_add_titled(GTK_STACK(stack), build_autofill_page(ui), "autofill", "Autofill");
     gtk_stack_add_titled(GTK_STACK(stack), build_developer_page(app), "developer", "Developer");
     gtk_box_append(GTK_BOX(outer), stack);
 
@@ -9388,6 +10166,93 @@ static void offer_otp_from_clipboard(App *app, Tab *tab) {
     gdk_clipboard_read_text_async(clipboard, NULL, on_otp_clipboard_text, ctx);
 }
 
+// ── saved addresses and payment cards: suggestion bar (click-only) ─────────
+
+typedef struct {
+    App *app;
+    Tab *tab;
+    gboolean card;
+    char *json;
+} AutofillChoice;
+
+static void autofill_choice_destroy(gpointer data, GClosure *closure) {
+    (void)closure;
+    AutofillChoice *c = data;
+    g_free(c->json);
+    g_free(c);
+}
+
+static void on_autofill_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    AutofillChoice *c = data;
+    App *app = c->app;
+    Tab *tab = c->tab;
+    if (!tab_still_open(app, tab) || !privacy_offer_autofill(tab->is_private)) return;
+    char *quoted = js_quote(c->json);
+    char *script = g_strdup_printf("window.__searchAutofill && window.__searchAutofill.%s(%s);",
+                                   c->card ? "fillCard" : "fillAddress", quoted);
+    g_free(quoted);
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), script, -1, NULL, NULL, NULL, NULL, NULL);
+    g_free(script);
+    hide_fill_bar(app);
+    gtk_widget_grab_focus(tab->view);
+}
+
+static void show_autofill_bar(App *app, Tab *tab, const char *kind) {
+    if (app == NULL || tab == NULL || app->fill_buttons == NULL) return;
+    if (!privacy_offer_autofill(tab->is_private)) {
+        hide_fill_bar(app);
+        return;
+    }
+    gboolean card = g_strcmp0(kind, "card") == 0;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(app->fill_buttons)) != NULL) {
+        gtk_box_remove(GTK_BOX(app->fill_buttons), child);
+    }
+    GPtrArray *items = card ? autofill_secrets_list_cards(app->autofill)
+                            : autofill_secrets_list_addresses(app->autofill);
+    if (items->len == 0) {
+        g_ptr_array_unref(items);
+        hide_fill_bar(app);
+        return;
+    }
+    gtk_label_set_text(GTK_LABEL(app->fill_label), card ? "Saved payment cards" : "Saved addresses");
+    for (guint i = 0; i < items->len; i++) {
+        char *label = NULL;
+        char *json = NULL;
+        if (card) {
+            AutofillCard *entry = g_ptr_array_index(items, i);
+            char *mask = autofill_card_mask(entry->number);
+            const char *brand = entry->brand && entry->brand[0] ? entry->brand : "Card";
+            label = g_strdup_printf("%s %s", brand, mask);
+            g_free(mask);
+            json = autofill_card_to_json(entry);
+        } else {
+            AutofillAddress *entry = g_ptr_array_index(items, i);
+            const char *name = entry->name && entry->name[0] ? entry->name : entry->street;
+            if (entry->city && entry->city[0])
+                label = g_strdup_printf("%s — %s", name ? name : "Address", entry->city);
+            else
+                label = g_strdup(name ? name : "Address");
+            json = autofill_address_to_json(entry);
+        }
+        GtkWidget *btn = gtk_button_new_with_label(label);
+        gtk_widget_add_css_class(btn, "fillbar-choice");
+        gtk_widget_set_focusable(btn, FALSE);
+        AutofillChoice *ctx = g_new0(AutofillChoice, 1);
+        ctx->app = app;
+        ctx->tab = tab;
+        ctx->card = card;
+        ctx->json = json;
+        g_signal_connect_data(btn, "clicked", G_CALLBACK(on_autofill_clicked), ctx,
+                              autofill_choice_destroy, 0);
+        gtk_box_append(GTK_BOX(app->fill_buttons), btn);
+        g_free(label);
+    }
+    g_ptr_array_unref(items);
+    gtk_revealer_set_reveal_child(GTK_REVEALER(app->fill_revealer), TRUE);
+}
+
 typedef struct {
     App *app;
     char *host;
@@ -9522,6 +10387,23 @@ static void on_login_message(WebKitUserContentManager *manager, JSCValue *value,
         g_free(host);
         g_free(username);
         g_free(password);
+    }
+    g_free(type);
+}
+
+static void on_autofill_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
+    (void)manager;
+    Tab *tab = data;
+    if (tab == NULL || !privacy_offer_autofill(tab->is_private)) return;
+    App *app = tab->app;
+    char *type = jsc_string_prop(value, "type");
+    if (type == NULL) return;
+    if (strcmp(type, "focus") == 0) {
+        char *kind = jsc_string_prop(value, "kind");
+        if (kind != NULL && (strcmp(kind, "address") == 0 || strcmp(kind, "card") == 0)) {
+            if (app->active == tab) show_autofill_bar(app, tab, kind);
+        }
+        g_free(kind);
     }
     g_free(type);
 }
@@ -10466,6 +11348,13 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
         app->login_js = g_strndup(data_js, size);
         g_bytes_unref(login);
     }
+    GBytes *autofill = g_resources_lookup_data("/app/search/autofill.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+    if (autofill) {
+        gsize size = 0;
+        const char *data_js = g_bytes_get_data(autofill, &size);
+        app->autofill_js = g_strndup(data_js, size);
+        g_bytes_unref(autofill);
+    }
     GBytes *peek = g_resources_lookup_data("/app/search/peek.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
     if (peek) {
         gsize size = 0;
@@ -10482,6 +11371,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     }
     app->translate_cache = translate_cache_new();
     app->secrets = secrets_new();
+    app->autofill = autofill_secrets_new();
 
     g_object_set_data_full(G_OBJECT(gapp), "search-app", app, NULL);
 
