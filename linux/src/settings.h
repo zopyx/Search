@@ -65,6 +65,9 @@ typedef struct {
     gboolean sidebar_show_profile;
     gboolean high_contrast_tabs; // stronger tab title contrast
     gboolean roomy_tabs;         // taller, more padded tab rows
+    gboolean reduced_motion;     // turn off UI animations
+    gboolean focus_rings;        // strong visible focus rings (on by default)
+    gboolean tidy_titles;        // tidy tab titles: strip site suffixes, trim length
     gboolean bookmarks_bar;   // the bookmarks bar above the page (on by default)
     gboolean bookmarks_bar_icons; // bar shows only letters/icons, not titles
     gboolean block_popups;    // stop script-opened popups (on by default)

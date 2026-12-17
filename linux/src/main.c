@@ -35,6 +35,8 @@
 #include "archive.h"
 #include "textfile.h"
 #include "docview.h"
+#include "titles.h"
+#include "i18n.h"
 
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
@@ -554,6 +556,7 @@ static void on_row_hover_enter(GtkEventControllerMotion *controller, double x, d
 static void on_row_hover_leave(GtkEventControllerMotion *controller, gpointer data);
 static void apply_filters_all(App *app);
 static void open_settings_on(App *app, const char *page_id);
+static void apply_accessibility_classes(GtkWidget *widget, const Settings *settings);
 static GtkWidget *settings_label_row(const char *heading, const char *hint, GtkWidget *control);
 static void on_sidebar_switch(GObject *sw, GParamSpec *spec, gpointer data);
 static void on_adblock_switch(GObject *sw, GParamSpec *spec, gpointer data);
@@ -573,6 +576,33 @@ static char *app_config_path(App *app, const char *name) {
 
 static char *app_data_path(App *app, const char *name) {
     return profile_data_path(app->profiles, app->profile_id, name);
+}
+
+// Gives an icon-only button or a row a spoken name for screen readers.
+static void widget_set_accessible_label(GtkWidget *widget, const char *label) {
+    if (widget == NULL || label == NULL || !GTK_IS_ACCESSIBLE(widget)) return;
+    gtk_accessible_update_property(GTK_ACCESSIBLE(widget), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   label, -1);
+}
+
+static void widget_set_accessible_description(GtkWidget *widget, const char *text) {
+    if (widget == NULL || text == NULL || !GTK_IS_ACCESSIBLE(widget)) return;
+    gtk_accessible_update_property(GTK_ACCESSIBLE(widget),
+                                   GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, text, -1);
+}
+
+static void apply_accessibility_classes(GtkWidget *widget, const Settings *settings) {
+    if (widget == NULL || settings == NULL) return;
+    if (settings->high_contrast_tabs) gtk_widget_add_css_class(widget, "high-contrast-tabs");
+    else gtk_widget_remove_css_class(widget, "high-contrast-tabs");
+    if (settings->roomy_tabs) gtk_widget_add_css_class(widget, "roomy-tabs");
+    else gtk_widget_remove_css_class(widget, "roomy-tabs");
+    if (settings->reduced_motion) gtk_widget_add_css_class(widget, "reduced-motion");
+    else gtk_widget_remove_css_class(widget, "reduced-motion");
+    if (settings->focus_rings) gtk_widget_add_css_class(widget, "focus-rings");
+    else gtk_widget_remove_css_class(widget, "focus-rings");
+    if (settings->focus_rings) gtk_widget_remove_css_class(widget, "no-focus-rings");
+    else gtk_widget_add_css_class(widget, "no-focus-rings");
 }
 
 static char *host_of(const char *uri) {
@@ -655,6 +685,8 @@ static void sync_window_title(App *app) {
     } else {
         gtk_window_set_title(GTK_WINDOW(app->window), "Search");
     }
+    const char *window_title = gtk_window_get_title(GTK_WINDOW(app->window));
+    if (window_title != NULL) widget_set_accessible_label(app->window, window_title);
 }
 
 static void mark_active(App *app) {
@@ -763,7 +795,8 @@ static Space *add_space_ui(App *app, const char *name, gboolean switch_to) {
     g_free(letter);
     gtk_widget_add_css_class(chip, "space-chip");
     gtk_widget_set_tooltip_text(chip, space->name);
-    gtk_widget_set_focusable(chip, FALSE);
+    widget_set_accessible_label(chip, space->name);
+    gtk_widget_set_focusable(chip, TRUE);
     g_signal_connect(chip, "clicked", G_CALLBACK(on_space_chip_clicked), space);
     GtkGesture *rc = gtk_gesture_click_new();
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(rc), GDK_BUTTON_SECONDARY);
@@ -864,11 +897,33 @@ static void tab_update_tooltip(Tab *tab) {
     }
 }
 
+// The title shown in the tab list and top strip. The real page title stays
+// in tab->name for history, sessions and the window title; TidyTitles only
+// changes what is displayed.
+static char *tab_display_title(Tab *tab) {
+    if (tab == NULL || tab->name == NULL) return g_strdup("");
+    if (tab->app != NULL && tab->app->settings != NULL && tab->app->settings->tidy_titles)
+        return titles_tidy(tab->name);
+    return g_strdup(tab->name);
+}
+
+static void tab_sync_title_label(Tab *tab) {
+    if (tab == NULL) return;
+    char *shown = tab_display_title(tab);
+    if (tab->title != NULL) gtk_label_set_text(GTK_LABEL(tab->title), shown);
+    if (tab->row != NULL) {
+        char *label = g_strdup_printf("Tab: %s", shown);
+        widget_set_accessible_label(tab->row, label);
+        g_free(label);
+    }
+    g_free(shown);
+    tab_update_tooltip(tab);
+}
+
 static void tab_rename(App *app, Tab *tab, const char *title) {
     g_free(tab->name);
     tab->name = g_strdup(title && title[0] ? title : privacy_blank_title(tab->is_private));
-    gtk_label_set_text(GTK_LABEL(tab->title), tab->name);
-    tab_update_tooltip(tab);
+    tab_sync_title_label(tab);
     if (tab == app->active) sync_window_title(app);
     rebuild_top_tabs(app);
 }
@@ -1441,40 +1496,40 @@ static void on_row_right_click(GtkGestureClick *gesture, int n_press, double x, 
     GtkWidget *pin_btn = NULL;
     if (privacy_allow_pin(tab->is_private)) {
         pin_btn = gtk_button_new_with_label(pinned ? "Unpin Tab" : "Pin Tab");
-        gtk_widget_set_focusable(pin_btn, FALSE);
+        gtk_widget_set_focusable(pin_btn, TRUE);
         g_signal_connect(pin_btn, "clicked", G_CALLBACK(on_tab_menu_pin), tab);
     }
     GtkWidget *keep_btn = NULL;
     if (!tab->is_private) {
         keep_btn = gtk_button_new_with_label(tab_kept_awake(app, tab) ? "Allow Sleep" : "Keep Awake");
-        gtk_widget_set_focusable(keep_btn, FALSE);
+        gtk_widget_set_focusable(keep_btn, TRUE);
         g_signal_connect(keep_btn, "clicked", G_CALLBACK(on_tab_menu_keep_awake), tab);
     }
     GtkWidget *dup_btn = gtk_button_new_with_label("Duplicate Tab");
-    gtk_widget_set_focusable(dup_btn, FALSE);
+    gtk_widget_set_focusable(dup_btn, TRUE);
     g_signal_connect(dup_btn, "clicked", G_CALLBACK(on_tab_menu_duplicate), tab);
     GtkWidget *dup_priv_btn = gtk_button_new_with_label("Duplicate in Private Tab");
-    gtk_widget_set_focusable(dup_priv_btn, FALSE);
+    gtk_widget_set_focusable(dup_priv_btn, TRUE);
     g_signal_connect(dup_priv_btn, "clicked", G_CALLBACK(on_tab_menu_duplicate_private), tab);
     GtkWidget *split_btn = NULL;
     GtkWidget *sep_btn = NULL;
     if (tab->split_id != 0) {
         split_btn = gtk_button_new_with_label("Remove from Split View");
-        gtk_widget_set_focusable(split_btn, FALSE);
+        gtk_widget_set_focusable(split_btn, TRUE);
         g_signal_connect(split_btn, "clicked", G_CALLBACK(on_tab_menu_remove_split), tab);
         sep_btn = gtk_button_new_with_label("Separate Split Tabs");
-        gtk_widget_set_focusable(sep_btn, FALSE);
+        gtk_widget_set_focusable(sep_btn, TRUE);
         g_signal_connect(sep_btn, "clicked", G_CALLBACK(on_tab_menu_separate_split), tab);
     } else {
         split_btn = gtk_button_new_with_label("Open in Split View");
-        gtk_widget_set_focusable(split_btn, FALSE);
+        gtk_widget_set_focusable(split_btn, TRUE);
         g_signal_connect(split_btn, "clicked", G_CALLBACK(on_tab_menu_split), tab);
     }
     GtkWidget *mute_btn = gtk_button_new_with_label(muted ? "Unmute Tab" : "Mute Tab");
-    gtk_widget_set_focusable(mute_btn, FALSE);
+    gtk_widget_set_focusable(mute_btn, TRUE);
     g_signal_connect(mute_btn, "clicked", G_CALLBACK(on_tab_menu_mute), tab);
     GtkWidget *close_btn = gtk_button_new_with_label("Close Tab");
-    gtk_widget_set_focusable(close_btn, FALSE);
+    gtk_widget_set_focusable(close_btn, TRUE);
     g_signal_connect(close_btn, "clicked", G_CALLBACK(on_tab_menu_close), tab);
     if (pin_btn != NULL) gtk_box_append(GTK_BOX(box), pin_btn);
     if (keep_btn != NULL) gtk_box_append(GTK_BOX(box), keep_btn);
@@ -1494,7 +1549,7 @@ static void on_row_right_click(GtkGestureClick *gesture, int n_press, double x, 
                                                    : g_strdup(g->name);
                 GtkWidget *gbtn = gtk_button_new_with_label(label);
                 g_free(label);
-                gtk_widget_set_focusable(gbtn, FALSE);
+                gtk_widget_set_focusable(gbtn, TRUE);
                 TabGroupMove *ctx = g_new0(TabGroupMove, 1);
                 ctx->tab = tab;
                 ctx->group = g->id;
@@ -1504,12 +1559,12 @@ static void on_row_right_click(GtkGestureClick *gesture, int n_press, double x, 
             }
         }
         GtkWidget *group_btn = gtk_button_new_with_label("New Group\xe2\x80\xa6");
-        gtk_widget_set_focusable(group_btn, FALSE);
+        gtk_widget_set_focusable(group_btn, TRUE);
         g_signal_connect(group_btn, "clicked", G_CALLBACK(on_tab_menu_new_group), tab);
         gtk_box_append(GTK_BOX(box), group_btn);
         if (tab->group) {
             GtkWidget *leave_btn = gtk_button_new_with_label("Remove from Group");
-            gtk_widget_set_focusable(leave_btn, FALSE);
+            gtk_widget_set_focusable(leave_btn, TRUE);
             g_signal_connect(leave_btn, "clicked", G_CALLBACK(on_tab_menu_leave_group), tab);
             gtk_box_append(GTK_BOX(box), leave_btn);
         }
@@ -1823,15 +1878,20 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     gtk_stack_add_named(GTK_STACK(tab->favicon), tab->favicon_img, "icon");
     gtk_stack_set_visible_child_name(GTK_STACK(tab->favicon), "letter");
 
-    tab->title = gtk_label_new(tab->name);
+    tab->title = gtk_label_new(NULL);
+    char *shown_title = tab_display_title(tab);
+    gtk_label_set_text(GTK_LABEL(tab->title), shown_title);
     gtk_label_set_ellipsize(GTK_LABEL(tab->title), PANGO_ELLIPSIZE_END);
     gtk_label_set_xalign(GTK_LABEL(tab->title), 0.0f);
     gtk_widget_set_hexpand(tab->title, TRUE);
     gtk_widget_add_css_class(tab->title, "tab-title");
     GtkWidget *close = gtk_button_new_with_label("\xe2\x9c\x95"); // ✕
     gtk_widget_add_css_class(close, "tab-close");
-    gtk_widget_set_focusable(close, FALSE);
+    gtk_widget_set_focusable(close, TRUE);
     gtk_widget_set_tooltip_text(close, "Close tab");
+    char *close_acc = g_strdup_printf("Close tab: %s", shown_title);
+    widget_set_accessible_label(close, close_acc);
+    g_free(close_acc);
     g_signal_connect(close, "clicked", G_CALLBACK(on_close_clicked), tab);
     tab->close_button = close;
     gtk_box_append(GTK_BOX(line), tab->favicon);
@@ -1857,6 +1917,12 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     gtk_box_append(GTK_BOX(line), tab->unread_badge);
     gtk_box_append(GTK_BOX(line), close);
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(tab->row), line);
+    {
+        char *row_label = g_strdup_printf("Tab: %s", shown_title);
+        widget_set_accessible_label(tab->row, row_label);
+        g_free(row_label);
+    }
+    g_free(shown_title);
 
     GtkEventController *hover = gtk_event_controller_motion_new();
     gtk_event_controller_set_propagation_phase(hover, GTK_PHASE_CAPTURE);
@@ -2085,7 +2151,7 @@ static void tab_wake(App *app, Tab *tab) {
     else
         tab_restore_on_load_finished(tab);
     tab_sleep_update(tab);
-    if (tab->name != NULL) gtk_label_set_text(GTK_LABEL(tab->title), tab->name);
+    tab_sync_title_label(tab);
     g_free(current);
 }
 
@@ -2750,7 +2816,7 @@ static void rebuild_pins(App *app) {
         gtk_button_set_label(GTK_BUTTON(header), label);
         g_free(label);
         gtk_widget_add_css_class(header, "pin-folder");
-        gtk_widget_set_focusable(header, FALSE);
+        gtk_widget_set_focusable(header, TRUE);
         gtk_widget_set_halign(header, GTK_ALIGN_START);
         PinFolderToggle *ctx = g_new0(PinFolderToggle, 1);
         ctx->app = app;
@@ -2817,22 +2883,22 @@ static void on_pin_right_click(GtkGestureClick *gesture, int n_press, double x, 
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(box, "popover-box");
     GtkWidget *keep = gtk_button_new_with_label(pin->keep_awake ? "Allow Sleep" : "Keep Awake");
-    gtk_widget_set_focusable(keep, FALSE);
+    gtk_widget_set_focusable(keep, TRUE);
     g_signal_connect(keep, "clicked", G_CALLBACK(on_pin_menu_keep_awake), pin);
     GtkWidget *folder = gtk_button_new_with_label("Move to Folder\xe2\x80\xa6");
-    gtk_widget_set_focusable(folder, FALSE);
+    gtk_widget_set_focusable(folder, TRUE);
     g_signal_connect(folder, "clicked", G_CALLBACK(on_pin_menu_folder), pin);
     GtkWidget *openpriv = gtk_button_new_with_label("Open in Private Tab");
-    gtk_widget_set_focusable(openpriv, FALSE);
+    gtk_widget_set_focusable(openpriv, TRUE);
     g_signal_connect(openpriv, "clicked", G_CALLBACK(on_pin_menu_private), pin);
     GtkWidget *unpin = gtk_button_new_with_label("Unpin Site");
-    gtk_widget_set_focusable(unpin, FALSE);
+    gtk_widget_set_focusable(unpin, TRUE);
     g_signal_connect(unpin, "clicked", G_CALLBACK(on_pin_menu_unpin), pin);
     gtk_box_append(GTK_BOX(box), keep);
     gtk_box_append(GTK_BOX(box), folder);
     if (pin->folder != NULL && pin->folder[0] != '\0') {
         GtkWidget *unfolder = gtk_button_new_with_label("Remove from Folder");
-        gtk_widget_set_focusable(unfolder, FALSE);
+        gtk_widget_set_focusable(unfolder, TRUE);
         g_signal_connect(unfolder, "clicked", G_CALLBACK(on_pin_menu_remove_folder), pin);
         gtk_box_append(GTK_BOX(box), unfolder);
     }
@@ -2928,7 +2994,8 @@ static void pin_add(App *app, const char *url, const char *title) {
     g_object_ref_sink(pin->button); // Pin owns a reference while it moves between flows
     gtk_widget_add_css_class(pin->button, "pin");
     pin_update_tooltip(pin);
-    gtk_widget_set_focusable(pin->button, FALSE);
+    widget_set_accessible_label(pin->button, pin->title ? pin->title : pin->url);
+    gtk_widget_set_focusable(pin->button, TRUE);
     g_signal_connect(pin->button, "clicked", G_CALLBACK(on_pin_clicked), pin);
     GtkGesture *rc = gtk_gesture_click_new();
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(rc), GDK_BUTTON_SECONDARY);
@@ -3096,13 +3163,13 @@ static void on_space_right_click(GtkGestureClick *gesture, int n_press, double x
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(box, "popover-box");
     GtkWidget *settings = gtk_button_new_with_label("Space Settings\xe2\x80\xa6");
-    gtk_widget_set_focusable(settings, FALSE);
+    gtk_widget_set_focusable(settings, TRUE);
     g_signal_connect(settings, "clicked", G_CALLBACK(on_space_menu_settings), space);
     GtkWidget *rename = gtk_button_new_with_label("Rename Space\xe2\x80\xa6");
-    gtk_widget_set_focusable(rename, FALSE);
+    gtk_widget_set_focusable(rename, TRUE);
     g_signal_connect(rename, "clicked", G_CALLBACK(on_space_menu_rename), space);
     GtkWidget *del = gtk_button_new_with_label("Delete Space");
-    gtk_widget_set_focusable(del, FALSE);
+    gtk_widget_set_focusable(del, TRUE);
     gtk_widget_set_sensitive(del, app->spaces->len > 1);
     g_signal_connect(del, "clicked", G_CALLBACK(on_space_menu_delete), space);
     gtk_box_append(GTK_BOX(box), settings);
@@ -3522,10 +3589,10 @@ static void on_group_right_click(GtkGestureClick *gesture, int n_press, double x
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(box, "popover-box");
     GtkWidget *rename = gtk_button_new_with_label("Rename Group\xe2\x80\xa6");
-    gtk_widget_set_focusable(rename, FALSE);
+    gtk_widget_set_focusable(rename, TRUE);
     g_signal_connect(rename, "clicked", G_CALLBACK(on_group_menu_rename), group);
     GtkWidget *del = gtk_button_new_with_label("Delete Group");
-    gtk_widget_set_focusable(del, FALSE);
+    gtk_widget_set_focusable(del, TRUE);
     g_signal_connect(del, "clicked", G_CALLBACK(on_group_menu_delete), group);
     gtk_box_append(GTK_BOX(box), rename);
     gtk_box_append(GTK_BOX(box), del);
@@ -4486,7 +4553,7 @@ static void on_panel_row_right_click(GtkGestureClick *gesture, int n_press, doub
     GtkWidget *b_arr[] = {b_new, b_priv};
     void (*cbs[])(GtkButton *, gpointer) = {on_panel_menu_open, on_panel_menu_open_private};
     for (int i = 0; i < 2; i++) {
-        gtk_widget_set_focusable(b_arr[i], FALSE);
+        gtk_widget_set_focusable(b_arr[i], TRUE);
         g_object_set_data_full(G_OBJECT(b_arr[i]), "search-panel-url", g_strdup(url), g_free);
         g_signal_connect(b_arr[i], "clicked", G_CALLBACK(cbs[i]), app);
         gtk_box_append(GTK_BOX(box), b_arr[i]);
@@ -4574,7 +4641,7 @@ static GtkWidget *panel_action_new(App *app, const char *label, const char *tool
                                    const char *url, const char *folder) {
     GtkWidget *btn = gtk_button_new_with_label(label);
     gtk_widget_add_css_class(btn, "panel-row-action");
-    gtk_widget_set_focusable(btn, FALSE);
+    gtk_widget_set_focusable(btn, TRUE);
     gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
     gtk_widget_set_tooltip_text(btn, tooltip);
     g_object_set_data(G_OBJECT(btn), "bm-app", app);
@@ -4615,7 +4682,7 @@ static GtkWidget *bm_popover_new(GtkWidget *anchor, GtkWidget **box_out) {
 
 static GtkWidget *bm_menu_button(const char *label, App *app, const char *url, const char *folder, GCallback cb) {
     GtkWidget *b = gtk_button_new_with_label(label);
-    gtk_widget_set_focusable(b, FALSE);
+    gtk_widget_set_focusable(b, TRUE);
     g_object_set_data(G_OBJECT(b), "bm-app", app);
     if (url) g_object_set_data_full(G_OBJECT(b), "bm-url", g_strdup(url), g_free);
     if (folder) g_object_set_data_full(G_OBJECT(b), "bm-folder", g_strdup(folder), g_free);
@@ -5232,7 +5299,7 @@ static GtkWidget *panel_row_button(GtkListBoxRow *row, const char *label, const 
     GtkWidget *box = gtk_list_box_row_get_child(row);
     GtkWidget *btn = gtk_button_new_with_label(label);
     gtk_widget_add_css_class(btn, css_class);
-    gtk_widget_set_focusable(btn, FALSE);
+    gtk_widget_set_focusable(btn, TRUE);
     gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
     if (tooltip) gtk_widget_set_tooltip_text(btn, tooltip);
     gtk_box_append(GTK_BOX(box), btn);
@@ -5750,7 +5817,7 @@ static GtkWidget *bar_button_new(const char *text, const char *tooltip, gboolean
     }
     gtk_button_set_child(GTK_BUTTON(btn), label);
     gtk_widget_add_css_class(btn, "bookmarks-bar-item");
-    gtk_widget_set_focusable(btn, FALSE);
+    gtk_widget_set_focusable(btn, TRUE);
     gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
     if (tooltip) gtk_widget_set_tooltip_text(btn, tooltip);
     return btn;
@@ -5830,14 +5897,14 @@ static void render_bookmarks_bar(App *app) {
 
     GtkWidget *add = gtk_button_new_with_label("\xe2\x98\x85");
     gtk_widget_add_css_class(add, "bookmarks-bar-item");
-    gtk_widget_set_focusable(add, FALSE);
+    gtk_widget_set_focusable(add, TRUE);
     gtk_widget_set_tooltip_text(add, "Bookmark this page (Ctrl+D)");
     g_signal_connect(add, "clicked", G_CALLBACK(on_bm_bar_add_clicked), app);
     gtk_box_append(GTK_BOX(app->bookmarks_bar), add);
 
     GtkWidget *new_folder = gtk_button_new_with_label("+");
     gtk_widget_add_css_class(new_folder, "bookmarks-bar-item");
-    gtk_widget_set_focusable(new_folder, FALSE);
+    gtk_widget_set_focusable(new_folder, TRUE);
     gtk_widget_set_tooltip_text(new_folder, "New Bookmark Folder");
     g_signal_connect(new_folder, "clicked", G_CALLBACK(on_bm_bar_new_folder_clicked), app);
     gtk_box_append(GTK_BOX(app->bookmarks_bar), new_folder);
@@ -7733,6 +7800,30 @@ static void on_tabs_roomy_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     settings_save(app->settings);
     apply_layout(app);
 }
+
+static void on_accessibility_reduced_motion_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->reduced_motion = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    apply_layout(app);
+}
+
+static void on_accessibility_focus_rings_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->focus_rings = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    apply_layout(app);
+}
+
+static void on_accessibility_tidy_titles_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->tidy_titles = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    apply_layout(app);
+}
 static void shortcuts_apply_accels(App *app) {
     gsize count = 0;
     const MenuItem *items = menu_items(&count);
@@ -8050,14 +8141,16 @@ static void on_settings_close_clicked(GtkButton *button, gpointer data) {
 }
 
 static GtkWidget *settings_label_row(const char *heading, const char *hint, GtkWidget *control) {
+    const char *heading_text = i18n_tr(heading);
+    const char *hint_text = hint ? i18n_tr(hint) : NULL;
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
     gtk_widget_add_css_class(row, "settings-row");
-    GtkWidget *h = gtk_label_new(heading);
+    GtkWidget *h = gtk_label_new(heading_text);
     gtk_label_set_xalign(GTK_LABEL(h), 0.0f);
     gtk_widget_add_css_class(h, "heading");
     gtk_box_append(GTK_BOX(row), h);
-    if (hint) {
-        GtkWidget *hi = gtk_label_new(hint);
+    if (hint_text) {
+        GtkWidget *hi = gtk_label_new(hint_text);
         gtk_label_set_xalign(GTK_LABEL(hi), 0.0f);
         gtk_label_set_wrap(GTK_LABEL(hi), TRUE);
         gtk_widget_add_css_class(hi, "hint");
@@ -8065,6 +8158,8 @@ static GtkWidget *settings_label_row(const char *heading, const char *hint, GtkW
     }
     if (control) {
         gtk_widget_set_halign(control, GTK_ALIGN_START);
+        widget_set_accessible_label(control, heading_text);
+        if (hint_text) widget_set_accessible_description(control, hint_text);
         gtk_box_append(GTK_BOX(row), control);
     }
     return row;
@@ -8331,7 +8426,7 @@ static void privacy_rules_refresh(SettingsUi *ui) {
         gtk_widget_add_css_class(label, "privacy-rule-text");
         GtkWidget *remove = gtk_button_new_with_label("\xe2\x9c\x95");
         gtk_widget_add_css_class(remove, "panel-row-remove");
-        gtk_widget_set_focusable(remove, FALSE);
+        gtk_widget_set_focusable(remove, TRUE);
         gtk_widget_set_tooltip_text(remove, "Remove rule");
         g_object_set_data(G_OBJECT(remove), "rule-index", GUINT_TO_POINTER(i));
         g_signal_connect(remove, "clicked", G_CALLBACK(on_privacy_rule_removed), ui);
@@ -9347,6 +9442,60 @@ static GtkWidget *build_layout_page(App *app) {
         "Roomier tabs",
         "Taller, more padded tab rows and top tabs, with a little more space around each title.",
         roomy));
+
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
+static GtkWidget *build_accessibility_page(App *app) {
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
+
+    GtkWidget *contrast = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(contrast), app->settings->high_contrast_tabs);
+    g_signal_connect(contrast, "notify::active", G_CALLBACK(on_tabs_contrast_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "High-contrast text",
+        "Use stronger text colours across the window, settings and tab list.",
+        contrast));
+
+    GtkWidget *roomy = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(roomy), app->settings->roomy_tabs);
+    g_signal_connect(roomy, "notify::active", G_CALLBACK(on_tabs_roomy_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Larger, roomier tabs",
+        "Taller, more padded tab rows and top tabs with a little more space around each title.",
+        roomy));
+
+    GtkWidget *motion = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(motion), app->settings->reduced_motion);
+    g_signal_connect(motion, "notify::active",
+                     G_CALLBACK(on_accessibility_reduced_motion_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Reduced motion",
+        "Turn off sidebar, panel and popover animations.",
+        motion));
+
+    GtkWidget *rings = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(rings), app->settings->focus_rings);
+    g_signal_connect(rings, "notify::active",
+                     G_CALLBACK(on_accessibility_focus_rings_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Visible focus rings",
+        "Draw a strong focus outline around the control that has keyboard focus.",
+        rings));
+
+    GtkWidget *tidy = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(tidy), app->settings->tidy_titles);
+    g_signal_connect(tidy, "notify::active",
+                     G_CALLBACK(on_accessibility_tidy_titles_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Tidy tab titles",
+        "Trim whitespace, unread counters and noisy site suffixes such as \" - YouTube\" from tab titles, and shorten very long titles.",
+        tidy));
 
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
     return scroll;
@@ -11194,10 +11343,10 @@ static GtkWidget *settings_page_shell(const char *page_id, GtkWidget *content) {
     GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     GtkWidget *header = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     gtk_widget_add_css_class(header, "settings-page-header");
-    GtkWidget *title = gtk_label_new(info ? info->title : page_id);
+    GtkWidget *title = gtk_label_new(i18n_tr(info ? info->title : page_id));
     gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
     gtk_widget_add_css_class(title, "settings-page-title");
-    GtkWidget *desc = gtk_label_new(info ? info->description : "");
+    GtkWidget *desc = gtk_label_new(info ? i18n_tr(info->description) : "");
     gtk_label_set_xalign(GTK_LABEL(desc), 0.0f);
     gtk_label_set_wrap(GTK_LABEL(desc), TRUE);
     gtk_widget_add_css_class(desc, "settings-page-desc");
@@ -11213,15 +11362,17 @@ static GtkWidget *settings_sidebar_row_new(const SettingsPageInfo *info) {
     GtkWidget *row = gtk_list_box_row_new();
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
     gtk_widget_add_css_class(box, "settings-page-row");
-    GtkWidget *title = gtk_label_new(info->title);
+    GtkWidget *title = gtk_label_new(i18n_tr(info->title));
     gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
     gtk_widget_add_css_class(title, "settings-sidebar-title");
-    GtkWidget *desc = gtk_label_new(info->description);
+    GtkWidget *desc = gtk_label_new(i18n_tr(info->description));
     gtk_label_set_xalign(GTK_LABEL(desc), 0.0f);
     gtk_label_set_ellipsize(GTK_LABEL(desc), PANGO_ELLIPSIZE_END);
     gtk_label_set_max_width_chars(GTK_LABEL(desc), 24);
     gtk_widget_add_css_class(desc, "settings-sidebar-desc");
-    gtk_widget_set_tooltip_text(box, info->description);
+    gtk_widget_set_tooltip_text(box, i18n_tr(info->description));
+    widget_set_accessible_label(row, i18n_tr(info->title));
+    widget_set_accessible_description(row, i18n_tr(info->description));
     gtk_box_append(GTK_BOX(box), title);
     gtk_box_append(GTK_BOX(box), desc);
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
@@ -11361,6 +11512,7 @@ static GtkWidget *settings_page_content(SettingsUi *ui, const char *id) {
     if (g_strcmp0(id, "general") == 0) return build_general_page(app);
     if (g_strcmp0(id, "appearance") == 0) return build_appearance_page(app);
     if (g_strcmp0(id, "layout") == 0) return build_layout_page(app);
+    if (g_strcmp0(id, "accessibility") == 0) return build_accessibility_page(app);
     if (g_strcmp0(id, "omnibox") == 0) return build_omnibox_page(ui);
     if (g_strcmp0(id, "profiles") == 0) return build_profiles_page(app);
     if (g_strcmp0(id, "autofill") == 0) return build_autofill_page(ui);
@@ -11387,12 +11539,14 @@ static void open_settings_on(App *app, const char *page_id) {
     const char *start = page_id != NULL && settings_index_page(page_id) != NULL ? page_id : "general";
     GtkWidget *dlg = gtk_window_new();
     app->settings_window = dlg;
-    gtk_window_set_title(GTK_WINDOW(dlg), "Settings");
+    gtk_window_set_title(GTK_WINDOW(dlg), i18n_tr("Settings"));
     gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(app->window));
     gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
     gtk_window_set_default_size(GTK_WINDOW(dlg), 960, 720);
     gtk_widget_add_css_class(dlg, "settings-window");
     gtk_widget_add_css_class(dlg, gtk_widget_has_css_class(app->window, "dark") ? "dark" : "light");
+    apply_accessibility_classes(dlg, app->settings);
+    widget_set_accessible_label(dlg, i18n_tr("Settings"));
     g_signal_connect(dlg, "destroy", G_CALLBACK(on_settings_closed), app);
 
     SettingsUi *ui = g_new0(SettingsUi, 1);
@@ -11413,8 +11567,10 @@ static void open_settings_on(App *app, const char *page_id) {
     gtk_widget_set_size_request(sidebar, 240, -1);
 
     ui->search_entry = gtk_search_entry_new();
-    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(ui->search_entry), "Search settings");
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(ui->search_entry),
+                                          i18n_tr("Search settings"));
     gtk_widget_add_css_class(ui->search_entry, "settings-search");
+    widget_set_accessible_label(ui->search_entry, i18n_tr("Search settings"));
     g_signal_connect(ui->search_entry, "changed", G_CALLBACK(on_settings_search_changed), ui);
     gtk_box_append(GTK_BOX(sidebar), ui->search_entry);
 
@@ -11451,11 +11607,11 @@ static void open_settings_on(App *app, const char *page_id) {
 
     GtkWidget *footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_add_css_class(footer, "settings-footer");
-    GtkWidget *hint = gtk_label_new("Changes are saved as soon as you change them.");
+    GtkWidget *hint = gtk_label_new(i18n_tr("Changes are saved as soon as you change them."));
     gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
     gtk_widget_set_hexpand(hint, TRUE);
     gtk_widget_add_css_class(hint, "hint");
-    GtkWidget *close = gtk_button_new_with_label("Close");
+    GtkWidget *close = gtk_button_new_with_label(i18n_tr("Close"));
     g_signal_connect(close, "clicked", G_CALLBACK(on_settings_close_clicked), app);
     gtk_box_append(GTK_BOX(footer), hint);
     gtk_box_append(GTK_BOX(footer), close);
@@ -13305,7 +13461,7 @@ static void show_fill_bar(App *app, Tab *tab) {
         Credential *c = g_ptr_array_index(creds, i);
         GtkWidget *btn = gtk_button_new_with_label(c->username && c->username[0] ? c->username : c->origin);
         gtk_widget_add_css_class(btn, "fillbar-choice");
-        gtk_widget_set_focusable(btn, FALSE);
+        gtk_widget_set_focusable(btn, TRUE);
         FillChoice *ctx = g_new0(FillChoice, 1);
         ctx->app = app;
         ctx->tab = tab;
@@ -13371,7 +13527,7 @@ static void show_otp_bar(App *app, WebKitWebView *view, const char *code) {
     GtkWidget *btn = gtk_button_new_with_label(label);
     g_free(label);
     gtk_widget_add_css_class(btn, "fillbar-choice");
-    gtk_widget_set_focusable(btn, FALSE);
+    gtk_widget_set_focusable(btn, TRUE);
     gtk_widget_set_tooltip_text(btn, "Fill this code into the focused field");
     OtpChoice *ctx = g_new0(OtpChoice, 1);
     ctx->app = app;
@@ -13497,7 +13653,7 @@ static void show_autofill_bar(App *app, Tab *tab, const char *kind) {
         }
         GtkWidget *btn = gtk_button_new_with_label(label);
         gtk_widget_add_css_class(btn, "fillbar-choice");
-        gtk_widget_set_focusable(btn, FALSE);
+        gtk_widget_set_focusable(btn, TRUE);
         AutofillChoice *ctx = g_new0(AutofillChoice, 1);
         ctx->app = app;
         ctx->tab = tab;
@@ -14434,22 +14590,30 @@ static void rebuild_top_tabs(App *app) {
             gtk_widget_add_css_class(box, "top-tab");
             if (tab == space->active || tab == app->active) gtk_widget_add_css_class(box, "active");
             if (tab->is_private) gtk_widget_add_css_class(box, "private");
-            GtkWidget *title = gtk_button_new_with_label(tab->name);
+            char *shown = tab_display_title(tab);
+            GtkWidget *title = gtk_button_new_with_label(shown);
             gtk_widget_add_css_class(title, "top-tab-title");
-            gtk_widget_set_focusable(title, FALSE);
+            gtk_widget_set_focusable(title, TRUE);
             GtkWidget *title_label = gtk_button_get_child(GTK_BUTTON(title));
             if (title_label != NULL && GTK_IS_LABEL(title_label)) {
                 gtk_label_set_ellipsize(GTK_LABEL(title_label), PANGO_ELLIPSIZE_END);
                 gtk_label_set_max_width_chars(GTK_LABEL(title_label), 24);
             }
             const char *uri = tab_url(tab);
-            gtk_widget_set_tooltip_text(title, uri && uri[0] ? uri : tab->name);
+            gtk_widget_set_tooltip_text(title, uri && uri[0] ? uri : shown);
+            char *tab_acc = g_strdup_printf("Tab: %s", shown);
+            widget_set_accessible_label(title, tab_acc);
+            g_free(tab_acc);
             g_signal_connect(title, "clicked", G_CALLBACK(on_top_tab_clicked), tab);
             GtkWidget *close = gtk_button_new_with_label("\xe2\x9c\x95");
             gtk_widget_add_css_class(close, "top-tab-close");
-            gtk_widget_set_focusable(close, FALSE);
+            gtk_widget_set_focusable(close, TRUE);
             gtk_widget_set_tooltip_text(close, "Close tab");
+            char *top_close_acc = g_strdup_printf("Close tab: %s", shown);
+            widget_set_accessible_label(close, top_close_acc);
+            g_free(top_close_acc);
             g_signal_connect(close, "clicked", G_CALLBACK(on_close_clicked), tab);
+            g_free(shown);
             gtk_box_append(GTK_BOX(box), title);
             gtk_box_append(GTK_BOX(box), close);
             gtk_box_append(GTK_BOX(app->top_tabs_box), box);
@@ -14503,7 +14667,7 @@ static void rebuild_media_panel(App *app) {
             GtkWidget *title = gtk_button_new_with_label(text);
             g_free(text);
             gtk_widget_add_css_class(title, "media-title");
-            gtk_widget_set_focusable(title, FALSE);
+            gtk_widget_set_focusable(title, TRUE);
             gtk_widget_set_tooltip_text(title, "Go to the tab");
             GtkWidget *title_label = gtk_button_get_child(GTK_BUTTON(title));
             if (title_label != NULL && GTK_IS_LABEL(title_label)) {
@@ -14515,11 +14679,11 @@ static void rebuild_media_panel(App *app) {
             GtkWidget *controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
             GtkWidget *play = gtk_button_new_with_label(tab->media_playing ? "Pause" : "Play");
             gtk_widget_add_css_class(play, "media-button");
-            gtk_widget_set_focusable(play, FALSE);
+            gtk_widget_set_focusable(play, TRUE);
             g_signal_connect(play, "clicked", G_CALLBACK(on_media_play_clicked), tab);
             GtkWidget *mute = gtk_button_new_with_label(tab->media_muted ? "Unmute" : "Mute");
             gtk_widget_add_css_class(mute, "media-button");
-            gtk_widget_set_focusable(mute, FALSE);
+            gtk_widget_set_focusable(mute, TRUE);
             g_signal_connect(mute, "clicked", G_CALLBACK(on_media_mute_clicked), tab);
             gtk_box_append(GTK_BOX(controls), play);
             gtk_box_append(GTK_BOX(controls), mute);
@@ -14601,15 +14765,19 @@ static void apply_layout(App *app) {
                                  top ? "top-tabs-layout" : "sidebar-layout");
         if (!top) gtk_widget_remove_css_class(app->window, "top-tabs-layout");
         else gtk_widget_remove_css_class(app->window, "sidebar-layout");
-        if (app->settings->high_contrast_tabs) gtk_widget_add_css_class(app->window, "high-contrast-tabs");
-        else gtk_widget_remove_css_class(app->window, "high-contrast-tabs");
-        if (app->settings->roomy_tabs) gtk_widget_add_css_class(app->window, "roomy-tabs");
-        else gtk_widget_remove_css_class(app->window, "roomy-tabs");
+        apply_accessibility_classes(app->window, app->settings);
     }
+    if (app->settings_window != NULL)
+        apply_accessibility_classes(app->settings_window, app->settings);
+    GtkSettings *gtk_settings = gtk_settings_get_default();
+    if (gtk_settings != NULL)
+        g_object_set(gtk_settings, "gtk-enable-animations",
+                     !app->settings->reduced_motion, NULL);
     for (guint i = 0; i < app->spaces->len; i++) {
         Space *space = g_ptr_array_index(app->spaces, i);
         for (guint j = 0; j < space->tabs->len; j++) {
             Tab *tab = g_ptr_array_index(space->tabs, j);
+            tab_sync_title_label(tab);
             if (tab->title != NULL) gtk_widget_set_visible(tab->title, !icons);
             if (tab->close_button != NULL) gtk_widget_set_visible(tab->close_button, !icons);
             if (tab->private_badge != NULL) gtk_widget_set_visible(tab->private_badge, !icons);
@@ -14982,7 +15150,7 @@ static void profile_menu_show(App *app, GtkWidget *anchor) {
         char *label = current ? g_strdup_printf("• %s", p->name) : g_strdup(p->name);
         GtkWidget *item = gtk_button_new_with_label(label);
         g_free(label);
-        gtk_widget_set_focusable(item, FALSE);
+        gtk_widget_set_focusable(item, TRUE);
         ProfileChoice *pc = g_new0(ProfileChoice, 1);
         pc->app = app;
         pc->profile_id = g_strdup(p->id);
@@ -14993,16 +15161,16 @@ static void profile_menu_show(App *app, GtkWidget *anchor) {
     GtkWidget *sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
     gtk_box_append(GTK_BOX(box), sep);
     GtkWidget *newp = gtk_button_new_with_label("New Profile…");
-    gtk_widget_set_focusable(newp, FALSE);
+    gtk_widget_set_focusable(newp, TRUE);
     g_signal_connect_swapped(newp, "clicked", G_CALLBACK(open_new_profile_dialog), app);
     GtkWidget *manage = gtk_button_new_with_label("Manage Profiles…");
-    gtk_widget_set_focusable(manage, FALSE);
+    gtk_widget_set_focusable(manage, TRUE);
     g_signal_connect_swapped(manage, "clicked", G_CALLBACK(open_profiles_dialog), app);
     GtkWidget *settings = gtk_button_new_with_label("Settings…");
-    gtk_widget_set_focusable(settings, FALSE);
+    gtk_widget_set_focusable(settings, TRUE);
     g_signal_connect(settings, "clicked", G_CALLBACK(on_profile_menu_settings), app);
     GtkWidget *priv = gtk_button_new_with_label("New Private Tab");
-    gtk_widget_set_focusable(priv, FALSE);
+    gtk_widget_set_focusable(priv, TRUE);
     g_signal_connect(priv, "clicked", G_CALLBACK(on_profile_menu_private), app);
     gtk_box_append(GTK_BOX(box), newp);
     gtk_box_append(GTK_BOX(box), manage);
@@ -16143,7 +16311,8 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(app->menu_button), menu_model);
     gtk_widget_set_tooltip_text(app->menu_button, "Main menu (F10)");
     gtk_widget_add_css_class(app->menu_button, "menu-button");
-    gtk_widget_set_focusable(app->menu_button, FALSE);
+    widget_set_accessible_label(app->menu_button, "Main menu");
+    gtk_widget_set_focusable(app->menu_button, TRUE);
     gtk_widget_set_halign(app->menu_button, GTK_ALIGN_END);
     gtk_widget_set_valign(app->menu_button, GTK_ALIGN_START);
     gtk_widget_set_margin_end(app->menu_button, 6);
@@ -16158,7 +16327,8 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_widget_set_tooltip_text(app->menu_button_float, "Main menu (F10)");
     gtk_widget_add_css_class(app->menu_button_float, "menu-button");
     gtk_widget_add_css_class(app->menu_button_float, "floating-menu");
-    gtk_widget_set_focusable(app->menu_button_float, FALSE);
+    widget_set_accessible_label(app->menu_button_float, "Main menu");
+    gtk_widget_set_focusable(app->menu_button_float, TRUE);
     gtk_widget_set_halign(app->menu_button_float, GTK_ALIGN_START);
     gtk_widget_set_valign(app->menu_button_float, GTK_ALIGN_START);
     gtk_widget_set_margin_start(app->menu_button_float, 10);
@@ -16169,7 +16339,8 @@ static void app_build_window(App *app, gboolean restore) {
     app->sidebar_toggle = gtk_button_new_with_label("\xe2\x87\xa4");
     gtk_widget_add_css_class(app->sidebar_toggle, "menu-button");
     gtk_widget_set_tooltip_text(app->sidebar_toggle, "Collapse sidebar to icons");
-    gtk_widget_set_focusable(app->sidebar_toggle, FALSE);
+    widget_set_accessible_label(app->sidebar_toggle, "Collapse or expand sidebar");
+    gtk_widget_set_focusable(app->sidebar_toggle, TRUE);
     g_signal_connect(app->sidebar_toggle, "clicked", G_CALLBACK(on_sidebar_toggle_clicked), app);
 
     app->sidebar_header_buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
@@ -16203,7 +16374,8 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_widget_add_css_class(newtab, "newtab");
     gtk_widget_set_halign(newtab, GTK_ALIGN_START);
     gtk_widget_set_tooltip_text(newtab, "New Tab (Ctrl+T)");
-    gtk_widget_set_focusable(newtab, FALSE);
+    widget_set_accessible_label(newtab, "New tab");
+    gtk_widget_set_focusable(newtab, TRUE);
     g_signal_connect(newtab, "clicked", G_CALLBACK(on_newtab_clicked), app);
     app->newtab_button = newtab;
     gtk_box_append(GTK_BOX(column), newtab);
@@ -16212,7 +16384,8 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_widget_add_css_class(newpriv, "new-private");
     gtk_widget_set_halign(newpriv, GTK_ALIGN_START);
     gtk_widget_set_tooltip_text(newpriv, "New Private Tab (Ctrl+Shift+N)");
-    gtk_widget_set_focusable(newpriv, FALSE);
+    widget_set_accessible_label(newpriv, "New private tab");
+    gtk_widget_set_focusable(newpriv, TRUE);
     g_signal_connect(newpriv, "clicked", G_CALLBACK(on_new_private_tab_clicked), app);
     app->new_private_button = newpriv;
     gtk_box_append(GTK_BOX(column), newpriv);
@@ -16220,7 +16393,8 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_widget_add_css_class(bm_btn, "downloads-button");
     gtk_widget_set_halign(bm_btn, GTK_ALIGN_START);
     gtk_widget_set_tooltip_text(bm_btn, "Show bookmarks (Ctrl+Shift+B)");
-    gtk_widget_set_focusable(bm_btn, FALSE);
+    widget_set_accessible_label(bm_btn, "Show bookmarks");
+    gtk_widget_set_focusable(bm_btn, TRUE);
     g_signal_connect(bm_btn, "clicked", G_CALLBACK(on_bookmarks_button_clicked), app);
     app->bookmarks_button = bm_btn;
     gtk_box_append(GTK_BOX(column), bm_btn);
@@ -16228,7 +16402,8 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_widget_add_css_class(dl_btn, "downloads-button");
     gtk_widget_set_halign(dl_btn, GTK_ALIGN_START);
     gtk_widget_set_tooltip_text(dl_btn, "Show downloads (Ctrl+J)");
-    gtk_widget_set_focusable(dl_btn, FALSE);
+    widget_set_accessible_label(dl_btn, "Show downloads");
+    gtk_widget_set_focusable(dl_btn, TRUE);
     gtk_widget_set_visible(dl_btn, FALSE);
     g_signal_connect(dl_btn, "clicked", G_CALLBACK(on_downloads_button_clicked), app);
     app->downloads_button = dl_btn;
@@ -16239,7 +16414,8 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_widget_add_css_class(app->profile_button, "profile-button");
     gtk_widget_set_halign(app->profile_button, GTK_ALIGN_START);
     gtk_widget_set_tooltip_text(app->profile_button, "Switch profile");
-    gtk_widget_set_focusable(app->profile_button, FALSE);
+    widget_set_accessible_label(app->profile_button, "Switch profile");
+    gtk_widget_set_focusable(app->profile_button, TRUE);
     g_signal_connect(app->profile_button, "clicked", G_CALLBACK(on_profile_button_clicked), app);
     gtk_box_append(GTK_BOX(column), app->profile_button);
 
@@ -16278,17 +16454,20 @@ static void app_build_window(App *app, gboolean restore) {
     app->back_button = gtk_button_new_with_label("\xe2\x80\xb9");
     gtk_widget_add_css_class(app->back_button, "top-nav-button");
     gtk_widget_set_tooltip_text(app->back_button, "Back (Ctrl+[)");
-    gtk_widget_set_focusable(app->back_button, FALSE);
+    widget_set_accessible_label(app->back_button, "Back");
+    gtk_widget_set_focusable(app->back_button, TRUE);
     g_signal_connect(app->back_button, "clicked", G_CALLBACK(on_top_back_clicked), app);
     app->forward_button = gtk_button_new_with_label("\xe2\x80\xba");
     gtk_widget_add_css_class(app->forward_button, "top-nav-button");
     gtk_widget_set_tooltip_text(app->forward_button, "Forward (Ctrl+])");
-    gtk_widget_set_focusable(app->forward_button, FALSE);
+    widget_set_accessible_label(app->forward_button, "Forward");
+    gtk_widget_set_focusable(app->forward_button, TRUE);
     g_signal_connect(app->forward_button, "clicked", G_CALLBACK(on_top_forward_clicked), app);
     app->reload_button = gtk_button_new_with_label("\xe2\x9f\xb3");
     gtk_widget_add_css_class(app->reload_button, "top-nav-button");
     gtk_widget_set_tooltip_text(app->reload_button, "Reload (Ctrl+R)");
-    gtk_widget_set_focusable(app->reload_button, FALSE);
+    widget_set_accessible_label(app->reload_button, "Reload");
+    gtk_widget_set_focusable(app->reload_button, TRUE);
     g_signal_connect(app->reload_button, "clicked", G_CALLBACK(on_top_reload_clicked), app);
     gtk_box_append(GTK_BOX(nav), app->back_button);
     gtk_box_append(GTK_BOX(nav), app->forward_button);
@@ -16308,8 +16487,9 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(top_menu), top_model);
     g_object_unref(top_model);
     gtk_widget_add_css_class(top_menu, "menu-button");
-    gtk_widget_set_focusable(top_menu, FALSE);
+    gtk_widget_set_focusable(top_menu, TRUE);
     gtk_widget_set_tooltip_text(top_menu, "Main menu (F10)");
+    widget_set_accessible_label(top_menu, "Main menu");
     gtk_box_append(GTK_BOX(app->top_strip), top_menu);
     gtk_widget_set_visible(app->top_strip, FALSE);
     gtk_box_append(GTK_BOX(mainbox), app->top_strip);
@@ -16362,7 +16542,8 @@ static void app_build_window(App *app, gboolean restore) {
     app->site_button = gtk_button_new_with_label("\xe2\x93\x98"); // ⓘ
     gtk_widget_add_css_class(app->site_button, "site-card-button");
     gtk_widget_set_tooltip_text(app->site_button, "Site settings");
-    gtk_widget_set_focusable(app->site_button, FALSE);
+    widget_set_accessible_label(app->site_button, "Site settings");
+    gtk_widget_set_focusable(app->site_button, TRUE);
     gtk_widget_set_valign(app->site_button, GTK_ALIGN_CENTER);
     g_signal_connect(app->site_button, "clicked", G_CALLBACK(on_site_button_clicked), app);
     gtk_box_append(GTK_BOX(app->entry_wrap), GTK_WIDGET(app->entry));
@@ -16405,7 +16586,9 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_widget_set_hexpand(app->panel_title, TRUE);
     GtkWidget *pclose = gtk_button_new_with_label("\xe2\x9c\x95");
     gtk_widget_add_css_class(pclose, "panel-close");
-    gtk_widget_set_focusable(pclose, FALSE);
+    gtk_widget_set_tooltip_text(pclose, "Close panel");
+    widget_set_accessible_label(pclose, "Close panel");
+    gtk_widget_set_focusable(pclose, TRUE);
     g_signal_connect(pclose, "clicked", G_CALLBACK(on_panel_close), app);
     gtk_box_append(GTK_BOX(pheader), app->panel_title);
     gtk_box_append(GTK_BOX(pheader), pclose);
@@ -16424,24 +16607,24 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_widget_add_css_class(tools, "panel-tools");
     GtkWidget *nb = gtk_button_new_with_label("+ Folder");
     gtk_widget_add_css_class(nb, "panel-tool");
-    gtk_widget_set_focusable(nb, FALSE);
+    gtk_widget_set_focusable(nb, TRUE);
     gtk_widget_set_tooltip_text(nb, "New bookmark folder");
     g_signal_connect(nb, "clicked", G_CALLBACK(on_bm_new_folder_btn), app);
     GtkWidget *sort = gtk_button_new_with_label("Sort");
     gtk_widget_add_css_class(sort, "panel-tool");
-    gtk_widget_set_focusable(sort, FALSE);
+    gtk_widget_set_focusable(sort, TRUE);
     gtk_widget_set_tooltip_text(sort, "Sort bookmarks");
     g_object_set_data(G_OBJECT(sort), "bm-app", app);
     g_signal_connect(sort, "clicked", G_CALLBACK(on_bm_sort_btn), NULL);
     GtkWidget *exp = gtk_button_new_with_label("Export");
     gtk_widget_add_css_class(exp, "panel-tool");
-    gtk_widget_set_focusable(exp, FALSE);
+    gtk_widget_set_focusable(exp, TRUE);
     gtk_widget_set_tooltip_text(exp, "Export bookmarks");
     g_object_set_data(G_OBJECT(exp), "bm-app", app);
     g_signal_connect(exp, "clicked", G_CALLBACK(on_bm_export_btn), NULL);
     GtkWidget *imp = gtk_button_new_with_label("Import");
     gtk_widget_add_css_class(imp, "panel-tool");
-    gtk_widget_set_focusable(imp, FALSE);
+    gtk_widget_set_focusable(imp, TRUE);
     gtk_widget_set_tooltip_text(imp, "Import bookmarks from HTML");
     g_signal_connect(imp, "clicked", G_CALLBACK(on_bm_import_btn), app);
     gtk_box_append(GTK_BOX(tools), nb);
@@ -16523,7 +16706,9 @@ static void app_build_window(App *app, gboolean restore) {
     app->fill_buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     GtkWidget *fill_close = gtk_button_new_with_label("\xe2\x9c\x95");
     gtk_widget_add_css_class(fill_close, "fillbar-close");
-    gtk_widget_set_focusable(fill_close, FALSE);
+    gtk_widget_set_tooltip_text(fill_close, "Dismiss");
+    widget_set_accessible_label(fill_close, "Dismiss sign-in bar");
+    gtk_widget_set_focusable(fill_close, TRUE);
     g_signal_connect(fill_close, "clicked", G_CALLBACK(on_fill_close), app);
     gtk_box_append(GTK_BOX(fillbar), GTK_WIDGET(app->fill_label));
     gtk_box_append(GTK_BOX(fillbar), app->fill_buttons);
@@ -16545,11 +16730,13 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_widget_add_css_class(GTK_WIDGET(app->popup_label), "popupbar-label");
     GtkWidget *popup_show = gtk_button_new_with_label("Show blocked popups");
     gtk_widget_add_css_class(popup_show, "popupbar-choice");
-    gtk_widget_set_focusable(popup_show, FALSE);
+    gtk_widget_set_focusable(popup_show, TRUE);
     g_signal_connect(popup_show, "clicked", G_CALLBACK(on_popup_show_clicked), app);
     GtkWidget *popup_close = gtk_button_new_with_label("\xe2\x9c\x95");
     gtk_widget_add_css_class(popup_close, "popupbar-close");
-    gtk_widget_set_focusable(popup_close, FALSE);
+    gtk_widget_set_tooltip_text(popup_close, "Dismiss");
+    widget_set_accessible_label(popup_close, "Dismiss blocked popup bar");
+    gtk_widget_set_focusable(popup_close, TRUE);
     g_signal_connect(popup_close, "clicked", G_CALLBACK(on_popup_dismiss_clicked), app);
     gtk_box_append(GTK_BOX(popbar), GTK_WIDGET(app->popup_label));
     gtk_box_append(GTK_BOX(popbar), popup_show);
@@ -16572,12 +16759,14 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_widget_add_css_class(GTK_WIDGET(app->translate_label), "fillbar-label");
     app->translate_restore_button = gtk_button_new_with_label("Show Original");
     gtk_widget_add_css_class(app->translate_restore_button, "fillbar-choice");
-    gtk_widget_set_focusable(app->translate_restore_button, FALSE);
+    gtk_widget_set_focusable(app->translate_restore_button, TRUE);
     g_signal_connect(app->translate_restore_button, "clicked", G_CALLBACK(on_translate_restore_clicked),
                      app);
     GtkWidget *translate_close = gtk_button_new_with_label("\xe2\x9c\x95");
     gtk_widget_add_css_class(translate_close, "fillbar-close");
-    gtk_widget_set_focusable(translate_close, FALSE);
+    gtk_widget_set_tooltip_text(translate_close, "Dismiss");
+    widget_set_accessible_label(translate_close, "Dismiss translation bar");
+    gtk_widget_set_focusable(translate_close, TRUE);
     g_signal_connect(translate_close, "clicked", G_CALLBACK(on_translate_close_clicked), app);
     gtk_box_append(GTK_BOX(tbar), GTK_WIDGET(app->translate_label));
     gtk_box_append(GTK_BOX(tbar), app->translate_restore_button);
@@ -16623,7 +16812,8 @@ static void app_build_window(App *app, gboolean restore) {
     app->add_space_button = gtk_button_new_with_label("+");
     gtk_widget_add_css_class(app->add_space_button, "space-chip");
     gtk_widget_set_tooltip_text(app->add_space_button, "New Space");
-    gtk_widget_set_focusable(app->add_space_button, FALSE);
+    widget_set_accessible_label(app->add_space_button, "New space");
+    gtk_widget_set_focusable(app->add_space_button, TRUE);
     g_signal_connect(app->add_space_button, "clicked", G_CALLBACK(on_add_space_clicked), app);
     gtk_box_append(GTK_BOX(app->spaces_box), app->add_space_button);
     open_startup_urls(app);
@@ -16638,6 +16828,7 @@ static void app_build_window(App *app, gboolean restore) {
 }
 
 int main(int argc, char **argv) {
+    i18n_init_from_environment();
     // Addresses on the command line open as tabs: search heise.de, or a link
     // handed over by another program.
     static char *urls[64];

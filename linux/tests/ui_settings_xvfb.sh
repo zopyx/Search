@@ -127,7 +127,7 @@ if [ -n "$(text 01_settings_general)" ]; then
   t="$(text 01_settings_general)"
   echo "$t" | grep -q "General" || fail "General page missing"
   echo "$t" | grep -q "Appearance" || fail "sidebar Appearance missing"
-  echo "$t" | grep -q "Advanced" || fail "sidebar Advanced missing"
+  echo "$t" | grep -q "Accessibility" || fail "sidebar Accessibility missing"
   echo "$t" | grep -q "Suggestions" || fail "General settings rows missing"
 fi
 

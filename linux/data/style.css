@@ -664,22 +664,98 @@ row.tab-group > box { padding: 0 8px; }
 .light .media-button:hover { background-color: #e4e4e4; }
 .dark .media-button:hover { background-color: #3d3d3d; }
 
-/* Tab title contrast and density options (class on the window) */
+/* Tab title contrast and density options (classes on the window) */
 @define-color tab_high_contrast_light #000000;
 @define-color tab_high_contrast_dark #ffffff;
 .high-contrast-tabs .tab-title,
-.high-contrast-tabs .top-tab-title { font-weight: 600; }
+.high-contrast-tabs .top-tab-title { font-weight: 700; }
 .light .high-contrast-tabs .tab-title,
 .light .high-contrast-tabs .top-tab-title { color: @tab_high_contrast_light; }
 .dark .high-contrast-tabs .tab-title,
 .dark .high-contrast-tabs .top-tab-title { color: @tab_high_contrast_dark; }
 .light .high-contrast-tabs .tab-letter { color: #333333; font-weight: 700; }
 .dark .high-contrast-tabs .tab-letter { color: #f0f0f0; font-weight: 700; }
+/* High-contrast text goes beyond the tab strip: all secondary text becomes
+   darker/lighter and hints lose their transparency. */
+.light .high-contrast-tabs .settings-row label.heading,
+.light .high-contrast-tabs .settings-sidebar-title,
+.light .high-contrast-tabs .panel-row-title,
+.light .high-contrast-tabs label.heading { color: #000000; }
+.dark .high-contrast-tabs .settings-row label.heading,
+.dark .high-contrast-tabs .settings-sidebar-title,
+.dark .high-contrast-tabs .panel-row-title,
+.dark .high-contrast-tabs label.heading { color: #ffffff; }
+.light .high-contrast-tabs label.hint,
+.light .high-contrast-tabs .settings-row label.hint,
+.light .high-contrast-tabs .settings-page-desc,
+.light .high-contrast-tabs .settings-sidebar-desc,
+.light .high-contrast-tabs .panel-row-url,
+.light .high-contrast-tabs .panel-status,
+.light .high-contrast-tabs .adblock-source,
+.light .high-contrast-tabs .adblock-status { color: #333333; opacity: 1; }
+.dark .high-contrast-tabs label.hint,
+.dark .high-contrast-tabs .settings-row label.hint,
+.dark .high-contrast-tabs .settings-page-desc,
+.dark .high-contrast-tabs .settings-sidebar-desc,
+.dark .high-contrast-tabs .panel-row-url,
+.dark .high-contrast-tabs .panel-status,
+.dark .high-contrast-tabs .adblock-source,
+.dark .high-contrast-tabs .adblock-status { color: #f0f0f0; opacity: 1; }
 .roomy-tabs row.tab-row { min-height: 38px; margin: 2px 7px; }
 .roomy-tabs row.tab-row > box { padding: 0 10px 0 12px; }
 .roomy-tabs .tab-title { font-size: 14px; }
 .roomy-tabs .top-tabs-bar { padding: 6px 8px; }
 .roomy-tabs .top-tab-title { min-height: 36px; padding: 8px 6px 8px 12px; font-size: 14px; }
+.roomy-tabs .settings-row { margin-bottom: 16px; }
+.roomy-tabs .settings-page-row { padding: 8px 10px; }
+
+/* Accessibility: reduced motion and visible keyboard focus rings. */
+.reduced-motion .revealer,
+.reduced-motion .tab-peek,
+.reduced-motion .popover-box,
+.reduced-motion .preset-swatch.active {
+  transition: none;
+  animation: none;
+}
+.focus-rings button:focus-visible,
+.focus-rings entry:focus-visible,
+.focus-rings checkbutton:focus-visible,
+.focus-rings switch:focus-visible,
+.focus-rings dropdown:focus-visible,
+.focus-rings searchbar:focus-visible,
+.focus-rings spinbutton:focus-visible {
+  outline: 2px solid #0090ff;
+  outline-offset: 1px;
+  box-shadow: 0 0 0 2px #0090ff;
+}
+.dark .focus-rings button:focus-visible,
+.dark .focus-rings entry:focus-visible,
+.dark .focus-rings checkbutton:focus-visible,
+.dark .focus-rings switch:focus-visible,
+.dark .focus-rings dropdown:focus-visible,
+.dark .focus-rings searchbar:focus-visible,
+.dark .focus-rings spinbutton:focus-visible {
+  outline-color: #4da3ff;
+  box-shadow: 0 0 0 2px #4da3ff;
+}
+.focus-rings row.tab-row:focus-visible,
+.focus-rings row.tab-group:focus-visible,
+.focus-rings .settings-page-list row:focus-visible,
+.focus-rings .panel-rows row:focus-visible {
+  box-shadow: inset 0 0 0 2px #0090ff;
+}
+.dark .focus-rings row.tab-row:focus-visible,
+.dark .focus-rings row.tab-group:focus-visible,
+.dark .focus-rings .settings-page-list row:focus-visible,
+.dark .focus-rings .panel-rows row:focus-visible {
+  box-shadow: inset 0 0 0 2px #4da3ff;
+}
+.no-focus-rings button:focus-visible,
+.no-focus-rings entry:focus-visible,
+.no-focus-rings row:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
 
 /* Settings › Appearance: new tab background presets drawn in CSS */
 .preset-row { padding: 2px 0; }

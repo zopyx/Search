@@ -52,7 +52,34 @@ so the frame is rebuilt in GTK.
   `sidebar-bookmarks`, `sidebar-downloads`, `sidebar-profile`). **High-contrast
   tab titles** and **Roomier tabs** switch CSS classes on the window
   (`.high-contrast-tabs`, `.roomy-tabs` in `data/style.css`, with
-  `@define-color` values for the contrast colours).
+  `@define-color` values for the contrast colours); the same switches also
+  live on Settings › Accessibility.
+- **Accessibility** (Settings › Accessibility): high-contrast text (stronger
+  colours for tab titles, headings and hints, `.high-contrast-tabs`), larger
+  roomier tabs (`.roomy-tabs`), reduced motion (turns off GTK animations and
+  adds `.reduced-motion`), visible focus rings (`.focus-rings`, an outline and
+  ring around the focused control via `:focus-visible`, switchable with
+  `.no-focus-rings`) and **Tidy tab titles**. TidyTitles trims whitespace,
+  strips unread counters and noisy site suffixes such as ` - YouTube` or
+  ` | GitHub`, and shortens very long titles to 64 characters, UTF-8 safely
+  (`src/titles.c`); the real page title stays in `tab->name` for history,
+  sessions and the window title, and only the tab/top-strip label changes.
+  Persisted in `settings.ini` as `high-contrast-tabs`, `roomy-tabs`,
+  `reduced-motion`, `focus-rings` and `tidy-titles`. Keyboard focus reaches
+  the sidebar buttons, tab close buttons, top tabs, menus, panels, dialogs and
+  popovers; icon-only buttons and tab rows carry accessible labels through
+  `gtk_accessible_update_property()` (GTK 4 `GtkAccessible`) and tooltips, and
+  settings rows label their controls from the heading/hint.
+- **Internationalisation scaffolding**: the UI strings in `src/main.c` and
+  `src/settings_index.c` are still written in English (an audit is noted in
+  `src/i18n.h`), but `src/i18n.c` provides a small gettext-like `i18n_tr()`
+  wrapper with a built-in English/German catalogue for the Settings frame and
+  the Accessibility page. `main()` selects the language from `SEARCH_LANG`
+  (`en`, `de`; the default is English; the desktop locale is deliberately not
+  followed yet because the rest of the UI is still English) and unknown or
+  unsupported values fall back to English. All string handling uses GLib UTF-8
+  APIs (`g_utf8_*`), so splitting, truncation and display never cut a multibyte
+  character.
 - **What's playing**: a small panel at the foot of the sidebar lists tabs
   whose page has an `<audio>`/`<video>` element (or media session metadata).
   An injected page script reports title, playing and muted state to the GTK
@@ -744,6 +771,8 @@ WebKit libraries to the helpers.
 | `src/bookmarks.c` | Bookmarks key file, folders, ordering, sort, HTML/INI export |
 | `src/settings.c` | Settings key file, defaults, export/import transfer, search engines (`Engine.swift`) |
 | `src/settings_index.c` | Settings page map, page descriptions and search index |
+| `src/titles.c` | TidyTitles: title trimming, unread counters, noisy site suffixes, UTF-8 safe length limit |
+| `src/i18n.c` | gettext-like `i18n_tr()` wrapper, language selection and a small English/German catalogue |
 | `src/settings_transfer.c` | Export/import `settings.ini` + `shortcuts.ini` as one transfer file |
 | `src/filters.c` | Custom filter list, Adblock-subset parser and WebKit rule compiler |
 | `src/devmode.c` | Developer Mode per site: local-host rules, `devmode.ini` |
@@ -780,7 +809,9 @@ WebKit libraries to the helpers.
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_settings_index.c`, `test_settings_transfer.c`, `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_settings_index.c`, `test_settings_transfer.c`, `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), plus `ui_passwords_test.sh`,  `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`),
+  plus `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and
+  keyboard focus, display `:52`), `test_titles.c` and `test_i18n.c` |
 
 ## Still to port
 

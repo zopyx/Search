@@ -31,6 +31,9 @@ int main(void) {
     EXPECT(s->sidebar_show_profile == TRUE, "profile button shown by default");
     EXPECT(s->high_contrast_tabs == FALSE, "normal tab contrast by default");
     EXPECT(s->roomy_tabs == FALSE, "regular tab density by default");
+    EXPECT(s->reduced_motion == FALSE, "animations on by default");
+    EXPECT(s->focus_rings == TRUE, "focus rings visible by default");
+    EXPECT(s->tidy_titles == FALSE, "tidy titles off by default");
     EXPECT(s->bookmarks_bar == TRUE, "bookmarks bar shown by default");
     EXPECT(s->bookmarks_bar_icons == FALSE, "bookmarks bar titles by default");
     EXPECT(s->suggest == FALSE, "engine suggestions off by default");
@@ -75,6 +78,9 @@ int main(void) {
     s->sidebar_show_profile = FALSE;
     s->high_contrast_tabs = TRUE;
     s->roomy_tabs = TRUE;
+    s->reduced_motion = TRUE;
+    s->focus_rings = FALSE;
+    s->tidy_titles = TRUE;
     s->bookmarks_bar = FALSE;
     s->bookmarks_bar_icons = TRUE;
     s->block_popups = FALSE;
@@ -128,6 +134,9 @@ int main(void) {
     EXPECT(again->sidebar_show_profile == FALSE, "profile button setting saved");
     EXPECT(again->high_contrast_tabs == TRUE, "high contrast tabs saved");
     EXPECT(again->roomy_tabs == TRUE, "roomy tabs saved");
+    EXPECT(again->reduced_motion == TRUE, "reduced motion saved");
+    EXPECT(again->focus_rings == FALSE, "focus rings saved");
+    EXPECT(again->tidy_titles == TRUE, "tidy titles saved");
     EXPECT(again->bookmarks_bar == FALSE, "bookmarks bar saved");
     EXPECT(again->bookmarks_bar_icons == TRUE, "bookmarks bar style saved");
     EXPECT(again->block_popups == FALSE, "popup blocker saved");
@@ -311,6 +320,9 @@ int main(void) {
     reset->suggest = TRUE;
     reset->ask_where_to_save = TRUE;
     reset->web_inspector = FALSE;
+    reset->reduced_motion = TRUE;
+    reset->focus_rings = FALSE;
+    reset->tidy_titles = TRUE;
     g_free(reset->proxy);
     reset->proxy = g_strdup("http://host:3128");
     g_free(reset->translate_target);
@@ -325,6 +337,9 @@ int main(void) {
     EXPECT(reset->suggest == FALSE, "reset restores suggestions");
     EXPECT(reset->ask_where_to_save == FALSE, "reset restores download dialog");
     EXPECT(reset->web_inspector == TRUE, "reset restores web inspector");
+    EXPECT(reset->reduced_motion == FALSE, "reset restores reduced motion");
+    EXPECT(reset->focus_rings == TRUE, "reset restores focus rings");
+    EXPECT(reset->tidy_titles == FALSE, "reset restores tidy titles");
     EXPECT(g_strcmp0(reset->proxy, "") == 0, "reset clears proxy");
     EXPECT(g_strcmp0(reset->translate_target, "en") == 0, "reset restores translate target");
     settings_free(reset);
