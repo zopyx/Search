@@ -138,12 +138,12 @@ ABOUT_WIN="$(wait_win '^About$')" || fail "main window did not appear"
 wait_win '^Settings$' >/dev/null || fail "Settings dialog did not open"
 sleep 0.5
 
-# Passwords tab.
-click 495 24 0.5
+# Passwords tab (sidebar).
+click 100 335 0.5
 shot "01_passwords_empty"
 
 # Add a login.
-click 488 78 0.4
+click 754 91 0.4
 wait_win '^Add Password$' >/dev/null || fail "Add Password dialog did not open"
 click 285 63 0.1
 "$XDO" type --delay 15 'example.com'
@@ -169,16 +169,16 @@ shot "03_added"
 wait_toast_gone
 
 # Copy to clipboard and reveal are click-only.
-click 558 155 0.4
+click 818 168 0.4
 CLIP="$(xclip -o -selection clipboard 2>/dev/null || true)"
 [ "$CLIP" = "S3cret!Test" ] || fail "clipboard did not get the password (got '$CLIP')"
 wait_toast_gone
-click 501 155 0.3
+click 761 168 0.3
 shot "04_revealed"
-click 501 155 0.2
+click 761 168 0.2
 
 # Search filters the list; clearing brings the row back.
-click 200 78 0.2
+click 400 91 0.2
 "$XDO" type --delay 15 'zzz'
 sleep 0.3
 shot "05_search_none"
@@ -190,7 +190,7 @@ sleep 0.3
 sleep 0.3
 
 # Edit: change username and generate a password in the dialog.
-click 603 155 0.4
+click 863 168 0.4
 wait_win '^Edit Password$' >/dev/null || fail "Edit Password dialog did not open"
 shot "06_edit_dialog"
 click 95 346 0.3
@@ -217,7 +217,7 @@ Bad Row,not a url,bad,secret
 Second,https://www.second.example.org/,second,"line1
 line2",
 CSVEOF
-click 625 78 0.6
+click 883 91 0.6
 PORTAL_WIN="$(wait_win '^Import Passwords \(CSV\)$')" || fail "CSV file dialog did not open"
 "$XDO" windowfocus --sync "$PORTAL_WIN" 2>/dev/null || true
 "$XDO" type --delay 8 "$CSV"
@@ -245,7 +245,7 @@ shot "10_imported"
 wait_toast_gone
 
 # Delete the imported login (middle row).
-click 653 211 0.4
+click 913 224 0.4
 wait_win '^Delete Password$' >/dev/null || fail "delete confirmation did not open"
 shot "11_delete_confirm"
 DEL_WIN="$("$XDO" search --onlyvisible --name '^Delete Password$' | head -1)"

@@ -2,6 +2,7 @@
 #include "translate.h"
 
 #include <glib/gstdio.h>
+#include <gio/gio.h>
 #include <string.h>
 
 static const Engine engines[] = {
@@ -230,9 +231,9 @@ char *settings_newtab_css(const Settings *settings, gboolean dark, const char *i
     return g_string_free(css, FALSE);
 }
 
-Settings *settings_open(const char *path) {
-    Settings *s = g_new0(Settings, 1);
-    s->path = g_strdup(path);
+// Puts every field back to its default. Safe on a zeroed struct and on one in
+// use (the owned strings are freed); the path is left alone.
+static void settings_defaults(Settings *s) {
     s->engine = ENGINE_GOOGLE;
     s->block_ads = TRUE;
     s->restore_session = TRUE;
@@ -256,199 +257,171 @@ Settings *settings_open(const char *path) {
     s->developer_local = TRUE;
     s->theme = THEME_SYSTEM;
     s->newtab_bg = NEWTAB_BG_PLAIN;
+    g_free(s->newtab_color);
     s->newtab_color = g_strdup(SETTINGS_DEFAULT_NEWTAB_COLOR);
+    g_free(s->newtab_gradient);
     s->newtab_gradient = g_strdup("dusk");
+    g_free(s->newtab_mural);
     s->newtab_mural = g_strdup("stars");
+    g_free(s->newtab_image);
     s->newtab_image = g_strdup("");
     s->darken_light_pages = FALSE;
+    g_free(s->proxy);
     s->proxy = g_strdup("");
     s->warn_download_duplicates = TRUE;
     s->ask_where_to_save = FALSE;
     s->remember_download_folder = FALSE;
     s->always_show_downloads = FALSE;
+    g_free(s->last_download_dir);
     s->last_download_dir = g_strdup("");
     s->translate_enabled = TRUE;
+    g_free(s->translate_target);
     s->translate_target = g_strdup(TRANSLATE_DEFAULT_TARGET);
+    g_free(s->translate_endpoint);
     s->translate_endpoint = g_strdup(TRANSLATE_DEFAULT_ENDPOINT);
     s->tab_sleep_enabled = TRUE;
     s->tab_sleep_minutes = 30;
     s->tab_sleep_max_tabs = 12;
+}
+
+void settings_reset_defaults(Settings *s) {
+    if (s == NULL) return;
+    settings_defaults(s);
+}
+
+static gboolean read_bool(GKeyFile *file, const char *key, gboolean fallback) {
+    GError *error = NULL;
+    gboolean value = g_key_file_get_boolean(file, "general", key, &error);
+    if (error != NULL) {
+        g_error_free(error);
+        return fallback;
+    }
+    return value;
+}
+
+static void read_string(GKeyFile *file, const char *key, char **slot) {
+    char *value = g_key_file_get_string(file, "general", key, NULL);
+    if (value == NULL) return;
+    g_free(*slot);
+    *slot = value;
+}
+
+static void settings_apply_file(Settings *s, GKeyFile *file) {
+    char *engine = g_key_file_get_string(file, "general", "engine", NULL);
+    if (engine) {
+        s->engine = settings_engine_from_name(engine);
+        g_free(engine);
+    }
+    char *theme = g_key_file_get_string(file, "general", "theme", NULL);
+    if (theme) {
+        s->theme = settings_theme_from_name(theme);
+        g_free(theme);
+    }
+    char *layout = g_key_file_get_string(file, "general", "layout", NULL);
+    if (layout) {
+        s->layout = settings_layout_from_name(layout);
+        g_free(layout);
+    }
+    char *newtab_bg = g_key_file_get_string(file, "general", "newtab-background", NULL);
+    if (newtab_bg) {
+        s->newtab_bg = settings_newtab_bg_from_name(newtab_bg);
+        g_free(newtab_bg);
+    }
+    char *newtab_color = g_key_file_get_string(file, "general", "newtab-color", NULL);
+    if (newtab_color) {
+        if (settings_valid_hex_color(newtab_color)) {
+            g_free(s->newtab_color);
+            s->newtab_color = newtab_color;
+        } else {
+            g_free(newtab_color);
+        }
+    }
+    char *newtab_gradient = g_key_file_get_string(file, "general", "newtab-gradient", NULL);
+    if (newtab_gradient) {
+        if (settings_gradient_find(newtab_gradient) != NULL) {
+            g_free(s->newtab_gradient);
+            s->newtab_gradient = newtab_gradient;
+        } else {
+            g_free(newtab_gradient);
+        }
+    }
+    char *newtab_mural = g_key_file_get_string(file, "general", "newtab-mural", NULL);
+    if (newtab_mural) {
+        if (settings_mural_find(newtab_mural) != NULL) {
+            g_free(s->newtab_mural);
+            s->newtab_mural = newtab_mural;
+        } else {
+            g_free(newtab_mural);
+        }
+    }
+    read_string(file, "newtab-image", &s->newtab_image);
+    read_string(file, "proxy", &s->proxy);
+    char *translate_target = g_key_file_get_string(file, "general", "translate-target", NULL);
+    if (translate_target) {
+        if (translate_language_known(translate_target)) {
+            g_free(s->translate_target);
+            s->translate_target = translate_target;
+        } else {
+            g_free(translate_target);
+        }
+    }
+    read_string(file, "translate-endpoint", &s->translate_endpoint);
+
+    s->block_ads = read_bool(file, "block-ads", s->block_ads);
+    s->restore_session = read_bool(file, "restore-session", s->restore_session);
+    s->sidebar = read_bool(file, "sidebar", s->sidebar);
+    s->sidebar_icons_only = read_bool(file, "sidebar-icons-only", s->sidebar_icons_only);
+    s->sidebar_show_newtab = read_bool(file, "sidebar-newtab", s->sidebar_show_newtab);
+    s->sidebar_show_bookmarks = read_bool(file, "sidebar-bookmarks", s->sidebar_show_bookmarks);
+    s->sidebar_show_downloads = read_bool(file, "sidebar-downloads", s->sidebar_show_downloads);
+    s->sidebar_show_profile = read_bool(file, "sidebar-profile", s->sidebar_show_profile);
+    s->high_contrast_tabs = read_bool(file, "high-contrast-tabs", s->high_contrast_tabs);
+    s->roomy_tabs = read_bool(file, "roomy-tabs", s->roomy_tabs);
+    s->bookmarks_bar = read_bool(file, "bookmarks-bar", s->bookmarks_bar);
+    s->bookmarks_bar_icons = read_bool(file, "bookmarks-bar-icons", s->bookmarks_bar_icons);
+    s->warn_download_duplicates =
+        read_bool(file, "warn-download-duplicates", s->warn_download_duplicates);
+    s->ask_where_to_save = read_bool(file, "ask-where-to-save", s->ask_where_to_save);
+    s->remember_download_folder =
+        read_bool(file, "remember-download-folder", s->remember_download_folder);
+    s->always_show_downloads =
+        read_bool(file, "always-show-downloads", s->always_show_downloads);
+    read_string(file, "last-download-dir", &s->last_download_dir);
+    s->block_popups = read_bool(file, "block-popups", s->block_popups);
+    s->custom_filters = read_bool(file, "custom-filters", s->custom_filters);
+    s->suggest = read_bool(file, "suggestions", s->suggest);
+    s->clean_links = read_bool(file, "clean-links", s->clean_links);
+    s->omnibox_commands = read_bool(file, "omnibox-commands", s->omnibox_commands);
+    s->web_inspector = read_bool(file, "web-inspector", s->web_inspector);
+    s->developer_local = read_bool(file, "developer-local", s->developer_local);
+    s->translate_enabled = read_bool(file, "translate-enabled", s->translate_enabled);
+    s->darken_light_pages = read_bool(file, "darken-light-pages", s->darken_light_pages);
+    s->tab_sleep_enabled = read_bool(file, "tab-sleep-enabled", s->tab_sleep_enabled);
+    GError *e = NULL;
+    gint minutes = g_key_file_get_integer(file, "general", "tab-sleep-minutes", &e);
+    if (e) g_clear_error(&e);
+    else if (minutes >= 1 && minutes <= 240) s->tab_sleep_minutes = minutes;
+    gint max_tabs = g_key_file_get_integer(file, "general", "tab-sleep-max-tabs", &e);
+    if (e) g_clear_error(&e);
+    else if (max_tabs >= 2 && max_tabs <= 100) s->tab_sleep_max_tabs = max_tabs;
+}
+
+Settings *settings_open(const char *path) {
+    Settings *s = g_new0(Settings, 1);
+    s->path = g_strdup(path);
+    settings_defaults(s);
 
     GKeyFile *file = g_key_file_new();
     GError *error = NULL;
     if (g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, &error)) {
-        char *engine = g_key_file_get_string(file, "general", "engine", NULL);
-        if (engine) {
-            s->engine = settings_engine_from_name(engine);
-            g_free(engine);
-        }
-        char *theme = g_key_file_get_string(file, "general", "theme", NULL);
-        if (theme) {
-            s->theme = settings_theme_from_name(theme);
-            g_free(theme);
-        }
-        char *layout = g_key_file_get_string(file, "general", "layout", NULL);
-        if (layout) {
-            s->layout = settings_layout_from_name(layout);
-            g_free(layout);
-}
-
-        char *newtab_bg = g_key_file_get_string(file, "general", "newtab-background", NULL);
-        if (newtab_bg) {
-            s->newtab_bg = settings_newtab_bg_from_name(newtab_bg);
-            g_free(newtab_bg);
-        }
-        char *newtab_color = g_key_file_get_string(file, "general", "newtab-color", NULL);
-        if (newtab_color) {
-            if (settings_valid_hex_color(newtab_color)) {
-                g_free(s->newtab_color);
-                s->newtab_color = newtab_color;
-            } else {
-                g_free(newtab_color);
-            }
-        }
-        char *newtab_gradient = g_key_file_get_string(file, "general", "newtab-gradient", NULL);
-        if (newtab_gradient) {
-            if (settings_gradient_find(newtab_gradient) != NULL) {
-                g_free(s->newtab_gradient);
-                s->newtab_gradient = newtab_gradient;
-            } else {
-                g_free(newtab_gradient);
-            }
-        }
-        char *newtab_mural = g_key_file_get_string(file, "general", "newtab-mural", NULL);
-        if (newtab_mural) {
-            if (settings_mural_find(newtab_mural) != NULL) {
-                g_free(s->newtab_mural);
-                s->newtab_mural = newtab_mural;
-            } else {
-                g_free(newtab_mural);
-            }
-        }
-        char *newtab_image = g_key_file_get_string(file, "general", "newtab-image", NULL);
-        if (newtab_image) {
-            g_free(s->newtab_image);
-            s->newtab_image = newtab_image;
-        }
-        char *proxy = g_key_file_get_string(file, "general", "proxy", NULL);
-        if (proxy) {
-            g_free(s->proxy);
-            s->proxy = proxy;
-        }
-        char *translate_target = g_key_file_get_string(file, "general", "translate-target", NULL);
-        if (translate_target) {
-            if (translate_language_known(translate_target)) {
-                g_free(s->translate_target);
-                s->translate_target = translate_target;
-            } else {
-                g_free(translate_target);
-            }
-        }
-        char *translate_endpoint = g_key_file_get_string(file, "general", "translate-endpoint", NULL);
-        if (translate_endpoint) {
-            g_free(s->translate_endpoint);
-            s->translate_endpoint = translate_endpoint;
-        }
-        GError *e = NULL;
-        gboolean b = g_key_file_get_boolean(file, "general", "block-ads", &e);
-        if (e) g_clear_error(&e);
-        else s->block_ads = b;
-        b = g_key_file_get_boolean(file, "general", "restore-session", &e);
-        if (e) g_clear_error(&e);
-        else s->restore_session = b;
-        b = g_key_file_get_boolean(file, "general", "sidebar", &e);
-        if (e) g_clear_error(&e);
-        else s->sidebar = b;
-        b = g_key_file_get_boolean(file, "general", "sidebar-icons-only", &e);
-        if (e) g_clear_error(&e);
-        else s->sidebar_icons_only = b;
-        b = g_key_file_get_boolean(file, "general", "sidebar-newtab", &e);
-        if (e) g_clear_error(&e);
-        else s->sidebar_show_newtab = b;
-        b = g_key_file_get_boolean(file, "general", "sidebar-bookmarks", &e);
-        if (e) g_clear_error(&e);
-        else s->sidebar_show_bookmarks = b;
-        b = g_key_file_get_boolean(file, "general", "sidebar-downloads", &e);
-        if (e) g_clear_error(&e);
-        else s->sidebar_show_downloads = b;
-        b = g_key_file_get_boolean(file, "general", "sidebar-profile", &e);
-        if (e) g_clear_error(&e);
-        else s->sidebar_show_profile = b;
-        b = g_key_file_get_boolean(file, "general", "high-contrast-tabs", &e);
-        if (e) g_clear_error(&e);
-        else s->high_contrast_tabs = b;
-        b = g_key_file_get_boolean(file, "general", "roomy-tabs", &e);
-        if (e) g_clear_error(&e);
-        else s->roomy_tabs = b;
-        b = g_key_file_get_boolean(file, "general", "bookmarks-bar", &e);
-        if (e) g_clear_error(&e);
-        else s->bookmarks_bar = b;
-        b = g_key_file_get_boolean(file, "general", "bookmarks-bar-icons", &e);
-        if (e) g_clear_error(&e);
-        else s->bookmarks_bar_icons = b;
-        b = g_key_file_get_boolean(file, "general", "warn-download-duplicates", &e);
-        if (e) g_clear_error(&e);
-        else s->warn_download_duplicates = b;
-        b = g_key_file_get_boolean(file, "general", "ask-where-to-save", &e);
-        if (e) g_clear_error(&e);
-        else s->ask_where_to_save = b;
-        b = g_key_file_get_boolean(file, "general", "remember-download-folder", &e);
-        if (e) g_clear_error(&e);
-        else s->remember_download_folder = b;
-        b = g_key_file_get_boolean(file, "general", "always-show-downloads", &e);
-        if (e) g_clear_error(&e);
-        else s->always_show_downloads = b;
-        char *last_dir = g_key_file_get_string(file, "general", "last-download-dir", NULL);
-        if (last_dir) {
-            g_free(s->last_download_dir);
-            s->last_download_dir = last_dir;
-        }
-        b = g_key_file_get_boolean(file, "general", "block-popups", &e);
-        if (e) g_clear_error(&e);
-        else s->block_popups = b;
-        b = g_key_file_get_boolean(file, "general", "custom-filters", &e);
-        if (e) g_clear_error(&e);
-        else s->custom_filters = b;
-        b = g_key_file_get_boolean(file, "general", "suggestions", &e);
-        if (e) g_clear_error(&e);
-        else s->suggest = b;
-        b = g_key_file_get_boolean(file, "general", "clean-links", &e);
-        if (e) g_clear_error(&e);
-        else s->clean_links = b;
-        b = g_key_file_get_boolean(file, "general", "omnibox-commands", &e);
-        if (e) g_clear_error(&e);
-        else s->omnibox_commands = b;
-        b = g_key_file_get_boolean(file, "general", "web-inspector", &e);
-        if (e) g_clear_error(&e);
-        else s->web_inspector = b;
-        b = g_key_file_get_boolean(file, "general", "developer-local", &e);
-        if (e) g_clear_error(&e);
-        else s->developer_local = b;
-        b = g_key_file_get_boolean(file, "general", "translate-enabled", &e);
-        if (e) g_clear_error(&e);
-        else s->translate_enabled = b;
-        b = g_key_file_get_boolean(file, "general", "tab-sleep-enabled", &e);
-        if (e) g_clear_error(&e);
-        else s->tab_sleep_enabled = b;
-        gint minutes = g_key_file_get_integer(file, "general", "tab-sleep-minutes", &e);
-        if (e) g_clear_error(&e);
-        else if (minutes >= 1 && minutes <= 240) s->tab_sleep_minutes = minutes;
-        gint max_tabs = g_key_file_get_integer(file, "general", "tab-sleep-max-tabs", &e);
-        if (e) g_clear_error(&e);
-        else if (max_tabs >= 2 && max_tabs <= 100) s->tab_sleep_max_tabs = max_tabs;
-
-        b = g_key_file_get_boolean(file, "general", "darken-light-pages", &e);
-        if (e) g_clear_error(&e);
-        else s->darken_light_pages = b;
+        settings_apply_file(s, file);
     }
     if (error) g_error_free(error);
     g_key_file_free(file);
     return s;
 }
 
-void settings_save(Settings *s) {
-    if (s == NULL) return;
-    GKeyFile *file = g_key_file_new();
+static void settings_fill_file(const Settings *s, GKeyFile *file) {
     g_key_file_set_string(file, "general", "engine", settings_engine_name(s->engine));
     g_key_file_set_string(file, "general", "theme", settings_theme_name(s->theme));
     g_key_file_set_string(file, "general", "newtab-background", settings_newtab_bg_name(s->newtab_bg));
@@ -479,7 +452,8 @@ void settings_save(Settings *s) {
     g_key_file_set_boolean(file, "general", "ask-where-to-save", s->ask_where_to_save);
     g_key_file_set_boolean(file, "general", "remember-download-folder", s->remember_download_folder);
     g_key_file_set_boolean(file, "general", "always-show-downloads", s->always_show_downloads);
-    g_key_file_set_string(file, "general", "last-download-dir", s->last_download_dir ? s->last_download_dir : "");
+    g_key_file_set_string(file, "general", "last-download-dir",
+                          s->last_download_dir ? s->last_download_dir : "");
     g_key_file_set_boolean(file, "general", "block-popups", s->block_popups);
     g_key_file_set_boolean(file, "general", "custom-filters", s->custom_filters);
     g_key_file_set_boolean(file, "general", "suggestions", s->suggest);
@@ -495,6 +469,59 @@ void settings_save(Settings *s) {
     g_key_file_set_boolean(file, "general", "tab-sleep-enabled", s->tab_sleep_enabled);
     g_key_file_set_integer(file, "general", "tab-sleep-minutes", s->tab_sleep_minutes);
     g_key_file_set_integer(file, "general", "tab-sleep-max-tabs", s->tab_sleep_max_tabs);
+}
+
+char *settings_export_data(const Settings *s, gsize *length) {
+    if (s == NULL) return NULL;
+    GKeyFile *file = g_key_file_new();
+    g_key_file_set_integer(file, "transfer", "version", 1);
+    g_key_file_set_string(file, "transfer", "format", "search-settings");
+    settings_fill_file(s, file);
+    gsize len = 0;
+    char *data = g_key_file_to_data(file, &len, NULL);
+    g_key_file_free(file);
+    if (length != NULL) *length = len;
+    return data;
+}
+
+gboolean settings_import_data(Settings *s, const char *data, gsize length, GError **error) {
+    if (s == NULL) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "No settings to import into.");
+        return FALSE;
+    }
+    GKeyFile *file = g_key_file_new();
+    if (!g_key_file_load_from_data(file, data, length, G_KEY_FILE_NONE, error)) {
+        g_key_file_free(file);
+        return FALSE;
+    }
+    if (!g_key_file_has_group(file, "general")) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "Not a Search settings file (missing [general]).");
+        g_key_file_free(file);
+        return FALSE;
+    }
+    if (g_key_file_has_group(file, "transfer")) {
+        GError *verr = NULL;
+        int version = g_key_file_get_integer(file, "transfer", "version", &verr);
+        if (verr != NULL) g_error_free(verr);
+        else if (version > 1) {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                        "Settings file version %d is newer than this Search understands.", version);
+            g_key_file_free(file);
+            return FALSE;
+        }
+    }
+    settings_defaults(s);
+    settings_apply_file(s, file);
+    g_key_file_free(file);
+    return TRUE;
+}
+
+void settings_save(Settings *s) {
+    if (s == NULL) return;
+    GKeyFile *file = g_key_file_new();
+    settings_fill_file(s, file);
     gsize len = 0;
     char *data = g_key_file_to_data(file, &len, NULL);
     char *dir = g_path_get_dirname(s->path);

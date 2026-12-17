@@ -338,6 +338,28 @@ int main(void) {
     EXPECT(data != NULL && strstr(data, "close-tab=none") != NULL, "cleared key saved as none");
     g_free(data);
 
+    // Settings transfer: export/import the shortcut key file data.
+    gsize sc_len = 0;
+    char *sc_data = shortcuts_export_data(again, &sc_len);
+    EXPECT(sc_data != NULL && strstr(sc_data, "close-tab=none") != NULL, "export has cleared key");
+    EXPECT(sc_data != NULL && strstr(sc_data, "peek-modifier=super") != NULL, "export has peek option");
+    Shortcuts *imported = shortcuts_open(NULL);
+    GError *sc_error = NULL;
+    EXPECT(shortcuts_import_data(imported, sc_data, sc_len, &sc_error), "shortcuts import succeeds");
+    EXPECT(sc_error == NULL, "shortcuts import leaves no error");
+    EXPECT(keycombo_empty(shortcuts_combo(imported, shortcuts_spec_find("close-tab"))),
+           "import keeps cleared key");
+    EXPECT(keycombo_equal(shortcuts_combo(imported, newtab_spec), combo_of("Ctrl+Shift+Y")),
+           "import restores override");
+    EXPECT(shortcuts_peek_modifier(imported) == PEEK_SUPER, "import restores peek option");
+    const char *bad_sc = "[other]\nx=1\n";
+    EXPECT(!shortcuts_import_data(imported, bad_sc, strlen(bad_sc), &sc_error),
+           "shortcuts import rejects foreign file");
+    EXPECT(sc_error != NULL, "shortcuts import sets an error");
+    g_clear_error(&sc_error);
+    g_free(sc_data);
+    shortcuts_free(imported);
+
     shortcuts_reset_all(again);
     EXPECT(!shortcuts_is_changed(again, newtab_spec), "reset all clears overrides");
     EXPECT(shortcuts_peek_modifier(again) == PEEK_SHIFT, "reset all restores the peek default");

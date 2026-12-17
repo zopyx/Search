@@ -190,9 +190,10 @@ so the frame is rebuilt in GTK.
   show a clear message and leave the page untouched. **Google Translate (or
   whatever endpoint is configured) receives the text of translated pages,
   including titles and alt/placeholder labels; only pages you explicitly
-  translate are sent.** Settings › General has the toggle, target language
-  and endpoint template (`{lang}`, `{q}`). Private tabs can translate too
-  without using the shared cache or changing remembered settings.
+  translate are sent.** Settings › General has the toggle and target language;
+  the endpoint template (`{lang}`, `{q}`) is on Settings › Advanced. Private
+  tabs can translate too without using the shared cache or changing remembered
+  settings.
 - **Zoom** per tab: `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, remembered per site in
   `~/.config/search-linux/zooms.ini`.
 - **Internal pages**: `search://history`, `search://bookmarks`,
@@ -301,8 +302,9 @@ so the frame is rebuilt in GTK.
   `src/translate.c` / `data/translate.js`): right-click a page → **Translate
   to …** replaces the page's text nodes and some attributes in place (isolated
   script world), the status bar shows the target language and **Show Original**
-  restores the page; target language, endpoint template (`{lang}`, `{q}`) and
-  the enable toggle are in Settings › General, saved in `settings.ini`.
+  restores the page; target language and the enable toggle are in
+  Settings › General, the endpoint template (`{lang}`, `{q}`) is on
+  Settings › Advanced, saved in `settings.ini`.
 - **Private tabs**: `Ctrl+Shift+N`, File › New Private Tab, or `⊘ New private
   tab` under the tab list; right-click a tab for **Duplicate in Private Tab**,
   and a bookmark, history entry or pin for **Open in Private Tab**. A private
@@ -330,40 +332,49 @@ so the frame is rebuilt in GTK.
   Settings toggle applies.
 - **Addresses on the command line**: `./search heise.de spiegel.de` opens them
   as tabs (also how a link from another program gets here).
-- **Settings** (`Ctrl+,`), nine pages: *General* — search engine (Google,
-  DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), ad blocking,
-  session restore, tab memory (**Put inactive tabs to sleep**, sleep after
-  minutes, most loaded tabs), live search suggestions (off), proxy (empty
-  follows the desktop's own), and page translation (target language,
-  endpoint template with `{lang}`/`{q}`, enable toggle; default Google
-  Translate gtx endpoint, saved in `settings.ini`); *Appearance* — theme
-  (system/light/dark) and the new-tab background page (plain,
-  colour/swatches, CSS gradients, CSS murals, local PNG/JPEG picker copied
-  into `~/.config/search-linux/backgrounds/`) plus **Darken pages that
-  stay light** (off by default; CSS filter, WebKitGTK limits above);
-  *Sidebar & Tabs* — layout (sidebar left / tabs across the top), compact
-  sidebar to icons only, configurable sidebar buttons (New tab, Bookmarks,
-  Downloads, Profile), and tab title contrast/density; *Omnibox* — address
-  bar commands toggle, Clean links toggle, and the keyword book (add word +
-  search address with `%s`, list and Remove; saved in `keywords.ini`);
-  *Bookmarks* — **Bookmarks bar** on/off and bar style
+- **Settings** (`Ctrl+,`), a window with a sidebar of pages, a live search
+  box that searches settings across every page, and immediate persistence:
+  *General* — search engine (Google, DuckDuckGo, Bing, Ecosia, Startpage,
+  Kagi, Brave, Qwant), live search suggestions (off), and page translation
+  (enable toggle, target language; default Google Translate gtx endpoint);
+  *Appearance* — theme (system/light/dark), **Show sidebar**, and the new-tab
+  background page (plain, colour/swatches, CSS gradients, CSS murals, local
+  PNG/JPEG picker copied into `~/.config/search-linux/backgrounds/`) plus
+  **Darken pages that stay light** (off by default; CSS filter, WebKitGTK
+  limits above); *Sidebar & Tabs* — layout (sidebar left / tabs across the
+  top), compact sidebar to icons only, configurable sidebar buttons (New
+  tab, Bookmarks, Downloads, Profile), and tab title contrast/density;
+  *Omnibox* — address bar commands toggle, Clean links toggle, and the
+  keyword book (add word + search address with `%s`, list and Remove; saved
+  in `keywords.ini`); *Tabs* — session restore and tab memory (**Put
+  inactive tabs to sleep**, sleep after minutes, most loaded tabs);
+  *Downloads* — warn before downloading again, ask where to save each file,
+  remember last folder, always show downloads button; *Privacy* — clear
+  browsing data, popup blocker, custom filter rules; *Ad Blocking* — master
+  switch, filter lists, local-file/URL subscriptions, update, paused sites
+  and tab diagnostics; *Site permissions* — every host with saved permission
+  decisions or a tracker exception, with a summary and **Reset** to remove
+  its site settings; *Bookmarks* — **Bookmarks bar** on/off and bar style
   (titles / icons only), plus Export HTML, Export Bookmark File and Import;
-  Downloads (warn before downloading again, ask where to save each file,
-  remember last folder, always show downloads button, all in
-  `settings.ini`); *Privacy* — clear browsing data, popup blocker, custom
-  filter rules; *Ad Blocking* — filter lists, local-file/URL subscriptions,
-  update, per-site exceptions and tab diagnostics; *Keyboard & Mouse* — the
-  **Shortcuts** editor (see below),
-  the **space number keys** option and the **link peek modifier**; *Site
-  permissions* — every host with saved permission decisions or a tracker
-  exception, with a summary and **Reset** to remove its site settings;
-  *Passwords* — the password manager (see below); *Autofill* — saved addresses
-  and payment cards (add/edit/delete, masked card numbers, stored in the
-  keyring); *Developer* — **Web
-  Inspector** (developer extras + Inspect Element everywhere), **Developer
-  Mode on local sites**, and diagnostics (WebKitGTK version, default
-  User-Agent, active site's Developer Mode). All persist in
-  `~/.config/search-linux/settings.ini`.
+  *Keyboard & Mouse* — the **Shortcuts** editor (see below), the **space
+  number keys** option and the **link peek modifier**; *Passwords* — the
+  password manager (see below); *Autofill* — saved addresses and payment
+  cards (add/edit/delete, masked card numbers, stored in the keyring);
+  *Profiles* — local profiles; *Developer* — **Web Inspector** (developer
+  extras + Inspect Element everywhere), **Developer Mode on local sites**,
+  and diagnostics (WebKitGTK version, default User-Agent, active site's
+  Developer Mode); *Advanced* — proxy (empty follows the desktop's own),
+  translation endpoint template with `{lang}`/`{q}`, **Settings transfer**
+  and **Reset all settings**. Each page has a short description, and the
+  page map and searchable entries live in `src/settings_index.c`. **Settings
+  transfer** exports `settings.ini` and `shortcuts.ini` into one key file
+  (`[transfer]` version 1, `[general]`, `[shortcuts]`, `[shortcut-options]`)
+  and imports it back; importing validates the file, replaces the settings
+  and shortcuts, saves them and applies the changes immediately. **Reset all
+  settings** asks for confirmation, restores every setting and shortcut
+  default and leaves bookmarks, history, passwords, site permissions and
+  custom filter rules alone. Settings persist in
+  `~/.config/search-linux/settings.ini` and `shortcuts.ini`.
 - **Multiple windows** (`Ctrl+N`, File › New Window; `Ctrl+Shift+W` closes the
   focused window): each window is a `GtkWindow` with its own tab stack, space
   list, panels and field, inside the same process. Windows of one profile share
@@ -590,8 +601,8 @@ is in Settings › Passwords, and Duplicate Tab here is `Ctrl+Shift+D` because
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-make test          # address, omnibox, history, settings, bookmarks, session, password tools/autofill, downloads, filter/adblock/suggest/translate/privacy logic
-./tests/ui_omnibox_xvfb.sh      # optional Xvfb UI test (display :69): keywords, commands, e-mail typo, Clean Link, IDN
+  make test          # address, omnibox, history, settings/settings index/transfer, bookmarks, session, tab sleep, profiles, spaces export, password tools/autofill, downloads, filter/adblock/suggest/translate/privacy logic
+  ./tests/ui_omnibox_xvfb.sh      # optional Xvfb UI test (display :69): keywords, commands, e-mail typo, Clean Link, IDN
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
 ./tests/ui_sidebar_xvfb.sh     # sidebar/tabs layout UI test (display :66)
 ./tests/ui_themes_xvfb.sh      # optional Xvfb UI test (new-tab backgrounds/darken, display :65)
@@ -608,6 +619,11 @@ form filling against `tests/autofill_test_page.html`, an isolated keyring and
 Xvfb `:70` (overridable with `SEARCH_AF_UI_DISPLAY`): add/edit/delete address
 and card, masked card list, keyring contents via `secret-tool`, click-only
 address and card fills, and no full card number in the log or app log.
+
+`tests/ui_settings_xvfb.sh` checks the Settings window under `Xvfb :64`: the
+sidebar pages, live search across pages, the Advanced page, and Reset to
+Defaults through its confirmation dialog, verifying the resulting
+`settings.ini` and `shortcuts.ini`.
 
 `tests/ui_translate_xvfb.sh` starts a local mock HTTP endpoint and a local
 test page under `Xvfb :75` (`UI_DISPLAY=:76` overrides), drives the page
@@ -662,7 +678,9 @@ WebKit libraries to the helpers.
 | `src/downloads.c` | Download rows: state, speed, duplicates, unique paths |
 | `src/suggest.c` | Search-engine suggestions: endpoints, privacy filter, parsing, ranking, async libsoup client |
 | `src/bookmarks.c` | Bookmarks key file, folders, ordering, sort, HTML/INI export |
-| `src/settings.c` | Settings key file, search engines (`Engine.swift`) |
+| `src/settings.c` | Settings key file, defaults, export/import transfer, search engines (`Engine.swift`) |
+| `src/settings_index.c` | Settings page map, page descriptions and search index |
+| `src/settings_transfer.c` | Export/import `settings.ini` + `shortcuts.ini` as one transfer file |
 | `src/filters.c` | Custom filter list, Adblock-subset parser and WebKit rule compiler |
 | `src/devmode.c` | Developer Mode per site: local-host rules, `devmode.ini` |
 | `src/privacy.c` | Clear-browsing-data time ranges and history clearing |
@@ -692,7 +710,7 @@ WebKit libraries to the helpers.
 | `data/adblock-media.txt` | Built-in ABP list: YouTube and SoundCloud rules |
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_settings_index.c`, `test_settings_transfer.c`, a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
 
 ## Still to port
 

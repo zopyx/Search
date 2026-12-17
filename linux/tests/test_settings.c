@@ -276,6 +276,131 @@ int main(void) {
            "darken CSS filter");
     settings_free(css_settings);
 
+    // Reset to defaults keeps the path and restores every field.
+    Settings *reset = settings_open(path);
+    reset->engine = ENGINE_KAGI;
+    reset->theme = THEME_DARK;
+    reset->block_ads = FALSE;
+    reset->sidebar = FALSE;
+    reset->restore_session = FALSE;
+    reset->suggest = TRUE;
+    reset->ask_where_to_save = TRUE;
+    reset->web_inspector = FALSE;
+    g_free(reset->proxy);
+    reset->proxy = g_strdup("http://host:3128");
+    g_free(reset->translate_target);
+    reset->translate_target = g_strdup("de");
+    settings_reset_defaults(reset);
+    EXPECT(g_strcmp0(reset->path, path) == 0, "reset keeps the path");
+    EXPECT(reset->engine == ENGINE_GOOGLE, "reset restores engine");
+    EXPECT(reset->theme == THEME_SYSTEM, "reset restores theme");
+    EXPECT(reset->block_ads == TRUE, "reset restores block ads");
+    EXPECT(reset->sidebar == TRUE, "reset restores sidebar");
+    EXPECT(reset->restore_session == TRUE, "reset restores session option");
+    EXPECT(reset->suggest == FALSE, "reset restores suggestions");
+    EXPECT(reset->ask_where_to_save == FALSE, "reset restores download dialog");
+    EXPECT(reset->web_inspector == TRUE, "reset restores web inspector");
+    EXPECT(g_strcmp0(reset->proxy, "") == 0, "reset clears proxy");
+    EXPECT(g_strcmp0(reset->translate_target, "en") == 0, "reset restores translate target");
+    settings_free(reset);
+
+    // Settings transfer: export is a key file with [transfer] and [general];
+    // importing it into another store restores every value.
+    Settings *source = settings_open(path);
+    source->engine = ENGINE_BRAVE;
+    source->theme = THEME_LIGHT;
+    source->block_ads = FALSE;
+    source->restore_session = FALSE;
+    source->sidebar = FALSE;
+    source->bookmarks_bar = FALSE;
+    source->bookmarks_bar_icons = TRUE;
+    source->block_popups = FALSE;
+    source->custom_filters = FALSE;
+    source->suggest = TRUE;
+    source->web_inspector = FALSE;
+    source->developer_local = FALSE;
+    source->warn_download_duplicates = FALSE;
+    source->ask_where_to_save = TRUE;
+    source->remember_download_folder = TRUE;
+    source->always_show_downloads = TRUE;
+    source->translate_enabled = FALSE;
+    g_free(source->proxy);
+    source->proxy = g_strdup("http://127.0.0.1:8080");
+    g_free(source->last_download_dir);
+    source->last_download_dir = g_strdup("/tmp/downloads");
+    g_free(source->translate_target);
+    source->translate_target = g_strdup("fr");
+    g_free(source->translate_endpoint);
+    source->translate_endpoint = g_strdup("http://127.0.0.1:9001/t?tl={lang}&q={q}");
+    gsize exported_len = 0;
+    char *exported = settings_export_data(source, &exported_len);
+    EXPECT(exported != NULL && exported_len > 0, "export produces data");
+    EXPECT(exported != NULL && strstr(exported, "[transfer]") != NULL, "export has transfer group");
+    EXPECT(exported != NULL && strstr(exported, "version=1") != NULL, "export has version");
+    EXPECT(exported != NULL && strstr(exported, "engine=brave") != NULL, "export has engine");
+    EXPECT(exported != NULL && strstr(exported, "translate-target=fr") != NULL, "export has translate target");
+
+    Settings *dest = settings_open(path);
+    GError *import_error = NULL;
+    EXPECT(settings_import_data(dest, exported, exported_len, &import_error), "import succeeds");
+    EXPECT(import_error == NULL, "import leaves no error");
+    EXPECT(dest->engine == ENGINE_BRAVE, "import engine");
+    EXPECT(dest->theme == THEME_LIGHT, "import theme");
+    EXPECT(dest->block_ads == FALSE, "import block ads");
+    EXPECT(dest->restore_session == FALSE, "import restore session");
+    EXPECT(dest->sidebar == FALSE, "import sidebar");
+    EXPECT(dest->bookmarks_bar == FALSE, "import bookmarks bar");
+    EXPECT(dest->bookmarks_bar_icons == TRUE, "import bookmarks style");
+    EXPECT(dest->block_popups == FALSE, "import popup blocker");
+    EXPECT(dest->custom_filters == FALSE, "import custom filters");
+    EXPECT(dest->suggest == TRUE, "import suggestions");
+    EXPECT(dest->web_inspector == FALSE, "import web inspector");
+    EXPECT(dest->developer_local == FALSE, "import developer local");
+    EXPECT(dest->warn_download_duplicates == FALSE, "import warn duplicates");
+    EXPECT(dest->ask_where_to_save == TRUE, "import ask where");
+    EXPECT(dest->remember_download_folder == TRUE, "import remember folder");
+    EXPECT(dest->always_show_downloads == TRUE, "import always show downloads");
+    EXPECT(dest->translate_enabled == FALSE, "import translate enabled");
+    EXPECT(g_strcmp0(dest->proxy, "http://127.0.0.1:8080") == 0, "import proxy");
+    EXPECT(g_strcmp0(dest->last_download_dir, "/tmp/downloads") == 0, "import last download dir");
+    EXPECT(g_strcmp0(dest->translate_target, "fr") == 0, "import translate target");
+    EXPECT(g_strcmp0(dest->translate_endpoint, "http://127.0.0.1:9001/t?tl={lang}&q={q}") == 0,
+           "import translate endpoint");
+    g_free(exported);
+    settings_free(source);
+
+    // A partial file resets missing keys to defaults instead of keeping old values.
+    dest->engine = ENGINE_KAGI;
+    dest->block_ads = FALSE;
+    const char *partial_data = "[general]\nengine=qwant\n";
+    GError *partial_error = NULL;
+    EXPECT(settings_import_data(dest, partial_data, strlen(partial_data), &partial_error),
+           "partial import succeeds");
+    EXPECT(partial_error == NULL, "partial import leaves no error");
+    EXPECT(dest->engine == ENGINE_QWANT, "partial import reads engine");
+    EXPECT(dest->block_ads == TRUE, "partial import resets missing keys to defaults");
+    settings_free(dest);
+
+    // Bad input is refused and reports why.
+    Settings *bad_dest = settings_open(path);
+    GError *bad_error = NULL;
+    const char *garbage = "this is not a key file";
+    EXPECT(!settings_import_data(bad_dest, garbage, strlen(garbage), &bad_error),
+           "garbage import fails");
+    EXPECT(bad_error != NULL, "garbage import sets an error");
+    g_clear_error(&bad_error);
+    const char *no_general = "[transfer]\nversion=1\n";
+    EXPECT(!settings_import_data(bad_dest, no_general, strlen(no_general), &bad_error),
+           "missing general group fails");
+    EXPECT(bad_error != NULL, "missing general sets an error");
+    g_clear_error(&bad_error);
+    const char *future = "[transfer]\nversion=2\n[general]\nengine=bing\n";
+    EXPECT(!settings_import_data(bad_dest, future, strlen(future), &bad_error),
+           "newer transfer version fails");
+    EXPECT(bad_error != NULL, "newer version sets an error");
+    g_clear_error(&bad_error);
+    settings_free(bad_dest);
+
     g_remove(path);
     g_rmdir(dir);
     g_free(path);

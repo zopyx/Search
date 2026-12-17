@@ -93,6 +93,12 @@ Shortcuts *shortcuts_open(const char *path);
 void shortcuts_free(Shortcuts *shortcuts);
 void shortcuts_save(Shortcuts *shortcuts);
 
+// Settings transfer: the same key file layout as shortcuts.ini.
+char *shortcuts_export_data(const Shortcuts *shortcuts, gsize *length);
+// Replaces every override and both options from shortcuts.ini-format data.
+gboolean shortcuts_import_data(Shortcuts *shortcuts, const char *data, gsize length,
+                               GError **error);
+
 // FALSE when the key is not usable or is taken by another command.
 gboolean shortcuts_set_combo(Shortcuts *shortcuts, const ShortcutSpec *spec, KeyCombo combo);
 // Gives the command no key on purpose.

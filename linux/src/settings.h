@@ -70,7 +70,7 @@ typedef struct {
     char *newtab_image;    // cached path, empty for none
     gboolean darken_light_pages; // CSS filter on pages that stay light
     char *proxy; // "http://host:port", empty for the system's own
-    // Downloads (Settings › General › Downloads, and the downloads panel).
+    // Downloads (Settings › Downloads, and the downloads panel).
     gboolean warn_download_duplicates; // ask before downloading an address again (on)
     gboolean ask_where_to_save;        // a save dialog for every download (off)
     gboolean remember_download_folder; // start that dialog in the last folder (off)
@@ -89,6 +89,18 @@ typedef struct {
 Settings *settings_open(const char *path);
 void settings_save(Settings *settings);
 void settings_free(Settings *settings);
+
+// Put every setting back to its default, keeping the file path.
+void settings_reset_defaults(Settings *settings);
+
+// Settings transfer: a key file with [transfer] plus [general] (and room for
+// the shortcuts sections the app adds). The same [general] layout as
+// settings.ini, so an exported file can also be used as settings.ini.
+char *settings_export_data(const Settings *settings, gsize *length);
+// Replaces the settings with the file's values (missing keys fall back to
+// defaults). FALSE and an error for a file without a [general] group.
+gboolean settings_import_data(Settings *settings, const char *data, gsize length,
+                              GError **error);
 
 const char *settings_engine_name(Engine engine);
 Engine settings_engine_from_name(const char *name);
