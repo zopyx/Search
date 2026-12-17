@@ -570,6 +570,164 @@ so the frame is rebuilt in GTK.
   have no Linux counterpart; local logins live only in the desktop keyring.
   The page ends with a short note on passkey availability and clipboard
   verification codes.
+- **Extensions** (Settings › Extensions, `src/extensions.c`): a lightweight
+  Chrome-style loader built for this port, because the installed WebKitGTK
+  2.54.5 was built with `ENABLE_WK_WEB_EXTENSIONS=OFF` and its public API has
+  no way to attach a WebExtension to a WebView. It loads unpacked MV2/MV3
+  folders and CRX2/CRX3 packages, shows requested permissions before adding,
+  persists enable/disable/reload/remove, injects content scripts (JS and CSS)
+  with `WebKitUserScript`, and provides a small `chrome.*` shim
+  (`storage.local`, `tabs.query`, `runtime.id/name/getURL/sendNativeMessage`)
+  for pages, action popups and options pages. Sidebar letter buttons open the
+  action popup/options. Limits and the exact WebKit research are under
+  "Extensions" below.
+
+## Extensions
+
+### WebKitGTK 2.54.5: what the engine actually provides
+
+Checked against the installed headers
+(`../../WebKit-deps/install/include/webkitgtk-6.0/webkit/`), the exported
+symbols in `libwebkitgtk-6.0.so.4`, and the WebKit source in `../WebKit`:
+
+- `WebKitWebExtension.h`, `WebKitWebExtensionMatchPattern.h` and
+  `WebKitWebExtensionMode` in `WebKitWebView.h` exist (Since 2.52/2.48), and
+  symbols such as `webkit_web_extension_new()` and
+  `webkit_web_extension_get_requested_permissions()` are exported.
+- However the build's `WebKitBuild/GTK/CMakeCache.txt` has
+  `ENABLE_WK_WEB_EXTENSIONS:BOOL=OFF` (the GTK default is
+  `ENABLE_EXPERIMENTAL_FEATURES`, itself `OFF`). In
+  `Source/WebKit/UIProcess/API/glib/WebKitWebExtension.cpp` the entire API sits
+  under `#if ENABLE(WK_WEB_EXTENSIONS)` and the `#else` branch returns
+  `nullptr`/`0`/`FALSE` — so `webkit_web_extension_new()` returns `NULL` here.
+- Even in the enabled branch, the GLib API in 2.54 only constructs a
+  `WebKitWebExtension` from a folder and exposes manifest metadata/getters
+  (manifest version, name, icons, requested permissions, match patterns,
+  flags for background/content/options/commands). There is no public
+  WebKitGTK API to attach an extension to a `WebKitWebView`/context, run its
+  background page, inject its content scripts, or open its popup. The
+  `web-extension-mode` property on `WebKitWebView` is for treating a *page* as
+  extension content (the `chrome-extension://` origin rule), not for loading
+  extensions. There is also no CRX or native-messaging API.
+- **WebKitWebProcessExtension** (`webkit-web-process-extension.h` +
+  `webkit_web_context_set_web_process_extensions_directory`) is a different
+  mechanism: native C extensions loaded into WebKit's web process, not
+  JavaScript WebExtensions. It cannot parse `manifest.json` or run Chrome
+  content scripts/APIs.
+
+So a real WebKit WebExtension engine is not available without rebuilding
+WebKit with experimental features on (and writing a new GLib extension-host
+API on top), which is out of scope for the port; the app uses its own small
+loader instead and says so in Settings › Extensions.
+
+### What the lightweight loader supports
+
+- **Settings › Extensions** page with searchable index entries: **Load
+  unpacked…** (folder chooser; requires `manifest.json`), **Install CRX…**,
+  a permission prompt listing permissions, host access, content-script
+  matches and background warning, then enable/disable, **Reload**,
+  **Remove**, **Popup** and **Options** per extension. The registry lives in
+  `~/.config/search-linux/extensions.ini` (per profile), storage in
+  `~/.local/share/search-linux/extension-storage.ini`.
+- **Manifest parsing** (`manifest.json`, MV2/MV3): name, short_name, version,
+  description, permissions, host_permissions (MV2 host patterns in
+  `permissions` are split out), `content_scripts` (matches, js, css, run_at,
+  all_frames), `action`/`browser_action` default_popup/title, `options_page`
+  and `options_ui.page`, `background.service_worker` / `scripts` (parsed and
+  listed as unsupported). Unsafe paths (`..`, absolute paths, backslashes) and
+  invalid match patterns are rejected.
+- **Content scripts**: injected through `WebKitUserScript` on every tab and
+  new page load, with allow lists built from Chrome match patterns
+  (`<all_urls>` → `*://*/*` + `file:///*`); `document_start`/`document_end`
+  map to WebKit's start/end, `document_idle` approximates end; `all_frames`
+  maps to all frames. CSS files are inserted as a `<style data-search-ext>`
+  element by the same injected script (WebKit's user-style sheets are cleared
+  by the hide-rule path on each navigation). Extension IDs follow Chrome's
+  unpacked rule (SHA-256 of the canonical folder path, first 16 bytes, a–p);
+  CRX installs use the key-derived crx_id.
+- **`chrome.*` shim** (built in `extensions.c`, injected before content scripts
+  and into popup/options pages): `chrome.runtime.id/name/getManifest/getURL`,
+  `storage.local.get/set/remove/clear` (persistent per extension, promise or
+  callback), `tabs.query({active, url})` (this window's tabs, URL pattern
+  supported), `sendNativeMessage(host, message, callback)` and a minimal
+  `runtime.sendMessage` local event (no cross-context messaging).
+  `storage.get` accepts null (all), a string, an array, or a defaults object.
+  Requests go over the `searchext` WebKit script message handler; the native
+  side replies by evaluating `window.__searchExtReply`.
+- **Popup/Options**: `action.default_popup` / `options_page` open in a
+  420×520 window loading the extension file (`file://`, with file access from
+  files enabled so relative scripts load) with the shim injected; the
+  sidebar shows a letter button per enabled extension that opens the popup
+  or options page.
+- **CRX2/CRX3** (`crx_unwrap`, `extensions.c`): checks the `Cr24` magic,
+  version, header lengths and protobuf header; for CRX3 parses
+  `sha256_with_rsa`/`sha256_with_ecdsa` proofs and `signed_header_data.crx_id`,
+  requires at least one signature proof and that some proof's public key
+  hashes (SHA-256, first 16 bytes) to the signed crx_id; computes the payload
+  SHA-256 and extracts the ZIP payload through the existing safe archive
+  extractor into `~/.local/share/search-linux/extensions/` (keyed by the crx
+  id plus a timestamp). CRX2
+  derives the id from the public key. The install dialog states the payload
+  SHA-256 and that the RSA/ECDSA signature is **not cryptographically
+  verified** (no crypto library is linked into the port): a tampered payload
+  that keeps a valid key-id pair cannot be detected, so CRX packages are
+  treated as untrusted.
+- **Native messaging**: `sendNativeMessage` reads
+  `<profile config>/NativeMessagingHosts/<host>.json`, requires the host name
+  to match (safe `[A-Za-z0-9._-]` name), `type: "stdio"`, an absolute host
+  path, and `allowed_origins` containing `chrome-extension://<id>/`; it spawns
+  the host, writes one 4-byte little-endian length-prefixed UTF-8 JSON frame,
+  closes stdin and reads one framed reply (one-shot only).
+
+### What is not supported (honest limits)
+
+- No real WebKit WebExtension engine (see above): no background service
+  worker/page, no persistent background, no `chrome-extension://` extension
+  origin, no web accessible resources, no extension CSP/update/Chrome Web
+  Store downloads or recovery.
+- Most `chrome.*` APIs are absent: `webRequest`/declarativeNetRequest,
+  bookmarks, history, downloads, notifications, cookies, tabs create/update/
+  remove, windows, sessions, commands/shortcuts, context menus, side panel,
+  offscreen, fonts, speech, OAuth, `declarativeContent`, `userScripts`.
+  Unknown methods return a clear "not supported by this loader" rejection.
+- Content scripts run in the page's JavaScript world (not isolated worlds), so
+  page scripts can see/overwrite the shim and DOM globals; the shim is not a
+  security boundary, and permissions shown in the prompt are informational
+  beyond match-pattern injection (no per-API permission enforcement).
+- Content scripts are attached at injection time and apply on the next
+  navigation/reload (reload open tabs after loading/enabling an extension).
+  There is no dynamic `chrome.scripting` injection. CSS/JS content scripts
+  also run in private tabs.
+- `run_at: document_idle` is approximated as document end; CSS is injected via
+  script; `all_frames` only controls top/all frame injection; content scripts
+  do not rerun inside same-document navigations.
+- CRX signature verification is not implemented, only container/SHA-256/key-id
+  checks (see above). No CRX creation/packing.
+- Native messaging has no `connectNative` long-lived port, no host-initiated
+  messages, no background listener, and the host path manifest lives in the
+  profile config dir rather than the system Chrome path.
+
+### Tests
+
+`tests/test_extensions.c` covers JSON/manifest parsing (valid MV3 and MV2,
+invalid JSON/versions/names/paths/patterns), permission summaries, match
+patterns, allow lists, shim/content-script assembly, path-based ids, storage
+persistence/isolation, registry add/enable/reload/remove persistence, synthetic
+CRX3/CRX2 unwrapping with SHA-256/key-id checks and malformed/mismatched
+headers, native-messaging framing, host manifest validation and a round trip
+against `/bin/cat`.
+
+`tests/ui_extensions_xvfb.sh` runs under `Xvfb :59`
+(`SEARCH_EXT_UI_DISPLAY` overrides) with a minimal local unpacked MV3 test
+extension created in a temp profile: it searches Settings for "unpacked",
+opens the Extensions page, chooses the folder through the file chooser, checks
+the permission dialog, adds the extension, toggles enable/disable and checks
+`extensions.ini`, reloads the local test page and checks the injected overlay
+(`chrome.storage.local`, `chrome.tabs.query`, `chrome.runtime.id`) plus the
+persisted storage file, then opens the action popup from the extension row and
+checks its `chrome.storage`/`tabs`/`runtime` output. It uses
+`/tmp/xdo/usr/bin/xdotool`, `xclip`, ImageMagick and (when available)
+tesseract; set `EVIDENCE_DIR=…` to keep screenshots and the app log.
 
 ## Passkeys and verification codes
 
@@ -822,6 +980,7 @@ WebKit libraries to the helpers.
 | `src/docview.c` | HTML pages for Markdown preview/editor, text viewer, archive list, errors |
 | `src/pip.c` | Picture-in-Picture helpers: media command JS (locale-safe numbers), RGBA frame decoding, snapshot crop/blank checks, host rules, MPRIS helpers |
 | `data/pip.js` | Page-side active media detection, `searchpip` state/frame bridge, play/pause/mute/seek, YouTube skip-ad and next/previous |
+| `src/extensions.c` | Lightweight Chrome-style extension loader: manifest JSON parser, registry, match patterns, chrome shim, storage, CRX2/CRX3 containers, native-messaging framing/one-shot |
 | `src/menu.c` | The main menu table: entries, keys, enable/tick rules, `GMenuModel` |
 | `src/address.c` | Typed text → URL or search (`Address.swift`, `Engine.swift`), IDN hosts to punycode |
 | `src/omnibox.c` | Keywords, fuzzy matching, e-mail typo correction, Clean Link, IDN display, address bar commands |
@@ -869,7 +1028,7 @@ WebKit libraries to the helpers.
 | `search-mcp` | Stdio MCP server for AI tools (stdlib Python) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_settings_index.c`, `test_settings_transfer.c`, `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_settings_index.c`, `test_settings_transfer.c`, `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
 
 ## Still to port
 
@@ -896,9 +1055,10 @@ WebKit libraries to the helpers.
   new-tab background presets).
 - Settings and spaces as internal pages (Settings is a dialog, spaces are
   chips in the column).
-- Extensions (WebKitGTK has no extension model like Safari's), iCloud sync,
-  Handoff, Messages verification codes, Apple Passwords shared groups, the Mac
-  auto-updater: no Linux counterpart.
+- Full Chrome extension execution (WebKit's engine is not built/usable here),
+  iCloud sync, Handoff, Messages verification codes, Apple Passwords shared
+  groups, the Mac auto-updater: no Linux counterpart. The port's own
+  lightweight loader is described under "Extensions" above.
 - AI gaps: the bundled llama.cpp engine (`Engine/search-ai-engine.cpp`,
   `engine.sh`, model download/pinning) is macOS-only (codesign, Metal); Linux
   uses a configurable OpenAI-compatible endpoint (local Ollama, LM Studio,

@@ -32,7 +32,7 @@ int main(void) {
     static const char *wanted_pages[] = {
         "general", "appearance", "layout", "omnibox", "profiles", "tabs",
         "downloads", "privacy", "passwords", "ai", "adblock", "sites", "bookmarks",
-        "keyboard", "autofill", "developer", "advanced",
+        "keyboard", "autofill", "developer", "extensions", "advanced",
     };
     gsize page_count = 0;
     const SettingsPageInfo *pages = settings_index_pages(&page_count);

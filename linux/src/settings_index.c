@@ -53,6 +53,9 @@ static const SettingsPageInfo pages[] = {
     {"developer", "Developer",
      "Web Inspector, Developer Mode and diagnostics.",
      "developer web inspector devtools diagnostics user agent"},
+    {"extensions", "Extensions",
+     "Load unpacked Chrome-style extensions, CRX packages, permissions and content scripts.",
+     "extensions addons chrome web store unpacked crx manifest permissions content scripts native messaging"},
     {"advanced", "Advanced",
      "Proxy, translation endpoint, settings transfer and reset.",
      "advanced proxy endpoint transfer export import reset defaults settings.ini shortcuts.ini"},
@@ -231,6 +234,19 @@ static const SettingsEntry entries[] = {
     {"advanced.reset", "advanced", "Reset all settings",
      "Put every setting and shortcut back to its default.",
      "advanced reset defaults restore clear all settings shortcuts"},
+
+    {"extensions.load", "extensions", "Load unpacked extension",
+     "Pick a folder with manifest.json; its permissions are shown before anything is added.",
+     "extensions unpacked load folder manifest json permissions content script popup"},
+    {"extensions.crx", "extensions", "Install from CRX",
+     "Unpack a CRX2/CRX3 package after container, SHA-256 and key-id checks (signature not cryptographically verified).",
+     "extensions crx chrome web store package install signature sha256"},
+    {"extensions.installed", "extensions", "Installed extensions",
+     "Enable, disable, reload, remove or open popup/options pages of installed extensions.",
+     "extensions list installed enable disable toggle reload remove popup options"},
+    {"extensions.limits", "extensions", "Extension engine limits",
+     "The port uses its own lightweight loader because WebKitGTK 2.54.5 here has ENABLE_WK_WEB_EXTENSIONS=OFF.",
+     "extensions webkit web extension engine limits unsupported background service worker native messaging"},
 };
 
 const SettingsPageInfo *settings_index_pages(gsize *count) {
