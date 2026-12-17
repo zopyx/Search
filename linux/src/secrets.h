@@ -20,6 +20,9 @@ gboolean secrets_store(Secrets *secrets, const char *origin, const char *usernam
 // Saved credentials for a host, most recent first (as the keyring gives them).
 // Free with secrets_credentials_free().
 GPtrArray *secrets_list(Secrets *secrets, const char *origin);
+// Every saved credential in the schema, for the password manager. Free with
+// secrets_credentials_free().
+GPtrArray *secrets_list_all(Secrets *secrets);
 gboolean secrets_remove(Secrets *secrets, const char *origin, const char *username);
 void secrets_credentials_free(GPtrArray *credentials);
 

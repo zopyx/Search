@@ -10,6 +10,7 @@
 #include "hides.h"
 #include "importer.h"
 #include "secrets.h"
+#include "password_tools.h"
 #include "internal.h"
 #include "zoom.h"
 #include "sites.h"
@@ -4422,6 +4423,8 @@ typedef struct {
     GtkWidget *reset_button;
 } ShortcutRow;
 
+typedef struct PasswordsUi PasswordsUi;
+
 typedef struct {
     App *app;
     GtkWidget *window;
@@ -4430,14 +4433,28 @@ typedef struct {
     GtkWidget *sites_box; // rows in Settings › Site permissions
     GArray *rows; // ShortcutRow
     gboolean updating; // set while refresh() fills the widgets back in
+    PasswordsUi *passwords;
 } SettingsUi;
+
+struct PasswordsUi {
+    SettingsUi *ui;
+    GtkWidget *page;
+    GtkWidget *list;
+    GtkWidget *search;
+    GtkWidget *toast;
+    GtkWidget *count;
+    guint toast_source;
+    GPtrArray *creds; // Credential* from the keyring, owned
+};
 
 static void settings_ui_refresh(SettingsUi *ui);
 static void open_capture(SettingsUi *ui, const ShortcutSpec *spec);
+static void passwords_ui_free(PasswordsUi *pui);
 
 static void settings_ui_free(gpointer data) {
     SettingsUi *ui = data;
     if (ui == NULL) return;
+    passwords_ui_free(ui->passwords);
     if (ui->rows != NULL) g_array_free(ui->rows, TRUE);
     g_free(ui);
 }
@@ -4993,6 +5010,756 @@ static GtkWidget *build_sites_page(SettingsUi *ui) {
     return scroll;
 }
 
+// ── settings: Passwords ─────────────────────────────────────────────────────
+
+#define PASSWORD_MASK "\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2"
+
+static void passwords_ui_reload(PasswordsUi *pui);
+static void passwords_ui_rebuild(PasswordsUi *pui);
+static void start_password_import(PasswordsUi *pui);
+
+static int credential_compare(gconstpointer pa, gconstpointer pb) {
+    const Credential *a = *(Credential *const *)pa;
+    const Credential *b = *(Credential *const *)pb;
+    int c = g_ascii_strcasecmp(a->origin ? a->origin : "", b->origin ? b->origin : "");
+    if (c != 0) return c;
+    return g_ascii_strcasecmp(a->username ? a->username : "", b->username ? b->username : "");
+}
+
+static gboolean hide_password_toast(gpointer data) {
+    PasswordsUi *pui = data;
+    pui->toast_source = 0;
+    gtk_widget_set_visible(pui->toast, FALSE);
+    return G_SOURCE_REMOVE;
+}
+
+static void password_toast(PasswordsUi *pui, const char *message) {
+    if (pui == NULL || pui->toast == NULL) return;
+    if (pui->toast_source != 0) {
+        g_source_remove(pui->toast_source);
+        pui->toast_source = 0;
+    }
+    gtk_label_set_text(GTK_LABEL(pui->toast), message ? message : "");
+    gtk_widget_set_visible(pui->toast, TRUE);
+    pui->toast_source = g_timeout_add(3000, hide_password_toast, pui);
+}
+
+static void passwords_ui_free(PasswordsUi *pui) {
+    if (pui == NULL) return;
+    if (pui->toast_source != 0) g_source_remove(pui->toast_source);
+    if (pui->creds != NULL) secrets_credentials_free(pui->creds);
+    g_free(pui);
+}
+
+typedef struct {
+    GtkLabel *value;
+    GtkWidget *toggle;
+    char *password;
+    gboolean shown;
+} RevealCtx;
+
+static void reveal_ctx_free(gpointer data) {
+    RevealCtx *ctx = data;
+    if (ctx == NULL) return;
+    g_free(ctx->password);
+    g_free(ctx);
+}
+
+static void on_password_reveal(GtkButton *button, gpointer data) {
+    RevealCtx *ctx = data;
+    (void)button;
+    ctx->shown = !ctx->shown;
+    gtk_label_set_text(ctx->value, ctx->shown ? ctx->password : PASSWORD_MASK);
+    gtk_button_set_label(GTK_BUTTON(ctx->toggle), ctx->shown ? "Hide" : "Show");
+}
+
+typedef struct {
+    PasswordsUi *pui;
+    char *origin;
+    char *password;
+} CopyCtx;
+
+static void copy_ctx_free(gpointer data) {
+    CopyCtx *ctx = data;
+    if (ctx == NULL) return;
+    g_free(ctx->origin);
+    g_free(ctx->password);
+    g_free(ctx);
+}
+
+static void on_password_copy(GtkButton *button, gpointer data) {
+    (void)button;
+    CopyCtx *ctx = data;
+    GdkClipboard *clipboard = gtk_widget_get_clipboard(ctx->pui->page);
+    if (clipboard == NULL) return;
+    gdk_clipboard_set_text(clipboard, ctx->password);
+    char *msg = g_strdup_printf("Password copied for %s", ctx->origin);
+    password_toast(ctx->pui, msg);
+    g_free(msg);
+}
+
+typedef struct {
+    PasswordsUi *pui;
+    char *origin;
+    char *username;
+    char *password;
+} LoginCtx;
+
+static void login_ctx_free(gpointer data) {
+    LoginCtx *ctx = data;
+    if (ctx == NULL) return;
+    g_free(ctx->origin);
+    g_free(ctx->username);
+    g_free(ctx->password);
+    g_free(ctx);
+}
+
+static void open_password_dialog(PasswordsUi *pui, const char *origin, const char *username,
+                                 const char *password);
+
+static void on_password_edit(GtkButton *button, gpointer data) {
+    (void)button;
+    LoginCtx *ctx = data;
+    open_password_dialog(ctx->pui, ctx->origin, ctx->username, ctx->password);
+}
+
+typedef struct {
+    PasswordsUi *pui;
+    GtkWidget *window;
+    char *origin;
+    char *username;
+} DeleteCtx;
+
+static void delete_ctx_free(gpointer data) {
+    DeleteCtx *ctx = data;
+    if (ctx == NULL) return;
+    g_free(ctx->origin);
+    g_free(ctx->username);
+    g_free(ctx);
+}
+
+static void on_delete_password_confirm(GtkButton *button, gpointer data) {
+    (void)button;
+    DeleteCtx *ctx = data;
+    PasswordsUi *pui = ctx->pui;
+    gboolean ok = secrets_remove(pui->ui->app->secrets, ctx->origin, ctx->username);
+    passwords_ui_reload(pui);
+    char *msg = g_strdup_printf(ok ? "Deleted password for %s" : "Could not delete password for %s",
+                                ctx->origin);
+    password_toast(pui, msg);
+    g_free(msg);
+    gtk_window_destroy(GTK_WINDOW(ctx->window));
+}
+
+static void on_password_delete(GtkButton *button, gpointer data) {
+    (void)button;
+    LoginCtx *src = data;
+    PasswordsUi *pui = src->pui;
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), "Delete Password");
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(pui->ui->window));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 400, -1);
+    gtk_window_set_resizable(GTK_WINDOW(win), FALSE);
+
+    DeleteCtx *ctx = g_new0(DeleteCtx, 1);
+    ctx->pui = pui;
+    ctx->window = win;
+    ctx->origin = g_strdup(src->origin);
+    ctx->username = g_strdup(src->username);
+    g_object_set_data_full(G_OBJECT(win), "delete-ctx", ctx, delete_ctx_free);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_add_css_class(box, "settings-box");
+    char *question = src->username && src->username[0]
+                         ? g_strdup_printf("Delete the saved password for %s @ %s?", src->username,
+                                           src->origin)
+                         : g_strdup_printf("Delete the saved password for %s?", src->origin);
+    GtkWidget *label = gtk_label_new(question);
+    g_free(question);
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_box_append(GTK_BOX(box), label);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy), win);
+    GtkWidget *del = gtk_button_new_with_label("Delete");
+    gtk_widget_add_css_class(del, "destructive-action");
+    g_signal_connect(del, "clicked", G_CALLBACK(on_delete_password_confirm), ctx);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), del);
+    gtk_box_append(GTK_BOX(box), buttons);
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+static GtkWidget *password_row_new(PasswordsUi *pui, Credential *cred) {
+    GtkWidget *row = gtk_list_box_row_new();
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), FALSE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(box, "password-row");
+
+    GtkWidget *info = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+    gtk_widget_set_hexpand(info, TRUE);
+    GtkWidget *site = gtk_label_new(cred->origin ? cred->origin : "");
+    gtk_label_set_xalign(GTK_LABEL(site), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(site), PANGO_ELLIPSIZE_END);
+    gtk_widget_add_css_class(site, "password-site");
+    GtkWidget *user = gtk_label_new(cred->username && cred->username[0] ? cred->username : "-");
+    gtk_label_set_xalign(GTK_LABEL(user), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(user), PANGO_ELLIPSIZE_END);
+    gtk_widget_add_css_class(user, "password-user");
+    gtk_box_append(GTK_BOX(info), site);
+    gtk_box_append(GTK_BOX(info), user);
+    gtk_box_append(GTK_BOX(box), info);
+
+    GtkWidget *value = gtk_label_new(PASSWORD_MASK);
+    gtk_label_set_xalign(GTK_LABEL(value), 1.0f);
+    gtk_widget_add_css_class(value, "password-value");
+    gtk_box_append(GTK_BOX(box), value);
+
+    GtkWidget *show = gtk_button_new_with_label("Show");
+    gtk_widget_add_css_class(show, "password-action");
+    RevealCtx *reveal = g_new0(RevealCtx, 1);
+    reveal->value = GTK_LABEL(value);
+    reveal->toggle = show;
+    reveal->password = g_strdup(cred->password ? cred->password : "");
+    g_object_set_data_full(G_OBJECT(show), "reveal-ctx", reveal, reveal_ctx_free);
+    g_signal_connect(show, "clicked", G_CALLBACK(on_password_reveal), reveal);
+    gtk_box_append(GTK_BOX(box), show);
+
+    GtkWidget *copy = gtk_button_new_with_label("Copy");
+    gtk_widget_add_css_class(copy, "password-action");
+    CopyCtx *cc = g_new0(CopyCtx, 1);
+    cc->pui = pui;
+    cc->origin = g_strdup(cred->origin ? cred->origin : "");
+    cc->password = g_strdup(cred->password ? cred->password : "");
+    g_object_set_data_full(G_OBJECT(copy), "copy-ctx", cc, copy_ctx_free);
+    g_signal_connect(copy, "clicked", G_CALLBACK(on_password_copy), cc);
+    gtk_box_append(GTK_BOX(box), copy);
+
+    GtkWidget *edit = gtk_button_new_with_label("Edit");
+    gtk_widget_add_css_class(edit, "password-action");
+    LoginCtx *ec = g_new0(LoginCtx, 1);
+    ec->pui = pui;
+    ec->origin = g_strdup(cred->origin ? cred->origin : "");
+    ec->username = g_strdup(cred->username ? cred->username : "");
+    ec->password = g_strdup(cred->password ? cred->password : "");
+    g_object_set_data_full(G_OBJECT(edit), "edit-ctx", ec, login_ctx_free);
+    g_signal_connect(edit, "clicked", G_CALLBACK(on_password_edit), ec);
+    gtk_box_append(GTK_BOX(box), edit);
+
+    GtkWidget *del = gtk_button_new_with_label("Delete");
+    gtk_widget_add_css_class(del, "password-action");
+    gtk_widget_add_css_class(del, "password-delete");
+    LoginCtx *dc = g_new0(LoginCtx, 1);
+    dc->pui = pui;
+    dc->origin = g_strdup(cred->origin ? cred->origin : "");
+    dc->username = g_strdup(cred->username ? cred->username : "");
+    g_object_set_data_full(G_OBJECT(del), "delete-ctx", dc, login_ctx_free);
+    g_signal_connect(del, "clicked", G_CALLBACK(on_password_delete), dc);
+    gtk_box_append(GTK_BOX(box), del);
+
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+    return row;
+}
+
+static void passwords_ui_rebuild(PasswordsUi *pui) {
+    if (pui == NULL || pui->list == NULL) return;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(pui->list)) != NULL) {
+        gtk_list_box_remove(GTK_LIST_BOX(pui->list), child);
+    }
+    const char *query = pui->search ? gtk_editable_get_text(GTK_EDITABLE(pui->search)) : "";
+    guint total = pui->creds ? pui->creds->len : 0;
+    guint shown = 0;
+    for (guint i = 0; i < total; i++) {
+        Credential *cred = g_ptr_array_index(pui->creds, i);
+        if (!password_login_matches(cred->origin, cred->username, query)) continue;
+        gtk_list_box_append(GTK_LIST_BOX(pui->list), password_row_new(pui, cred));
+        shown++;
+    }
+    if (shown == 0) {
+        GtkWidget *empty = gtk_label_new(total == 0 ? "No saved logins yet." : "No logins match your search.");
+        gtk_widget_add_css_class(empty, "password-empty");
+        gtk_list_box_append(GTK_LIST_BOX(pui->list), empty);
+    }
+    if (pui->count != NULL) {
+        char *msg = NULL;
+        if (query && query[0]) {
+            msg = g_strdup_printf("Showing %u of %u saved logins", shown, total);
+        } else {
+            msg = g_strdup_printf("%u saved %s", total, total == 1 ? "login" : "logins");
+        }
+        gtk_label_set_text(GTK_LABEL(pui->count), msg);
+        g_free(msg);
+    }
+}
+
+static void passwords_ui_reload(PasswordsUi *pui) {
+    if (pui == NULL) return;
+    if (pui->creds != NULL) {
+        secrets_credentials_free(pui->creds);
+        pui->creds = NULL;
+    }
+    pui->creds = secrets_list_all(pui->ui->app->secrets);
+    g_ptr_array_sort(pui->creds, credential_compare);
+    passwords_ui_rebuild(pui);
+}
+
+static void on_password_search_changed(GtkEditable *editable, gpointer data) {
+    (void)editable;
+    passwords_ui_rebuild(data);
+}
+
+// ── add/edit dialog with the generator ─────────────────────────────────────
+
+typedef struct {
+    PasswordsUi *pui;
+    GtkWidget *window;
+    GtkWidget *origin_entry;
+    GtkWidget *user_entry;
+    GtkWidget *pass_entry;
+    GtkWidget *pass_toggle;
+    GtkWidget *length_spin;
+    GtkWidget *lower;
+    GtkWidget *upper;
+    GtkWidget *digits;
+    GtkWidget *symbols;
+    GtkWidget *entropy;
+    GtkWidget *error;
+    char *old_origin;
+    char *old_username;
+    gboolean editing;
+} PasswordDialog;
+
+static void password_dialog_free(gpointer data) {
+    PasswordDialog *d = data;
+    if (d == NULL) return;
+    g_free(d->old_origin);
+    g_free(d->old_username);
+    g_free(d);
+}
+
+static void password_dialog_error(PasswordDialog *d, const char *message) {
+    gtk_label_set_text(GTK_LABEL(d->error), message ? message : "");
+    gtk_widget_set_visible(d->error, message != NULL && message[0] != '\0');
+}
+
+static guint password_dialog_classes(PasswordDialog *d) {
+    guint classes = 0;
+    if (gtk_check_button_get_active(GTK_CHECK_BUTTON(d->lower))) classes |= PW_CHAR_LOWER;
+    if (gtk_check_button_get_active(GTK_CHECK_BUTTON(d->upper))) classes |= PW_CHAR_UPPER;
+    if (gtk_check_button_get_active(GTK_CHECK_BUTTON(d->digits))) classes |= PW_CHAR_DIGITS;
+    if (gtk_check_button_get_active(GTK_CHECK_BUTTON(d->symbols))) classes |= PW_CHAR_SYMBOLS;
+    return classes;
+}
+
+static void password_dialog_update_entropy(PasswordDialog *d) {
+    if (d == NULL || d->entropy == NULL) return;
+    int length = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(d->length_spin));
+    guint classes = password_dialog_classes(d);
+    if (classes == 0) {
+        gtk_label_set_text(GTK_LABEL(d->entropy), "Entropy: pick at least one character class");
+        return;
+    }
+    double bits = password_entropy_bits(length, classes);
+    char *text = g_strdup_printf("Entropy: %.1f bits (%s)", bits, password_strength_label(bits));
+    gtk_label_set_text(GTK_LABEL(d->entropy), text);
+    g_free(text);
+}
+
+static void on_password_gen_changed(GObject *obj, GParamSpec *spec, gpointer data) {
+    (void)obj;
+    (void)spec;
+    password_dialog_update_entropy(data);
+}
+
+static void on_password_generate(GtkButton *button, gpointer data) {
+    (void)button;
+    PasswordDialog *d = data;
+    int length = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(d->length_spin));
+    guint classes = password_dialog_classes(d);
+    char *err = NULL;
+    char *pw = password_generate(length, classes, &err);
+    if (pw == NULL) {
+        password_dialog_error(d, err ? err : "Could not generate a password.");
+        g_free(err);
+        return;
+    }
+    gtk_editable_set_text(GTK_EDITABLE(d->pass_entry), pw);
+    g_free(pw);
+    password_dialog_error(d, NULL);
+    password_dialog_update_entropy(d);
+}
+
+static void on_password_dialog_reveal(GtkButton *button, gpointer data) {
+    PasswordDialog *d = data;
+    gboolean visible = gtk_entry_get_visibility(GTK_ENTRY(d->pass_entry));
+    gtk_entry_set_visibility(GTK_ENTRY(d->pass_entry), !visible);
+    gtk_button_set_label(GTK_BUTTON(d->pass_toggle), visible ? "Show" : "Hide");
+    (void)button;
+}
+
+static void on_password_dialog_save(GtkButton *button, gpointer data) {
+    (void)button;
+    PasswordDialog *d = data;
+    PasswordsUi *pui = d->pui;
+    App *app = pui->ui->app;
+    const char *raw_origin = gtk_editable_get_text(GTK_EDITABLE(d->origin_entry));
+    char *origin = password_origin_from_text(raw_origin);
+    if (origin == NULL) {
+        password_dialog_error(d, "Enter a site such as example.com.");
+        return;
+    }
+    char *username = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(d->user_entry))));
+    const char *password = gtk_editable_get_text(GTK_EDITABLE(d->pass_entry));
+    char *verr = NULL;
+    if (!password_validate(origin, username, password, &verr)) {
+        password_dialog_error(d, verr ? verr : "Invalid login.");
+        g_free(verr);
+        g_free(username);
+        g_free(origin);
+        return;
+    }
+    gboolean ok = secrets_store(app->secrets, origin, username, password);
+    if (!ok) {
+        password_dialog_error(d, "Could not save to the system keyring.");
+        g_free(username);
+        g_free(origin);
+        return;
+    }
+    if (d->editing && d->old_origin != NULL && d->old_username != NULL &&
+        (strcmp(d->old_origin, origin) != 0 || strcmp(d->old_username, username) != 0)) {
+        secrets_remove(app->secrets, d->old_origin, d->old_username);
+    }
+    passwords_ui_reload(pui);
+    char *msg = g_strdup_printf("Saved password for %s", origin);
+    password_toast(pui, msg);
+    g_free(msg);
+    g_free(username);
+    g_free(origin);
+    gtk_window_destroy(GTK_WINDOW(d->window));
+}
+
+static GtkWidget *password_dialog_row(const char *label_text, GtkWidget *control) {
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    GtkWidget *label = gtk_label_new(label_text);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_widget_set_size_request(label, 86, -1);
+    gtk_widget_set_hexpand(control, TRUE);
+    gtk_box_append(GTK_BOX(row), label);
+    gtk_box_append(GTK_BOX(row), control);
+    return row;
+}
+
+static void open_password_dialog(PasswordsUi *pui, const char *origin, const char *username,
+                                 const char *password) {
+    if (pui == NULL) return;
+    GtkWidget *win = gtk_window_new();
+    gboolean editing = origin != NULL;
+    gtk_window_set_title(GTK_WINDOW(win), editing ? "Edit Password" : "Add Password");
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(pui->ui->window));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 480, -1);
+
+    PasswordDialog *d = g_new0(PasswordDialog, 1);
+    d->pui = pui;
+    d->window = win;
+    d->editing = editing;
+    d->old_origin = editing ? g_strdup(origin) : NULL;
+    d->old_username = editing ? g_strdup(username ? username : "") : NULL;
+    g_object_set_data_full(G_OBJECT(win), "password-dialog", d, password_dialog_free);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(box, "settings-box");
+
+    GtkWidget *heading = gtk_label_new(editing ? "Edit saved login" : "Add a saved login");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "heading");
+    gtk_box_append(GTK_BOX(box), heading);
+
+    d->origin_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(d->origin_entry), "example.com or https://example.com/login");
+    gtk_editable_set_text(GTK_EDITABLE(d->origin_entry), origin ? origin : "");
+    gtk_box_append(GTK_BOX(box), password_dialog_row("Site", d->origin_entry));
+
+    d->user_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(d->user_entry), "username or email");
+    gtk_editable_set_text(GTK_EDITABLE(d->user_entry), username ? username : "");
+    gtk_box_append(GTK_BOX(box), password_dialog_row("Username", d->user_entry));
+
+    GtkWidget *pass_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    d->pass_entry = gtk_entry_new();
+    gtk_entry_set_visibility(GTK_ENTRY(d->pass_entry), FALSE);
+    gtk_entry_set_input_purpose(GTK_ENTRY(d->pass_entry), GTK_INPUT_PURPOSE_PASSWORD);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(d->pass_entry), "password");
+    gtk_editable_set_text(GTK_EDITABLE(d->pass_entry), password ? password : "");
+    gtk_widget_set_hexpand(d->pass_entry, TRUE);
+    d->pass_toggle = gtk_button_new_with_label("Show");
+    g_signal_connect(d->pass_toggle, "clicked", G_CALLBACK(on_password_dialog_reveal), d);
+    gtk_box_append(GTK_BOX(pass_row), d->pass_entry);
+    gtk_box_append(GTK_BOX(pass_row), d->pass_toggle);
+    gtk_box_append(GTK_BOX(box), password_dialog_row("Password", pass_row));
+
+    d->error = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(d->error), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(d->error), TRUE);
+    gtk_widget_add_css_class(d->error, "password-error");
+    gtk_widget_set_visible(d->error, FALSE);
+    gtk_box_append(GTK_BOX(box), d->error);
+
+    GtkWidget *sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_box_append(GTK_BOX(box), sep);
+
+    GtkWidget *gen_title = gtk_label_new("Password Generator");
+    gtk_label_set_xalign(GTK_LABEL(gen_title), 0.0f);
+    gtk_widget_add_css_class(gen_title, "heading");
+    gtk_box_append(GTK_BOX(box), gen_title);
+
+    GtkWidget *len_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *len_label = gtk_label_new("Length");
+    d->length_spin = gtk_spin_button_new_with_range(PW_LENGTH_MIN, PW_LENGTH_MAX, 1);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(d->length_spin), 16);
+    g_signal_connect(d->length_spin, "value-changed", G_CALLBACK(on_password_gen_changed), d);
+    gtk_box_append(GTK_BOX(len_row), len_label);
+    gtk_box_append(GTK_BOX(len_row), d->length_spin);
+    gtk_box_append(GTK_BOX(box), len_row);
+
+    GtkWidget *checks = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    d->lower = gtk_check_button_new_with_label("a-z");
+    d->upper = gtk_check_button_new_with_label("A-Z");
+    d->digits = gtk_check_button_new_with_label("0-9");
+    d->symbols = gtk_check_button_new_with_label("!@#");
+    GtkWidget *check_list[] = {d->lower, d->upper, d->digits, d->symbols};
+    for (gsize i = 0; i < G_N_ELEMENTS(check_list); i++) {
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(check_list[i]), TRUE);
+        g_signal_connect(check_list[i], "toggled", G_CALLBACK(on_password_gen_changed), d);
+        gtk_box_append(GTK_BOX(checks), check_list[i]);
+    }
+    gtk_box_append(GTK_BOX(box), checks);
+
+    d->entropy = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(d->entropy), 0.0f);
+    gtk_widget_add_css_class(d->entropy, "hint");
+    gtk_box_append(GTK_BOX(box), d->entropy);
+
+    GtkWidget *gen_button = gtk_button_new_with_label("Generate Password");
+    gtk_widget_set_halign(gen_button, GTK_ALIGN_START);
+    g_signal_connect(gen_button, "clicked", G_CALLBACK(on_password_generate), d);
+    gtk_box_append(GTK_BOX(box), gen_button);
+    password_dialog_update_entropy(d);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    gtk_widget_set_margin_top(buttons, 6);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy), win);
+    GtkWidget *save = gtk_button_new_with_label("Save");
+    gtk_widget_add_css_class(save, "suggested-action");
+    g_signal_connect(save, "clicked", G_CALLBACK(on_password_dialog_save), d);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), save);
+    gtk_box_append(GTK_BOX(box), buttons);
+
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_window_present(GTK_WINDOW(win));
+    gtk_widget_grab_focus(d->origin_entry);
+}
+
+// ── CSV import ──────────────────────────────────────────────────────────────
+
+static void show_password_message(PasswordsUi *pui, const char *title, const char *message) {
+    if (pui == NULL) return;
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), title);
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(pui->ui->window));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 520, -1);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(box, "settings-box");
+    GtkWidget *label = gtk_label_new(message ? message : "");
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 320);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), label);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    gtk_box_append(GTK_BOX(box), scroll);
+    GtkWidget *close = gtk_button_new_with_label("Close");
+    gtk_widget_set_halign(close, GTK_ALIGN_END);
+    g_signal_connect_swapped(close, "clicked", G_CALLBACK(gtk_window_destroy), win);
+    gtk_box_append(GTK_BOX(box), close);
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+typedef struct {
+    PasswordsUi *pui;
+    GtkWidget *window;
+    gulong destroy_handler;
+} ImportCtx;
+
+static void on_import_settings_destroyed(GtkWidget *widget, gpointer data) {
+    (void)widget;
+    ImportCtx *ctx = data;
+    ctx->pui = NULL;
+    ctx->window = NULL;
+    ctx->destroy_handler = 0;
+}
+
+static void on_import_passwords_file(GObject *source, GAsyncResult *res, gpointer data) {
+    ImportCtx *ctx = data;
+    GError *error = NULL;
+    GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), res, &error);
+    PasswordsUi *pui = ctx->pui;
+    if (pui != NULL && ctx->window != NULL && ctx->destroy_handler != 0) {
+        g_signal_handler_disconnect(ctx->window, ctx->destroy_handler);
+    }
+    g_free(ctx);
+    if (error != NULL) {
+        g_error_free(error);
+        if (file != NULL) g_object_unref(file);
+        return;
+    }
+    if (file == NULL) return;
+    if (pui == NULL) {
+        g_object_unref(file);
+        return;
+    }
+    char *path = g_file_get_path(file);
+    g_object_unref(file);
+    if (path == NULL) return;
+
+    char *text = NULL;
+    gsize len = 0;
+    GError *read_error = NULL;
+    if (!g_file_get_contents(path, &text, &len, &read_error)) {
+        char *msg = g_strdup_printf("Could not read %s: %s", path, read_error ? read_error->message : "error");
+        show_password_message(pui, "Import Passwords", msg);
+        g_free(msg);
+        if (read_error) g_error_free(read_error);
+        g_free(path);
+        return;
+    }
+    g_free(path);
+
+    PasswordImport *import = password_import_csv(text);
+    g_free(text);
+    int imported = 0;
+    int failed_store = 0;
+    for (guint i = 0; i < import->credentials->len; i++) {
+        ImportedCredential *c = g_ptr_array_index(import->credentials, i);
+        if (secrets_store(pui->ui->app->secrets, c->origin, c->username, c->password)) imported++;
+        else failed_store++;
+    }
+
+    GString *msg = g_string_new(NULL);
+    g_string_append_printf(msg, "Imported %d of %d saved %s.\n", imported, import->rows,
+                           import->rows == 1 ? "login" : "logins");
+    if (failed_store > 0) {
+        g_string_append_printf(msg, "Could not store %d in the system keyring.\n", failed_store);
+    }
+    if (import->errors->len > 0) {
+        g_string_append_printf(msg, "\nSkipped %u %s:\n", import->errors->len,
+                               import->errors->len == 1 ? "row" : "rows");
+        guint limit = MIN(import->errors->len, 50u);
+        for (guint i = 0; i < limit; i++) {
+            PasswordImportError *e = g_ptr_array_index(import->errors, i);
+            g_string_append_printf(msg, "Line %d: %s\n", e->line, e->message);
+        }
+        if (import->errors->len > limit) {
+            g_string_append_printf(msg, "... and %u more.\n", import->errors->len - limit);
+        }
+    }
+    if (imported > 0) {
+        passwords_ui_reload(pui);
+        char *toast = g_strdup_printf("Imported %d %s", imported, imported == 1 ? "password" : "passwords");
+        password_toast(pui, toast);
+        g_free(toast);
+    }
+    show_password_message(pui, "Import Passwords", msg->str);
+    g_string_free(msg, TRUE);
+    password_import_free(import);
+}
+
+static void start_password_import(PasswordsUi *pui) {
+    if (pui == NULL) return;
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Import Passwords (CSV)");
+    ImportCtx *ctx = g_new0(ImportCtx, 1);
+    ctx->pui = pui;
+    ctx->window = pui->ui->window;
+    ctx->destroy_handler =
+        g_signal_connect(ctx->window, "destroy", G_CALLBACK(on_import_settings_destroyed), ctx);
+    gtk_file_dialog_open(dialog, GTK_WINDOW(pui->ui->window), NULL, on_import_passwords_file, ctx);
+    g_object_unref(dialog);
+}
+
+static void on_add_password_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    open_password_dialog(data, NULL, NULL, NULL);
+}
+
+static void on_import_passwords_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    start_password_import(data);
+}
+
+static GtkWidget *build_passwords_page(SettingsUi *ui) {
+    PasswordsUi *pui = g_new0(PasswordsUi, 1);
+    pui->ui = ui;
+    ui->passwords = pui;
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_add_css_class(box, "settings-box");
+    pui->page = box;
+
+    GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    pui->search = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(pui->search), "Search saved logins");
+    gtk_widget_set_hexpand(pui->search, TRUE);
+    g_signal_connect(pui->search, "changed", G_CALLBACK(on_password_search_changed), pui);
+    gtk_box_append(GTK_BOX(toolbar), pui->search);
+
+    GtkWidget *add = gtk_button_new_with_label("Add Password...");
+    g_signal_connect(add, "clicked", G_CALLBACK(on_add_password_clicked), pui);
+    gtk_box_append(GTK_BOX(toolbar), add);
+
+    GtkWidget *import = gtk_button_new_with_label("Import CSV...");
+    g_signal_connect(import, "clicked", G_CALLBACK(on_import_passwords_clicked), pui);
+    gtk_box_append(GTK_BOX(toolbar), import);
+    gtk_box_append(GTK_BOX(box), toolbar);
+
+    pui->toast = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(pui->toast), 0.0f);
+    gtk_widget_add_css_class(pui->toast, "password-toast");
+    gtk_widget_set_visible(pui->toast, FALSE);
+    gtk_box_append(GTK_BOX(box), pui->toast);
+
+    pui->count = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(pui->count), 0.0f);
+    gtk_widget_add_css_class(pui->count, "hint");
+    gtk_box_append(GTK_BOX(box), pui->count);
+
+    pui->list = gtk_list_box_new();
+    gtk_widget_add_css_class(pui->list, "password-list");
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(pui->list), GTK_SELECTION_NONE);
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), pui->list);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    gtk_box_append(GTK_BOX(box), scroll);
+
+    passwords_ui_reload(pui);
+    return box;
+}
+
 static void open_settings(App *app) {
     if (app->settings_window) {
         gtk_window_present(GTK_WINDOW(app->settings_window));
@@ -5003,7 +5770,7 @@ static void open_settings(App *app) {
     gtk_window_set_title(GTK_WINDOW(dlg), "Settings");
     gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(app->window));
     gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
-    gtk_window_set_default_size(GTK_WINDOW(dlg), 540, 640);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 700, 700);
     g_signal_connect(dlg, "destroy", G_CALLBACK(on_settings_closed), app);
 
     SettingsUi *ui = g_new0(SettingsUi, 1);
@@ -5027,6 +5794,7 @@ static void open_settings(App *app) {
     gtk_stack_add_titled(GTK_STACK(stack), build_bookmarks_page(app), "bookmarks", "Bookmarks");
     gtk_stack_add_titled(GTK_STACK(stack), build_keyboard_page(ui), "keyboard", "Keyboard & Mouse");
     gtk_stack_add_titled(GTK_STACK(stack), build_sites_page(ui), "sites", "Site permissions");
+    gtk_stack_add_titled(GTK_STACK(stack), build_passwords_page(ui), "passwords", "Passwords");
     gtk_box_append(GTK_BOX(outer), stack);
 
     GtkWidget *close = gtk_button_new_with_label("Close");
