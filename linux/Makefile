@@ -73,7 +73,7 @@ CFLAGS ?= -O2 -g
 ALL_CFLAGS := $(CFLAGS) $(WARN) $(INCLUDES) $(GLIB_CFLAGS)
 
 RESOURCES := $(BUILD)/resources.c
-CORE := src/address.c src/history.c src/settings.c src/bookmarks.c src/session.c src/hides.c src/importer.c src/secrets.c src/password_tools.c src/internal.c src/zoom.c src/privacy.c src/downloads.c src/sites.c src/menu.c src/shortcuts.c src/filters.c src/adblock.c src/suggest.c src/main.c
+CORE := src/address.c src/history.c src/settings.c src/bookmarks.c src/session.c src/hides.c src/importer.c src/devmode.c src/secrets.c src/password_tools.c src/internal.c src/zoom.c src/privacy.c src/downloads.c src/sites.c src/menu.c src/shortcuts.c src/filters.c src/adblock.c src/suggest.c src/main.c
 OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE)) $(BUILD)/resources.o
 
 .PHONY: all test run clean
@@ -84,7 +84,7 @@ all: search.bin
 search.bin: $(OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $(OBJS) $(LIBS)
 
-$(BUILD)/%.o: src/%.c src/address.h src/history.h src/settings.h src/bookmarks.h src/session.h src/hides.h src/importer.h src/secrets.h src/password_tools.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h src/sites.h src/filters.h src/adblock.h src/suggest.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/address.h src/history.h src/settings.h src/bookmarks.h src/session.h src/hides.h src/importer.h src/devmode.h src/secrets.h src/password_tools.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h src/sites.h src/filters.h src/adblock.h src/suggest.h | $(BUILD)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 
 $(RESOURCES): $(wildcard data/*) | $(BUILD)
@@ -125,6 +125,9 @@ $(BUILD)/test_importer: tests/test_importer.c src/importer.c src/importer.h | $(
 $(BUILD)/test_password_tools: tests/test_password_tools.c src/password_tools.c src/password_tools.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_password_tools.c src/password_tools.c -lglib-2.0 -lm
 
+$(BUILD)/test_devmode: tests/test_devmode.c src/devmode.c src/devmode.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_devmode.c src/devmode.c -lglib-2.0
+
 $(BUILD)/test_internal: tests/test_internal.c src/internal.c src/internal.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_internal.c src/internal.c -lglib-2.0
 
@@ -152,7 +155,7 @@ $(BUILD)/test_suggest: tests/test_suggest.c src/suggest.c src/suggest.h src/addr
 $(BUILD)/test_privacy: tests/test_privacy.c src/privacy.c src/privacy.h src/history.c src/history.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_privacy.c src/privacy.c src/history.c -lglib-2.0
 
-test: $(BUILD)/test_address $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_hides $(BUILD)/test_sites $(BUILD)/test_importer $(BUILD)/test_password_tools $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_downloads $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_filters $(BUILD)/test_adblock $(BUILD)/test_suggest $(BUILD)/test_privacy
+test: $(BUILD)/test_address $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_hides $(BUILD)/test_sites $(BUILD)/test_importer $(BUILD)/test_password_tools $(BUILD)/test_devmode $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_downloads $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_filters $(BUILD)/test_adblock $(BUILD)/test_suggest $(BUILD)/test_privacy
 	$(BUILD)/test_address
 	$(BUILD)/test_history
 	$(BUILD)/test_settings
@@ -162,6 +165,7 @@ test: $(BUILD)/test_address $(BUILD)/test_history $(BUILD)/test_settings $(BUILD
 	$(BUILD)/test_sites
 	$(BUILD)/test_importer
 	$(BUILD)/test_password_tools
+	$(BUILD)/test_devmode
 	$(BUILD)/test_internal
 	$(BUILD)/test_zoom
 	$(BUILD)/test_downloads

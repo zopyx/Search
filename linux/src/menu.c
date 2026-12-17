@@ -12,7 +12,7 @@ static const MenuItem menu_table[] = {
     { MENU_FILE, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_FILE, "open-address", "Open Address…", "<Control>l", MENU_ITEM_ACTION, NULL },
     { MENU_FILE, "open-file", "Open File…", "<Control>o", MENU_ITEM_ACTION, NULL },
-    { MENU_FILE, "import-bookmarks", "Import Bookmarks…", "<Control><Shift>i", MENU_ITEM_ACTION, NULL },
+    { MENU_FILE, "import-bookmarks", "Import Bookmarks…", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_FILE, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_FILE, "close-tab", "Close Tab", "<Control>w", MENU_ITEM_ACTION, NULL },
     { MENU_FILE, "close-window", "Close Window", "<Control><Shift>w", MENU_ITEM_ACTION, NULL },
@@ -50,6 +50,11 @@ static const MenuItem menu_table[] = {
     { MENU_VIEW, "hide-elements", "Hide Elements…", "<Control><Shift>h", MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, "hidden-on-site", "Hidden on This Site…", "<Control><Shift>u", MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, "site-settings", "Site Settings…", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
+    { MENU_VIEW, "web-inspector", "Web Inspector", "<Control><Shift>i", MENU_ITEM_ACTION, NULL },
+    { MENU_VIEW, "javascript-console", "JavaScript Console", "<Control><Shift>j", MENU_ITEM_ACTION, NULL },
+    { MENU_VIEW, "inspect-element", "Inspect Element", "<Control><Alt>c", MENU_ITEM_ACTION, NULL },
+    { MENU_VIEW, "developer-mode", "Developer Mode", "<Control><Alt><Shift>i", MENU_ITEM_CHECK, NULL },
     { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_VIEW, "full-screen", "Full Screen", "F11", MENU_ITEM_CHECK, NULL },
     { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
@@ -201,6 +206,10 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
     if (strcmp(a, "bookmark-this-page") == 0 || strcmp(a, "hidden-on-site") == 0)
         return is_web(ctx) && !ctx->private_tab;
     if (strcmp(a, "find-next") == 0 || strcmp(a, "find-previous") == 0) return is_web(ctx) && ctx->find_open;
+    if (strcmp(a, "web-inspector") == 0 || strcmp(a, "javascript-console") == 0 ||
+        strcmp(a, "inspect-element") == 0)
+        return ctx->has_tab && ctx->inspector_available;
+    if (strcmp(a, "developer-mode") == 0) return is_web(ctx);
     if (strcmp(a, "zoom-in") == 0 || strcmp(a, "zoom-out") == 0 || strcmp(a, "actual-size") == 0 ||
         strcmp(a, "reload") == 0)
         return ctx->has_tab;
@@ -228,6 +237,7 @@ gboolean menu_item_checked(const MenuItem *item, const MenuContext *ctx) {
     if (strcmp(a, "restore-session") == 0) return ctx->restore_session;
     if (strcmp(a, "full-screen") == 0) return ctx->full_screen;
     if (strcmp(a, "reader") == 0) return ctx->reader;
+    if (strcmp(a, "developer-mode") == 0) return ctx->developer_mode;
     if (strcmp(a, "bookmark-this-page") == 0) return ctx->bookmarked;
     if (strcmp(a, "show-bookmarks") == 0) return ctx->panel_bookmarks;
     if (strcmp(a, "bookmarks-bar") == 0) return ctx->bookmarks_bar;

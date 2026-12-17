@@ -144,7 +144,8 @@ so the frame is rebuilt in GTK.
   page draws (plus live right away). Esc leaves the picker.
 - **Import bookmarks** (`Ctrl+Shift+I`): reads another browser's HTML export
   (Chrome, Firefox, Safari, Arc), keeps its folder hierarchy, adds the links
-  and opens the bookmarks panel.
+  and opens the bookmarks panel. (`Ctrl+Shift+I` also opens the Web
+  Inspector; reassign either key in Settings › Keyboard & Mouse › Shortcuts.)
 - **Tab groups**: right-click a tab → **New Group**; the group gets a header in
   the column, click it to collapse or expand, right-click the header to rename
   or delete. Groups persist in the session.
@@ -157,9 +158,24 @@ so the frame is rebuilt in GTK.
   `Ctrl+Alt+Shift+N` separates all pane tabs again; `Ctrl+W` closes the focused
   pane and leaves the split when fewer than two panes remain. Right-click a tab
   in a split for **Remove from Split View** / **Separate Split Tabs**.
+- **Web Inspector / Developer Mode**: WebKitGTK's Web Inspector is on by default
+  (**Settings › Developer › Web Inspector**, stored in `settings.ini`):
+  WebKit developer extras are enabled on every page, so **Inspect Element** is
+  on every page's right-click menu — on links (after Search's link entries and
+  a separator) and on any element or page content, as on the Mac. **View › Web
+  Inspector** (`Ctrl+Shift+I`) toggles it, **View › Inspect Element**
+  (`Ctrl+Alt+C`) opens it, and **View › JavaScript Console** (`Ctrl+Shift+J`)
+  opens the inspector for the console. **View › Developer Mode**
+  (`Ctrl+Alt+Shift+I`) switches Developer Mode per site, remembered in
+  `~/.config/search-linux/devmode.ini`; local sites (`localhost`, `127.0.0.0/8`,
+  `::1`, `.localhost`, `.test`) start in Developer Mode unless the setting in
+  Settings › Developer turns that off. The same page shows WebKitGTK version,
+  default user agent and the active site's Developer Mode state.
 - **Link menu** (right-click a link): **Open Link in New Tab**, **Open Link in
-  Private Tab**, **Open Link in Split View**, **Copy Link Address**; elsewhere
-  the WebKit default page menu (Back/Forward/Stop/Reload) appears.
+  Private Tab**, **Open Link in Split View**, **Copy Link Address**, then a
+  separator and **Inspect Element**; elsewhere the WebKit page menu (Back/
+  Forward/Stop/Reload, …) appears with **Inspect Element** on any page
+  right-click.
 - **Private tabs**: `Ctrl+Shift+N`, File › New Private Tab, or `⊘ New private
   tab` under the tab list; right-click a tab for **Duplicate in Private Tab**,
   and a bookmark, history entry or pin for **Open in Private Tab**. A private
@@ -187,7 +203,7 @@ so the frame is rebuilt in GTK.
   Settings toggle applies.
 - **Addresses on the command line**: `./search heise.de spiegel.de` opens them
   as tabs (also how a link from another program gets here).
-- **Settings** (`Ctrl+,`), seven pages: *General* — search engine (Google,
+- **Settings** (`Ctrl+,`), eight pages: *General* — search engine (Google,
   DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
   (system/light/dark), ad blocking, session restore, live search suggestions
   (off), proxy (empty follows the
@@ -202,7 +218,11 @@ so the frame is rebuilt in GTK.
   the **space number keys** option and the **link peek modifier**; *Site
   permissions* — every host with saved permission decisions or a tracker
   exception, with a summary and **Reset** to remove its site settings;
-  *Passwords* — the password manager (see below).
+  *Passwords* — the password manager (see below); *Developer* — **Web
+  Inspector** (developer extras + Inspect Element everywhere), **Developer
+  Mode on local sites**, and diagnostics (WebKitGTK version, default
+  User-Agent, active site's Developer Mode). All persist in
+  `~/.config/search-linux/settings.ini`.
 - **Keyboard shortcuts** (`src/shortcuts.c`): every default of the Mac app,
   mapped to Linux (`⌘` → `Ctrl`, `⌥` → `Alt`), shown in the menus and listed
   under Help › Keyboard Shortcuts. Settings › Keyboard & Mouse › Shortcuts
@@ -274,7 +294,10 @@ Settings › Keyboard & Mouse › Shortcuts (stored in
 | `Ctrl+Shift+M` | Show or hide the bookmarks bar |
 | `Ctrl+Shift+H` | Hide an element on this site for good (click it, Esc cancels) |
 | `Ctrl+Shift+U` | Hidden on This Site… — list what is hidden here, Show Again |
-| `Ctrl+Shift+I` | Import bookmarks from an HTML export |
+| `Ctrl+Shift+I` | Web Inspector (toggle) |
+| `Ctrl+Shift+J` | JavaScript Console (opens the inspector) |
+| `Ctrl+Alt+C` | Inspect Element (opens the inspector) |
+| `Ctrl+Alt+Shift+I` | Developer Mode for this site |
 | `Ctrl+S` / `Ctrl+Shift+S` | Hide the sidebar / show the sidebar |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
 | `Ctrl+Alt+N` | Split / add the active tab to a split view |
@@ -336,6 +359,7 @@ WebKit libraries to the helpers.
 | `src/bookmarks.c` | Bookmarks key file, folders, ordering, sort, HTML/INI export |
 | `src/settings.c` | Settings key file, search engines (`Engine.swift`) |
 | `src/filters.c` | Custom filter list, Adblock-subset parser and WebKit rule compiler |
+| `src/devmode.c` | Developer Mode per site: local-host rules, `devmode.ini` |
 | `src/privacy.c` | Clear-browsing-data time ranges and history clearing |
 | `src/shortcuts.c` | Shortcut table (defaults from the menu), combo parser, conflicts, `shortcuts.ini` |
 | `src/privacy.c` | What a private tab keeps and what it leaves alone (persistence boundaries) |
@@ -361,6 +385,12 @@ WebKit libraries to the helpers.
 ## Still to port
 
 - Passkeys (WebAuthn) and one-time codes from authenticators.
+- WebKitGTK's public Web Inspector API exposes only show/close/attach/detach:
+  the JavaScript Console key opens the inspector without focusing Console, and
+  View › Inspect Element opens the inspector (element picking from the menu is
+  not exposed); right-click Inspect Element inspects the clicked element.
+  Inspector colour skinning (Chrome/dark colours) and the floating Dev Mode
+  bar are not ported; the Developer Mode setting and per-site state are.
 - Spaces import (from another Search profile).
 - Picture-in-picture, page translation, theme wallpapers.
 - Settings and spaces as internal pages (Settings is a dialog, spaces are

@@ -152,6 +152,7 @@ int main(void) {
     expect_default(s, "reopen-tab", "Ctrl+Shift+T");
     expect_default(s, "open-address", "Ctrl+L");
     expect_default(s, "open-file", "Ctrl+O");
+    expect_default(s, "import-bookmarks", "");
     expect_default(s, "close-tab", "Ctrl+W");
     expect_default(s, "close-window", "Ctrl+Shift+W");
     expect_default(s, "print", "Ctrl+P");
@@ -173,6 +174,10 @@ int main(void) {
     expect_default(s, "reader", "Ctrl+Shift+R");
     expect_default(s, "hide-elements", "Ctrl+Shift+H");
     expect_default(s, "hidden-on-site", "Ctrl+Shift+U");
+    expect_default(s, "web-inspector", "Ctrl+Shift+I");
+    expect_default(s, "javascript-console", "Ctrl+Shift+J");
+    expect_default(s, "inspect-element", "Ctrl+Alt+C");
+    expect_default(s, "developer-mode", "Ctrl+Alt+Shift+I");
     expect_default(s, "full-screen", "F11");
     expect_default(s, "split-view", "Ctrl+Alt+N");
     expect_default(s, "separate-split", "Ctrl+Alt+Shift+N");

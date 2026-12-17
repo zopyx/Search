@@ -33,6 +33,8 @@ typedef struct {
     gboolean block_popups;    // stop script-opened popups (on by default)
     gboolean custom_filters;  // apply the person's own filter rules (on)
     gboolean suggest;         // live suggestions from the search engine (off by default)
+    gboolean web_inspector;   // WebKit developer extras: Inspect Element everywhere (on)
+    gboolean developer_local; // Developer Mode on local sites by itself (on)
     Theme theme;
     char *proxy; // "http://host:port", empty for the system's own
     // Downloads (Settings › General › Downloads, and the downloads panel).

@@ -69,6 +69,8 @@ Settings *settings_open(const char *path) {
     s->block_popups = TRUE;
     s->custom_filters = TRUE;
     s->suggest = FALSE;
+    s->web_inspector = TRUE;
+    s->developer_local = TRUE;
     s->theme = THEME_SYSTEM;
     s->proxy = g_strdup("");
     s->warn_download_duplicates = TRUE;
@@ -137,6 +139,12 @@ Settings *settings_open(const char *path) {
         b = g_key_file_get_boolean(file, "general", "suggestions", &e);
         if (e) g_clear_error(&e);
         else s->suggest = b;
+        b = g_key_file_get_boolean(file, "general", "web-inspector", &e);
+        if (e) g_clear_error(&e);
+        else s->web_inspector = b;
+        b = g_key_file_get_boolean(file, "general", "developer-local", &e);
+        if (e) g_clear_error(&e);
+        else s->developer_local = b;
     }
     if (error) g_error_free(error);
     g_key_file_free(file);
@@ -162,6 +170,8 @@ void settings_save(Settings *s) {
     g_key_file_set_boolean(file, "general", "block-popups", s->block_popups);
     g_key_file_set_boolean(file, "general", "custom-filters", s->custom_filters);
     g_key_file_set_boolean(file, "general", "suggestions", s->suggest);
+    g_key_file_set_boolean(file, "general", "web-inspector", s->web_inspector);
+    g_key_file_set_boolean(file, "general", "developer-local", s->developer_local);
     gsize len = 0;
     char *data = g_key_file_to_data(file, &len, NULL);
     char *dir = g_path_get_dirname(s->path);
