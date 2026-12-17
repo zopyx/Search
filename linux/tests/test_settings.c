@@ -66,6 +66,8 @@ int main(void) {
     EXPECT(s->ai_enabled == FALSE, "AI off by default");
     EXPECT(g_strcmp0(s->ai_endpoint, AI_DEFAULT_ENDPOINT) == 0, "default AI endpoint");
     EXPECT(g_strcmp0(s->ai_model, AI_DEFAULT_MODEL) == 0, "default AI model");
+    EXPECT(s->check_for_updates == TRUE, "update checks on by default");
+    EXPECT(s->update_interval_hours == 24, "default update interval 24 hours");
 
     s->engine = ENGINE_DUCKDUCKGO;
     s->block_ads = FALSE;
@@ -121,6 +123,8 @@ int main(void) {
     s->ai_endpoint = g_strdup("https://api.example.com/v1");
     g_free(s->ai_model);
     s->ai_model = g_strdup("example-model");
+    s->check_for_updates = FALSE;
+    s->update_interval_hours = 6;
     settings_save(s);
     settings_free(s);
 
@@ -173,6 +177,8 @@ int main(void) {
     EXPECT(again->ai_enabled == TRUE, "AI toggle saved");
     EXPECT(g_strcmp0(again->ai_endpoint, "https://api.example.com/v1") == 0, "AI endpoint saved");
     EXPECT(g_strcmp0(again->ai_model, "example-model") == 0, "AI model saved");
+    EXPECT(again->check_for_updates == FALSE, "update check setting saved");
+    EXPECT(again->update_interval_hours == 6, "update interval saved");
     settings_free(again);
 
     // A partial settings file keeps the defaults for the missing keys and

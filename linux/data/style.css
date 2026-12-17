@@ -399,6 +399,14 @@ row.tab-group > box { padding: 0 8px; }
 .light .fillbar-close { color: #8c8c8c; }
 .dark .fillbar-close { color: #949494; }
 
+/* Update-available notice: a quiet pill at the bottom of the page */
+.updatebar { padding: 6px 12px; border-radius: 999px; }
+.updatebar .fillbar-label { font-size: 13px; font-weight: 500; }
+.light .updatebar { border-color: #d9d9d9; }
+.light .updatebar .fillbar-label { color: #4a4a4a; }
+.dark .updatebar { border-color: #3d3d3d; }
+.dark .updatebar .fillbar-label { color: #c8c8c8; }
+
 /* Site card: the info button beside the field and the per-site dialog */
 .site-card-button {
   border: none; box-shadow: none; background: transparent;

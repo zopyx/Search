@@ -151,6 +151,7 @@ static const MenuItem menu_table[] = {
     { MENU_HELP, "whats-new", "What's New…", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_HELP, "welcome", "Welcome to Search…", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_HELP, "shortcuts", "Keyboard Shortcuts", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_HELP, "relaunch", "Relaunch Search", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_HELP, "about", "About Search", NULL, MENU_ITEM_ACTION, NULL },
 
     // ── Directly in the root menu ───────────────────────────────────────
@@ -226,7 +227,7 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
         strcmp(a, "show-bookmarks") == 0 || strcmp(a, "bookmarks-bar") == 0 || strcmp(a, "show-history") == 0 ||
         strcmp(a, "show-downloads") == 0 || strcmp(a, "paste-and-go") == 0 ||
         strcmp(a, "minimize") == 0 || strcmp(a, "zoom-window") == 0 ||
-        strcmp(a, "shortcuts") == 0 || strcmp(a, "about") == 0 || strcmp(a, "settings") == 0 ||
+        strcmp(a, "shortcuts") == 0 || strcmp(a, "relaunch") == 0 || strcmp(a, "about") == 0 || strcmp(a, "settings") == 0 ||
         strcmp(a, "quit") == 0)
         return TRUE;
     if (strcmp(a, "reopen-tab") == 0) return ctx->closed_tabs;

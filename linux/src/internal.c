@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "updater.h"
 
 #include <string.h>
 
@@ -48,6 +49,7 @@ char *internal_page(const char *name, const PageLink *links, guint count) {
                     "@media (prefers-color-scheme: light) { body { background: #ffffff; color: #171717; } a { color: #171717; } .url { color: #8c8c8c; } li { border-color: #e8e8e8; } }"
                     "@media (prefers-color-scheme: dark) { body { background: #1c1c1c; color: #ededed; } a { color: #ededed; } .url { color: #949494; } li { border-color: #333333; } }"
                     "h1 { font-size: 22px; font-weight: 600; margin: 0 0 16px; }"
+                    ".version { font-size: 15px; font-weight: 600; margin: 0 0 12px; }"
                     ".wrap { max-width: 860px; margin: 0 auto; padding: 32px 24px 64px; }"
                     "ul { list-style: none; margin: 0; padding: 0; }"
                     "li { padding: 8px 0; border-bottom: 1px solid; }"
@@ -62,7 +64,15 @@ char *internal_page(const char *name, const PageLink *links, guint count) {
 
     if (strcmp(name, "about") == 0) {
         g_string_append(html,
-                        "<p>Search for Linux — a small, quiet browser on GTK 4 and WebKitGTK 6.0.</p>"
+                        "<p>Search for Linux — a small, quiet browser on GTK 4 and WebKitGTK 6.0.</p>");
+        g_string_append_printf(html,
+                               "<p class=\"version\">Version %s</p>"
+                               "<p><a href=\"%s\">Releases on GitHub</a></p>",
+                               SEARCH_LINUX_VERSION, UPDATER_RELEASES_URL);
+        g_string_append(html,
+                        "<p class=\"url\">Updates are checked from GitHub Releases and only downloaded "
+                        "when you ask; nothing is installed silently. The tarball download is verified "
+                        "with its SHA-256 checksum.</p>"
                         "<p class=\"url\">Tabs on the left, spaces and groups, split view, reader, "
                         "ad blocking, saved passwords in the system keyring. Passkeys (WebAuthn) are "
                         "not available on Linux: WebKitGTK 2.54.5 is built without WebAuthn and has "

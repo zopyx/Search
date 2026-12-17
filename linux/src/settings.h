@@ -109,6 +109,9 @@ typedef struct {
     ReaderTheme reader_theme;
     gboolean welcomed;      // the first-run welcome was shown and left
     gboolean first_run;     // no settings.ini existed when the profile opened
+    // Updates (Settings › Updates): GitHub Releases checks, never auto-install.
+    gboolean check_for_updates; // on by default
+    int update_interval_hours;  // 1..168, default 24
 } Settings;
 
 Settings *settings_open(const char *path);

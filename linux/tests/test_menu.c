@@ -112,7 +112,7 @@ int main(void) {
         "new-window", "hide-sidebar", "hidden-on-site",
         "new-profile", "manage-profiles", "export-spaces", "import-spaces",
         "bookmark-this-page", "show-bookmarks", "bookmarks-bar", "back", "forward", "show-history", "show-downloads",
-        "minimize", "zoom-window", "shortcuts", "about", "settings", "quit",
+        "minimize", "zoom-window", "shortcuts", "relaunch", "about", "settings", "quit",
     };
     for (gsize i = 0; i < G_N_ELEMENTS(required); i++)
         EXPECT(menu_item_find(required[i]) != NULL, required[i]);
