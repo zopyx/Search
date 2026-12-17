@@ -31,6 +31,10 @@
 #include "suggest.h"
 #include "translate.h"
 #include "reading.h"
+#include "markdown.h"
+#include "archive.h"
+#include "textfile.h"
+#include "docview.h"
 
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
@@ -49,6 +53,10 @@
 
 typedef struct App App;
 typedef struct Space Space;
+
+// Built-in document views: Markdown (local edit/save, remote fetch/reload),
+// local text files, and archive listings/extraction.
+enum DocMode { DOC_NONE, DOC_MD_LOCAL, DOC_MD_REMOTE, DOC_TEXT, DOC_ARCHIVE };
 
 typedef struct {
     char *url;
@@ -129,6 +137,11 @@ typedef struct {
     gboolean media_playing;
     gboolean media_muted;
     char *media_title;
+    enum DocMode doc_mode; // built-in document view active in this tab, if any
+    char *doc_path;        // local file being viewed/edited/extracted
+    char *doc_uri;         // source URI (base URL for the document page)
+    guint doc_gen;         // bumps to discard an older remote Markdown fetch
+    gboolean doc_internal_load; // loading our own generated HTML page
 } Tab;
 
 typedef struct Group {
@@ -306,6 +319,8 @@ struct App {
     char *autoscroll_js;
     char *scroll_js;
     Outline *outline; // headings extracted from the active page (panel)
+    char *doc_js;
+    SoupSession *doc_session;
     TranslateCache *translate_cache;
     GtkWidget *add_space_button;
     Hides *hides;
@@ -428,6 +443,10 @@ static void request_outline(App *app);
 static void apply_reader_options(App *app);
 static void find_step(App *app, gboolean previous);
 static void tab_save_scroll_now(Tab *tab);
+static void on_doc_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
+static gboolean doc_handle_navigation(Tab *tab, WebKitPolicyDecision *decision, const char *uri);
+static void doc_reset(Tab *tab);
+static void doc_request_save(Tab *tab);
 static void show_fill_bar(App *app, Tab *tab);
 static void show_autofill_bar(App *app, Tab *tab, const char *kind);
 static void apply_proxy(App *app);
@@ -600,6 +619,9 @@ static const char *tab_url(Tab *tab) {
         return tab->restore_current;
     if (tab->newtab) return NULL;
     if (tab->pending_uri && tab->pending_uri[0]) return tab->pending_uri;
+    // Document views run in about:blank with their source URI as the base;
+    // report the source so the address bar, session and duplicate tab keep it.
+    if (tab->doc_mode != DOC_NONE && tab->doc_uri != NULL && tab->doc_uri[0]) return tab->doc_uri;
     if (tab->view == NULL || !WEBKIT_IS_WEB_VIEW(tab->view)) return NULL;
     const char *uri = webkit_web_view_get_uri(WEBKIT_WEB_VIEW(tab->view));
     return uri && uri[0] ? uri : NULL;
@@ -1029,6 +1051,7 @@ static void on_view_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpo
         return;
     }
     if (event != WEBKIT_LOAD_FINISHED) return;
+    tab->doc_internal_load = FALSE;
     if (tab->newtab) return;
     const char *uri = webkit_web_view_get_uri(view);
     if (uri == NULL || uri[0] == '\0') return;
@@ -1160,6 +1183,8 @@ static void close_tab(App *app, Tab *tab) {
     g_free(tab->adblock_host);
     g_free(tab->translate_target);
     g_free(tab->media_title);
+    g_free(tab->doc_path);
+    g_free(tab->doc_uri);
     g_free(tab);
     if (view != NULL) g_object_unref(view);
     g_object_unref(row);
@@ -1279,7 +1304,14 @@ static gboolean on_view_decide_policy(WebKitWebView *view, WebKitPolicyDecision 
             WEBKIT_NAVIGATION_POLICY_DECISION(decision));
         WebKitURIRequest *request = action ? webkit_navigation_action_get_request(action) : NULL;
         const char *uri = request ? webkit_uri_request_get_uri(request) : NULL;
-        if (uri != NULL) adblock_tab_apply(tab, uri);
+        if (uri != NULL) {
+            adblock_tab_apply(tab, uri);
+            // Our own generated document page loading in about:blank; let
+            // WebKit finish it without treating it as a user navigation.
+            if (tab->doc_internal_load) return FALSE;
+            if (doc_handle_navigation(tab, decision, uri)) return TRUE;
+            doc_reset(tab);
+        }
     }
     return FALSE;
 }
@@ -1748,6 +1780,8 @@ static void tab_setup_view(App *app, Tab *tab, gboolean is_private, WebKitNetwor
     gtk_event_controller_set_propagation_phase(wheel, GTK_PHASE_CAPTURE);
     g_signal_connect(wheel, "scroll", G_CALLBACK(on_view_wheel_scroll), tab);
     gtk_widget_add_controller(tab->view, wheel);
+    g_signal_connect(manager, "script-message-received::searchdoc", G_CALLBACK(on_doc_message), tab);
+    webkit_user_content_manager_register_script_message_handler(manager, "searchdoc", NULL);
     install_content_scripts(app, tab);
 }
 
@@ -5965,6 +5999,20 @@ static void update_downloads_button(App *app) {
 static void open_download_file(DownloadItem *item) {
     if (item == NULL || item->info.path == NULL || item->info.path[0] == '\0') return;
     if (!g_file_test(item->info.path, G_FILE_TEST_EXISTS)) return;
+    // Documents the built-in views understand open in a tab: Markdown
+    // preview/editor, archive browser, PDF (WebKit's PDF view) and text.
+    gboolean in_tab = docview_is_markdown_name(item->info.path) ||
+                      docview_is_archive_name(item->info.path) ||
+                      docview_is_pdf_name(item->info.path) ||
+                      textfile_extension_supported(item->info.path);
+    if (in_tab && item->app != NULL) {
+        char *tab_uri = g_filename_to_uri(item->info.path, NULL, NULL);
+        if (tab_uri != NULL) {
+            app_open_tab(item->app, tab_uri);
+            g_free(tab_uri);
+            return;
+        }
+    }
     char *uri = g_filename_to_uri(item->info.path, NULL, NULL);
     if (uri == NULL) return;
     GError *error = NULL;
@@ -13827,6 +13875,464 @@ static void on_uri_scheme(WebKitURISchemeRequest *request, gpointer data) {
     if (parsed) g_uri_unref(parsed);
 }
 
+// ── built-in document views (Markdown, text, archives) ─────────────────────
+
+static void doc_eval_js(Tab *tab, const char *script) {
+    if (tab == NULL || tab->view == NULL || script == NULL) return;
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), script, -1, NULL, NULL, NULL, NULL, NULL);
+}
+
+static void doc_status(Tab *tab, const char *text, gboolean is_error) {
+    if (tab == NULL) return;
+    char *quoted = translate_json_quote(text ? text : "");
+    char *script = g_strdup_printf("(window.__searchDocStatus ? window.__searchDocStatus(%s,%s) : null)",
+                                   quoted, is_error ? "true" : "false");
+    doc_eval_js(tab, script);
+    g_free(script);
+    g_free(quoted);
+}
+
+static void doc_set_html(Tab *tab, const char *html) {
+    if (tab == NULL) return;
+    char *quoted = translate_json_quote(html ? html : "");
+    char *script = g_strdup_printf("(window.__searchDocSetHtml ? window.__searchDocSetHtml(%s) : null)", quoted);
+    doc_eval_js(tab, script);
+    g_free(script);
+    g_free(quoted);
+}
+
+static void doc_request_save(Tab *tab) {
+    if (tab == NULL) return;
+    doc_eval_js(tab, "(window.__searchDocSave ? window.__searchDocSave() : null)");
+}
+
+// Reload for a document view goes back through its source URI so the file
+// is re-read or the remote Markdown refetched instead of reloading about:blank.
+static void doc_reload_tab(Tab *tab) {
+    if (tab == NULL) return;
+    if (tab->doc_mode != DOC_NONE && tab->doc_uri != NULL && tab->doc_uri[0]) {
+        char *uri = g_strdup(tab->doc_uri);
+        webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), uri);
+        g_free(uri);
+    } else {
+        webkit_web_view_reload(WEBKIT_WEB_VIEW(tab->view));
+    }
+}
+
+static void doc_reset(Tab *tab) {
+    if (tab == NULL) return;
+    tab->doc_mode = DOC_NONE;
+    tab->doc_gen++;
+    tab->doc_internal_load = FALSE;
+    g_clear_pointer(&tab->doc_path, g_free);
+    g_clear_pointer(&tab->doc_uri, g_free);
+}
+
+// Load generated HTML into the tab with about:blank as the document URL and
+// the source URI as a <base href>, so relative links/images still resolve
+// there while WebKit never re-requests the source URL in a navigation loop.
+static void doc_load_html(Tab *tab, const char *html, const char *base_uri) {
+    if (tab == NULL) return;
+    g_free(tab->doc_uri);
+    tab->doc_uri = g_strdup(base_uri);
+    tab->doc_internal_load = TRUE;
+    const char *src = html ? html : "";
+    if (base_uri == NULL || base_uri[0] == '\0') {
+        webkit_web_view_load_html(WEBKIT_WEB_VIEW(tab->view), src, "about:blank");
+        return;
+    }
+    char *base_esc = internal_html_escape(base_uri);
+    GString *doc = g_string_new(NULL);
+    const char *head = strstr(src, "<head>");
+    if (head != NULL) {
+        g_string_append_len(doc, src, (gssize)(head - src) + 6);
+        g_string_append_printf(doc, "<base href=\"%s\">", base_esc);
+        g_string_append(doc, head + 6);
+        webkit_web_view_load_html(WEBKIT_WEB_VIEW(tab->view), doc->str, "about:blank");
+    } else {
+        webkit_web_view_load_html(WEBKIT_WEB_VIEW(tab->view), src, "about:blank");
+    }
+    g_free(base_esc);
+    g_string_free(doc, TRUE);
+}
+
+static void doc_show_message(Tab *tab, const char *title, const char *message, const char *base_uri, gboolean retry) {
+    char *html = docview_message_page(title, message, retry, tab->app->doc_js);
+    doc_load_html(tab, html, base_uri);
+    g_free(html);
+}
+
+static void doc_open_local_markdown(Tab *tab, const char *path, const char *uri) {
+    GError *error = NULL;
+    gchar *contents = NULL;
+    gsize len = 0;
+    if (!g_file_get_contents(path, &contents, &len, &error)) {
+        char *msg = g_strdup_printf("Could not read this file:\n%s", error ? error->message : "unknown error");
+        doc_show_message(tab, "Cannot open Markdown", msg, uri, FALSE);
+        g_free(msg);
+        g_clear_error(&error);
+        return;
+    }
+    char *encoding = NULL;
+    char *text = textfile_decode((const guint8 *)contents, len, &encoding, &error);
+    g_free(contents);
+    if (text == NULL) {
+        char *msg = g_strdup_printf("Could not decode this file:\n%s", error ? error->message : "unknown encoding");
+        doc_show_message(tab, "Cannot open Markdown", msg, uri, FALSE);
+        g_free(msg);
+        g_clear_error(&error);
+        g_free(encoding);
+        return;
+    }
+    char *base = g_path_get_basename(path);
+    char *html = docview_markdown_page(base, text, TRUE, "Ctrl+S saves", tab->app->doc_js);
+    tab->doc_mode = DOC_MD_LOCAL;
+    g_free(tab->doc_path);
+    tab->doc_path = g_strdup(path);
+    doc_load_html(tab, html, uri);
+    g_free(html);
+    g_free(base);
+    g_free(text);
+    g_free(encoding);
+}
+
+static void doc_open_local_archive(Tab *tab, const char *path, const char *uri) {
+    GError *error = NULL;
+    Archive *archive = archive_open(path, &error);
+    if (archive == NULL) {
+        char *msg = g_strdup_printf("%s", error ? error->message : "Not a ZIP or TAR archive.");
+        doc_show_message(tab, "Cannot open archive", msg, uri, FALSE);
+        g_free(msg);
+        g_clear_error(&error);
+        return;
+    }
+    char *base = g_path_get_basename(path);
+    char *html = docview_archive_page(base, archive, "", tab->app->doc_js);
+    tab->doc_mode = DOC_ARCHIVE;
+    g_free(tab->doc_path);
+    tab->doc_path = g_strdup(path);
+    doc_load_html(tab, html, uri);
+    g_free(html);
+    g_free(base);
+    archive_free(archive);
+}
+
+static gboolean doc_open_local_text(Tab *tab, const char *path, const char *uri) {
+    GError *error = NULL;
+    gchar *contents = NULL;
+    gsize len = 0;
+    if (!g_file_get_contents(path, &contents, &len, &error)) {
+        char *msg = g_strdup_printf("Could not read this file:\n%s", error ? error->message : "unknown error");
+        doc_show_message(tab, "Cannot open text file", msg, uri, FALSE);
+        g_free(msg);
+        g_clear_error(&error);
+        return TRUE;
+    }
+    if (len > 32u * 1024u * 1024u) {
+        g_free(contents);
+        doc_show_message(tab, "File too large", "This text file is larger than 32 MB.", uri, FALSE);
+        return TRUE;
+    }
+    gboolean binary = textfile_looks_binary((const guint8 *)contents, len);
+    if (binary) {
+        gboolean wanted = textfile_extension_supported(path);
+        g_free(contents);
+        if (!wanted) return FALSE;
+        doc_show_message(tab, "Binary file", "This file contains binary data and is not shown as text.", uri, FALSE);
+        return TRUE;
+    }
+    char *encoding = NULL;
+    char *text = textfile_decode((const guint8 *)contents, len, &encoding, &error);
+    g_free(contents);
+    if (text == NULL) {
+        char *msg = g_strdup_printf("Could not decode this file:\n%s", error ? error->message : "unknown encoding");
+        doc_show_message(tab, "Cannot open text file", msg, uri, FALSE);
+        g_free(msg);
+        g_clear_error(&error);
+        g_free(encoding);
+        return TRUE;
+    }
+    char *base = g_path_get_basename(path);
+    char *html = docview_text_page(base, text, encoding ? encoding : "UTF-8", tab->app->doc_js);
+    tab->doc_mode = DOC_TEXT;
+    g_free(tab->doc_path);
+    tab->doc_path = g_strdup(path);
+    doc_load_html(tab, html, uri);
+    g_free(html);
+    g_free(base);
+    g_free(text);
+    g_free(encoding);
+    return TRUE;
+}
+
+typedef struct {
+    App *app;
+    Tab *tab;
+    char *uri;
+    guint gen;
+    SoupMessage *msg;
+} DocFetch;
+
+static void doc_fetch_free(DocFetch *f) {
+    if (f == NULL) return;
+    if (f->msg) g_object_unref(f->msg);
+    g_free(f->uri);
+    g_free(f);
+}
+
+static char *doc_title_from_uri(const char *uri) {
+    GUri *parsed = uri ? g_uri_parse(uri, G_URI_FLAGS_NONE, NULL) : NULL;
+    const char *path = parsed ? g_uri_get_path(parsed) : NULL;
+    char *title = NULL;
+    if (path && path[0]) {
+        const char *slash = strrchr(path, '/');
+        title = g_strdup(slash ? slash + 1 : path);
+    }
+    if (title == NULL || title[0] == '\0') {
+        g_free(title);
+        const char *host = parsed ? g_uri_get_host(parsed) : NULL;
+        title = g_strdup(host && host[0] ? host : "Markdown");
+    }
+    if (parsed) g_uri_unref(parsed);
+    return title;
+}
+
+static void on_doc_fetch_response(GObject *source, GAsyncResult *res, gpointer data) {
+    DocFetch *f = data;
+    GError *error = NULL;
+    GBytes *bytes = soup_session_send_and_read_finish(SOUP_SESSION(source), res, &error);
+    guint status = f->msg ? (guint)soup_message_get_status(f->msg) : 0;
+    if (!tab_still_open(f->app, f->tab) || f->tab->doc_gen != f->gen) {
+        if (bytes) g_bytes_unref(bytes);
+        if (error) g_error_free(error);
+        doc_fetch_free(f);
+        return;
+    }
+    Tab *tab = f->tab;
+    char *uri = g_strdup(f->uri);
+    if (error != NULL) {
+        char *msg = g_strdup_printf("Could not fetch %s:\n%s", uri, error->message ? error->message : "network error");
+        doc_show_message(tab, "Markdown fetch failed", msg, uri, TRUE);
+        g_free(msg);
+        g_error_free(error);
+    } else if (!SOUP_STATUS_IS_SUCCESSFUL(status)) {
+        char *msg = g_strdup_printf("The server answered HTTP %u.", status);
+        doc_show_message(tab, "Markdown fetch failed", msg, uri, TRUE);
+        g_free(msg);
+    } else {
+        gsize len = 0;
+        const char *raw = bytes ? g_bytes_get_data(bytes, &len) : NULL;
+        if (len > 2u * 1024u * 1024u) {
+            doc_show_message(tab, "Markdown too large", "Remote Markdown is limited to 2 MB.", uri, TRUE);
+        } else {
+            GError *decode_error = NULL;
+            char *encoding = NULL;
+            char *text = textfile_decode((const guint8 *)(raw ? raw : ""), len, &encoding, &decode_error);
+            g_free(encoding);
+            if (text == NULL) {
+                char *msg = g_strdup_printf("Could not decode the response:\n%s",
+                                            decode_error ? decode_error->message : "unknown encoding");
+                doc_show_message(tab, "Markdown fetch failed", msg, uri, TRUE);
+                g_free(msg);
+                g_clear_error(&decode_error);
+            } else {
+                char *title = doc_title_from_uri(uri);
+                char *html = docview_markdown_page(title, text, FALSE, "", tab->app->doc_js);
+                tab->doc_mode = DOC_MD_REMOTE;
+                doc_load_html(tab, html, uri);
+                g_free(html);
+                g_free(title);
+                g_free(text);
+            }
+        }
+    }
+    if (bytes) g_bytes_unref(bytes);
+    g_free(uri);
+    doc_fetch_free(f);
+}
+
+static void doc_fetch_start(Tab *tab, const char *uri) {
+    App *app = tab->app;
+    if (app->doc_session == NULL) {
+        app->doc_session = soup_session_new();
+        soup_session_set_timeout(app->doc_session, 20);
+    }
+    tab->doc_mode = DOC_MD_REMOTE;
+    g_clear_pointer(&tab->doc_path, g_free);
+    tab->doc_gen++;
+    guint gen = tab->doc_gen;
+    DocFetch *f = g_new0(DocFetch, 1);
+    f->app = app;
+    f->tab = tab;
+    f->uri = g_strdup(uri);
+    f->gen = gen;
+    SoupMessage *msg = soup_message_new("GET", uri);
+    if (msg == NULL) {
+        doc_show_message(tab, "Markdown fetch failed", "The address is not a valid URL.", uri, FALSE);
+        doc_fetch_free(f);
+        return;
+    }
+    SoupMessageHeaders *headers = soup_message_get_request_headers(msg);
+    soup_message_headers_replace(headers, "Accept", "text/markdown, text/plain, text/x-markdown, */*;q=0.5");
+    f->msg = msg;
+    char *html = docview_message_page("Loading Markdown", "Fetching the Markdown file…", FALSE, app->doc_js);
+    doc_load_html(tab, html, uri);
+    g_free(html);
+    // doc_load_html does not bump doc_gen, and the loading page keeps the
+    // source URI so a later Reload button still knows what to fetch.
+    tab->doc_mode = DOC_MD_REMOTE;
+    soup_session_send_and_read_async(app->doc_session, msg, G_PRIORITY_DEFAULT, NULL,
+                                     on_doc_fetch_response, f);
+}
+
+static char *archive_stem(const char *base) {
+    const char *strip[] = {".tar.gz", ".markdown", ".zip", ".tar", ".tgz", NULL};
+    gsize blen = strlen(base);
+    for (int i = 0; strip[i]; i++) {
+        gsize slen = strlen(strip[i]);
+        if (blen > slen && g_ascii_strcasecmp(base + blen - slen, strip[i]) == 0)
+            return g_strndup(base, blen - slen);
+    }
+    return g_strdup(base);
+}
+
+static void doc_extract_archive(Tab *tab) {
+    if (tab == NULL || tab->doc_mode != DOC_ARCHIVE || tab->doc_path == NULL) return;
+    GError *error = NULL;
+    Archive *archive = archive_open(tab->doc_path, &error);
+    if (archive == NULL) {
+        char *msg = g_strdup_printf("Extract failed: %s", error ? error->message : "cannot open archive");
+        doc_status(tab, msg, TRUE);
+        g_free(msg);
+        g_clear_error(&error);
+        doc_eval_js(tab, "(function(){var b=document.getElementById('extract-btn');if(b)b.disabled=false;})()");
+        return;
+    }
+    char *parent = g_path_get_dirname(tab->doc_path);
+    char *base = g_path_get_basename(tab->doc_path);
+    char *stem = archive_stem(base);
+    char *folder = g_strdup_printf("%s-extracted", stem);
+    char *target = downloads_unique_path(parent, folder);
+    gboolean ok = archive_extract(archive, target, &error);
+    if (ok) {
+        char *msg = g_strdup_printf("Extracted %u entries to %s", archive_entry_count(archive), target);
+        doc_status(tab, msg, FALSE);
+        g_free(msg);
+    } else {
+        char *msg = g_strdup_printf("Extract failed: %s", error ? error->message : "unknown error");
+        doc_status(tab, msg, TRUE);
+        g_free(msg);
+        g_clear_error(&error);
+        doc_eval_js(tab, "(function(){var b=document.getElementById('extract-btn');if(b)b.disabled=false;})()");
+    }
+    archive_free(archive);
+    g_free(target);
+    g_free(folder);
+    g_free(stem);
+    g_free(base);
+    g_free(parent);
+}
+
+static void doc_save_markdown(Tab *tab, const char *content) {
+    if (tab == NULL || tab->doc_mode != DOC_MD_LOCAL || tab->doc_path == NULL) return;
+    const char *text = content ? content : "";
+    GError *error = NULL;
+    if (!g_file_set_contents(tab->doc_path, text, -1, &error)) {
+        char *msg = g_strdup_printf("Save failed: %s", error ? error->message : "unknown error");
+        doc_status(tab, msg, TRUE);
+        g_free(msg);
+        g_clear_error(&error);
+        return;
+    }
+    char *html = markdown_render(text);
+    doc_set_html(tab, html);
+    g_free(html);
+    doc_status(tab, "Saved", FALSE);
+}
+
+static gboolean doc_handle_navigation(Tab *tab, WebKitPolicyDecision *decision, const char *uri) {
+    if (tab == NULL || uri == NULL) return FALSE;
+    if (g_str_has_prefix(uri, "file://")) {
+        char *path = g_filename_from_uri(uri, NULL, NULL);
+        if (path == NULL) return FALSE;
+        if (!g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
+            g_free(path);
+            return FALSE;
+        }
+        if (docview_is_markdown_name(path)) {
+            webkit_policy_decision_ignore(decision);
+            doc_reset(tab);
+            doc_open_local_markdown(tab, path, uri);
+            g_free(path);
+            return TRUE;
+        }
+        if (docview_is_archive_name(path)) {
+            webkit_policy_decision_ignore(decision);
+            doc_reset(tab);
+            doc_open_local_archive(tab, path, uri);
+            g_free(path);
+            return TRUE;
+        }
+        if (docview_is_pdf_name(path)) {
+            // WebKitGTK's built-in PDF view handles file:// .pdf directly.
+            g_free(path);
+            return FALSE;
+        }
+        const char *base = strrchr(path, '/');
+        base = base ? base + 1 : path;
+        gboolean text_candidate = textfile_extension_supported(path) || strchr(base, '.') == NULL;
+        if (text_candidate) {
+            doc_reset(tab);
+            if (doc_open_local_text(tab, path, uri)) {
+                webkit_policy_decision_ignore(decision);
+                g_free(path);
+                return TRUE;
+            }
+        }
+        g_free(path);
+        return FALSE;
+    }
+    if ((g_str_has_prefix(uri, "http://") || g_str_has_prefix(uri, "https://")) &&
+        docview_is_markdown_name(uri)) {
+        webkit_policy_decision_ignore(decision);
+        doc_reset(tab);
+        doc_fetch_start(tab, uri);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void on_doc_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
+    (void)manager;
+    Tab *tab = data;
+    if (tab == NULL || value == NULL || !jsc_value_is_object(value)) return;
+    char *action = jsc_string_prop(value, "action");
+    if (action == NULL) return;
+    if (strcmp(action, "save") == 0) {
+        char *content = jsc_string_prop(value, "content");
+        doc_save_markdown(tab, content ? content : "");
+        g_free(content);
+    } else if (strcmp(action, "preview") == 0) {
+        if (tab->doc_mode == DOC_MD_LOCAL) {
+            char *content = jsc_string_prop(value, "content");
+            char *html = markdown_render(content ? content : "");
+            doc_set_html(tab, html);
+            g_free(html);
+            doc_status(tab, "Preview", FALSE);
+            g_free(content);
+        }
+    } else if (strcmp(action, "reload") == 0) {
+        if (tab->doc_mode == DOC_MD_REMOTE && tab->doc_uri != NULL) {
+            char *uri = g_strdup(tab->doc_uri);
+            doc_fetch_start(tab, uri);
+            g_free(uri);
+        }
+    } else if (strcmp(action, "extract") == 0) {
+        doc_extract_archive(tab);
+    }
+    g_free(action);
+}
+
 // ── the application menu ────────────────────────────────────────────────────
 
 static gboolean is_web_uri(const char *uri) {
@@ -14807,9 +15313,9 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
     } else if (strcmp(id, "actual-size") == 0) {
         if (tab != NULL) apply_zoom(app, 1.0);
     } else if (strcmp(id, "reload") == 0) {
-        if (tab != NULL) webkit_web_view_reload(WEBKIT_WEB_VIEW(tab->view));
+        if (tab != NULL) doc_reload_tab(tab);
     } else if (strcmp(id, "reload-origin") == 0) {
-        if (tab != NULL) webkit_web_view_reload_bypass_cache(WEBKIT_WEB_VIEW(tab->view));
+        if (tab != NULL) doc_reload_tab(tab);
     } else if (strcmp(id, "reader") == 0) {
         gboolean want = value == NULL ? !(tab != NULL && tab->reader) : state;
         if (tab != NULL && is_web_uri(tab_url(tab)) && tab->reader != want) toggle_reader(app);
@@ -15260,6 +15766,14 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
         }
     }
 
+    // Markdown editor: Ctrl+S saves the local file instead of hiding the
+    // sidebar, and reaches the page controller while the textarea has focus.
+    if (ctrl && !alt && !super && !shift && (keyval == GDK_KEY_s || keyval == GDK_KEY_S) &&
+        app->active != NULL && app->active->doc_mode == DOC_MD_LOCAL) {
+        doc_request_save(app->active);
+        return TRUE;
+    }
+
     // Every command key comes from the shortcut table — the same table the
     // menus print and Settings › Keyboard & Mouse edits.
     KeyCombo combo;
@@ -15568,6 +16082,9 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     app->find_js = load_script("/app/search/find.js");
     app->autoscroll_js = load_script("/app/search/autoscroll.js");
     app->scroll_js = load_script("/app/search/scroll.js");
+    app->doc_js = load_script("/app/search/doc.js");
+    app->doc_session = soup_session_new();
+    soup_session_set_timeout(app->doc_session, 20);
 
     g_ptr_array_add(rt->apps, app);
     g_front_app = app;

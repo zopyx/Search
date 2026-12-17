@@ -15,5 +15,6 @@
     <file>autofill.js</file>
     <file>peek.js</file>
     <file>translate.js</file>
+    <file>doc.js</file>
   </gresource>
 </gresources>
