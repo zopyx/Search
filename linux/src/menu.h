@@ -68,6 +68,8 @@ typedef struct {
     gboolean panel_bookmarks;
     gboolean panel_history;
     gboolean panel_downloads;
+    gboolean panel_outline;
+    gboolean autoscroll;
     gboolean inspector_available; // Settings › Developer › Web Inspector is on
     gboolean developer_mode;      // Developer Mode for the active site
 } MenuContext;

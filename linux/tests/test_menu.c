@@ -99,7 +99,7 @@ int main(void) {
         "undo", "redo", "cut", "copy", "paste", "paste-match", "select-all",
         "find", "find-next", "find-previous",
         "show-sidebar", "zoom-in", "zoom-out", "actual-size", "reload", "reload-origin",
-        "reader", "hide-elements", "full-screen", "block-ads", "restore-session",
+        "reader", "page-outline", "auto-scroll", "hide-elements", "full-screen", "block-ads", "restore-session",
         "site-settings",
         "web-inspector", "javascript-console", "inspect-element", "developer-mode",
         "theme",
@@ -188,6 +188,16 @@ int main(void) {
            "new private tab always");
     ctx.private_tab = FALSE;
     EXPECT(menu_item_enabled(menu_item_find("find"), &ctx), "find on a web page");
+    EXPECT(menu_item_enabled(menu_item_find("page-outline"), &ctx), "outline on a web page");
+    EXPECT(menu_item_enabled(menu_item_find("auto-scroll"), &ctx), "autoscroll on a web page");
+    EXPECT(!menu_item_checked(menu_item_find("page-outline"), &ctx), "outline panel starts closed");
+    EXPECT(!menu_item_checked(menu_item_find("auto-scroll"), &ctx), "autoscroll starts off");
+    ctx.panel_outline = TRUE;
+    ctx.autoscroll = TRUE;
+    EXPECT(menu_item_checked(menu_item_find("page-outline"), &ctx), "outline panel ticked");
+    EXPECT(menu_item_checked(menu_item_find("auto-scroll"), &ctx), "autoscroll ticked");
+    ctx.panel_outline = FALSE;
+    ctx.autoscroll = FALSE;
     EXPECT(!menu_item_enabled(menu_item_find("find-next"), &ctx), "find next needs the find bar");
     ctx.find_open = TRUE;
     EXPECT(menu_item_enabled(menu_item_find("find-next"), &ctx), "find next with the find bar");

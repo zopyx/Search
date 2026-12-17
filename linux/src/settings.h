@@ -37,6 +37,20 @@ typedef enum {
 
 #define SETTINGS_DEFAULT_NEWTAB_COLOR "#34495e"
 
+typedef enum {
+    READER_THEME_AUTO,
+    READER_THEME_LIGHT,
+    READER_THEME_DARK,
+    READER_THEME_SEPIA,
+} ReaderTheme;
+
+#define READER_FONT_MIN 14
+#define READER_FONT_MAX 28
+#define READER_WIDTH_MIN 480
+#define READER_WIDTH_MAX 1200
+#define READER_FONT_DEFAULT 19
+#define READER_WIDTH_DEFAULT 680
+
 typedef struct {
     char *path;
     Engine engine;
@@ -84,6 +98,10 @@ typedef struct {
     gboolean tab_sleep_enabled;
     int tab_sleep_minutes;  // idle minutes before an inactive tab sleeps (1..240)
     int tab_sleep_max_tabs; // most loaded tabs before the oldest inactive sleep (2..100)
+    // Reader mode typography and colours (Settings › General).
+    int reader_font_size;   // px, 14..28
+    int reader_line_width;  // px, 480..1200
+    ReaderTheme reader_theme;
 } Settings;
 
 Settings *settings_open(const char *path);
@@ -137,5 +155,8 @@ const char *settings_color_preset_at(gsize index);
 char *settings_newtab_css(const Settings *settings, gboolean dark, const char *image_data_uri);
 // The user style sheet that darkens light pages when enabled (a CSS filter).
 const char *settings_darken_light_pages_css(void);
+
+const char *settings_reader_theme_name(ReaderTheme theme);
+ReaderTheme settings_reader_theme_from_name(const char *name);
 
 #endif

@@ -3,6 +3,10 @@
   <gresource prefix="/app/search">
     <file>style.css</file>
     <file>reader.js</file>
+    <file>outline.js</file>
+    <file>find.js</file>
+    <file>autoscroll.js</file>
+    <file>scroll.js</file>
     <file>trackers.json</file>
     <file>adblock-base.txt</file>
     <file>adblock-media.txt</file>

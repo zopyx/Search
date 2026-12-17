@@ -231,6 +231,23 @@ char *settings_newtab_css(const Settings *settings, gboolean dark, const char *i
     return g_string_free(css, FALSE);
 }
 
+const char *settings_reader_theme_name(ReaderTheme theme) {
+    switch (theme) {
+    case READER_THEME_LIGHT: return "light";
+    case READER_THEME_DARK: return "dark";
+    case READER_THEME_SEPIA: return "sepia";
+    case READER_THEME_AUTO: return "auto";
+    }
+    return "auto";
+}
+
+ReaderTheme settings_reader_theme_from_name(const char *name) {
+    if (g_strcmp0(name, "light") == 0) return READER_THEME_LIGHT;
+    if (g_strcmp0(name, "dark") == 0) return READER_THEME_DARK;
+    if (g_strcmp0(name, "sepia") == 0) return READER_THEME_SEPIA;
+    return READER_THEME_AUTO;
+}
+
 // Puts every field back to its default. Safe on a zeroed struct and on one in
 // use (the owned strings are freed); the path is left alone.
 static void settings_defaults(Settings *s) {
@@ -282,6 +299,9 @@ static void settings_defaults(Settings *s) {
     s->tab_sleep_enabled = TRUE;
     s->tab_sleep_minutes = 30;
     s->tab_sleep_max_tabs = 12;
+    s->reader_font_size = READER_FONT_DEFAULT;
+    s->reader_line_width = READER_WIDTH_DEFAULT;
+    s->reader_theme = READER_THEME_AUTO;
 }
 
 void settings_reset_defaults(Settings *s) {
@@ -404,6 +424,25 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
     gint max_tabs = g_key_file_get_integer(file, "general", "tab-sleep-max-tabs", &e);
     if (e) g_clear_error(&e);
     else if (max_tabs >= 2 && max_tabs <= 100) s->tab_sleep_max_tabs = max_tabs;
+    gint font_size = g_key_file_get_integer(file, "general", "reader-font-size", &e);
+    if (e) g_clear_error(&e);
+    else {
+        if (font_size < READER_FONT_MIN) font_size = READER_FONT_MIN;
+        if (font_size > READER_FONT_MAX) font_size = READER_FONT_MAX;
+        s->reader_font_size = (int)font_size;
+    }
+    gint line_width = g_key_file_get_integer(file, "general", "reader-line-width", &e);
+    if (e) g_clear_error(&e);
+    else {
+        if (line_width < READER_WIDTH_MIN) line_width = READER_WIDTH_MIN;
+        if (line_width > READER_WIDTH_MAX) line_width = READER_WIDTH_MAX;
+        s->reader_line_width = (int)line_width;
+    }
+    char *reader_theme = g_key_file_get_string(file, "general", "reader-theme", NULL);
+    if (reader_theme) {
+        s->reader_theme = settings_reader_theme_from_name(reader_theme);
+        g_free(reader_theme);
+    }
 }
 
 Settings *settings_open(const char *path) {
@@ -469,6 +508,9 @@ static void settings_fill_file(const Settings *s, GKeyFile *file) {
     g_key_file_set_boolean(file, "general", "tab-sleep-enabled", s->tab_sleep_enabled);
     g_key_file_set_integer(file, "general", "tab-sleep-minutes", s->tab_sleep_minutes);
     g_key_file_set_integer(file, "general", "tab-sleep-max-tabs", s->tab_sleep_max_tabs);
+    g_key_file_set_integer(file, "general", "reader-font-size", s->reader_font_size);
+    g_key_file_set_integer(file, "general", "reader-line-width", s->reader_line_width);
+    g_key_file_set_string(file, "general", "reader-theme", settings_reader_theme_name(s->reader_theme));
 }
 
 char *settings_export_data(const Settings *s, gsize *length) {

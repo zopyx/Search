@@ -59,6 +59,9 @@ int main(void) {
     EXPECT(s->tab_sleep_enabled == TRUE, "tab sleep on by default");
     EXPECT(s->tab_sleep_minutes == 30, "default tab sleep 30 minutes");
     EXPECT(s->tab_sleep_max_tabs == 12, "default tab sleep max tabs 12");
+    EXPECT(s->reader_font_size == 19, "default reader font 19");
+    EXPECT(s->reader_line_width == 680, "default reader width 680");
+    EXPECT(s->reader_theme == READER_THEME_AUTO, "default reader theme auto");
 
     s->engine = ENGINE_DUCKDUCKGO;
     s->block_ads = FALSE;
@@ -106,6 +109,9 @@ int main(void) {
     s->tab_sleep_enabled = FALSE;
     s->tab_sleep_minutes = 7;
     s->tab_sleep_max_tabs = 20;
+    s->reader_font_size = 24;
+    s->reader_line_width = 860;
+    s->reader_theme = READER_THEME_SEPIA;
     settings_save(s);
     settings_free(s);
 
@@ -152,6 +158,9 @@ int main(void) {
     EXPECT(again->tab_sleep_enabled == FALSE, "tab sleep toggle saved");
     EXPECT(again->tab_sleep_minutes == 7, "tab sleep minutes saved");
     EXPECT(again->tab_sleep_max_tabs == 20, "tab sleep max tabs saved");
+    EXPECT(again->reader_font_size == 24, "reader font saved");
+    EXPECT(again->reader_line_width == 860, "reader width saved");
+    EXPECT(again->reader_theme == READER_THEME_SEPIA, "reader theme saved");
     settings_free(again);
 
     // A partial settings file keeps the defaults for the missing keys and
@@ -172,6 +181,7 @@ int main(void) {
     EXPECT(g_strcmp0(partial->newtab_gradient, "forest") == 0, "partial file reads gradient preset");
     EXPECT(partial->darken_light_pages == TRUE, "partial file reads darken toggle");
     EXPECT(g_strcmp0(partial->newtab_mural, "stars") == 0, "partial file keeps mural default");
+    EXPECT(partial->reader_font_size == 19, "partial file keeps reader defaults");
     settings_free(partial);
 
     // Unknown layout and malformed values fall back to the defaults.
@@ -182,6 +192,21 @@ int main(void) {
     settings_free(unknown);
     EXPECT(strcmp(settings_layout_name(LAYOUT_TOP_TABS), "top") == 0, "layout name top");
     EXPECT(settings_layout_from_name("top") == LAYOUT_TOP_TABS, "layout from name top");
+
+    // Reader options outside their ranges are clamped, and names round-trip.
+    GKeyFile *rk = g_key_file_new();
+    g_key_file_set_integer(rk, "general", "reader-font-size", 99);
+    g_key_file_set_integer(rk, "general", "reader-line-width", 10);
+    g_key_file_set_string(rk, "general", "reader-theme", "dark");
+    g_key_file_save_to_file(rk, path, NULL);
+    g_key_file_free(rk);
+    Settings *clamped = settings_open(path);
+    EXPECT(clamped->reader_font_size == 28, "reader font clamped high");
+    EXPECT(clamped->reader_line_width == 480, "reader width clamped low");
+    EXPECT(clamped->reader_theme == READER_THEME_DARK, "reader theme read");
+    EXPECT(strcmp(settings_reader_theme_name(READER_THEME_SEPIA), "sepia") == 0, "reader theme name");
+    EXPECT(settings_reader_theme_from_name("bogus") == READER_THEME_AUTO, "unknown reader theme auto");
+    settings_free(clamped);
 
     // An unknown saved language falls back to the default instead of breaking.
     // Unknown background values fall back the same way.
