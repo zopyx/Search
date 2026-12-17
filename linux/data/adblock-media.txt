@@ -1,0 +1,23 @@
+! Search media-site rules: YouTube and SoundCloud, Adblock Plus syntax.
+[Adblock Plus 2.0]
+! YouTube ad reports and ad paths, never the video itself.
+||youtube.com/api/stats/ads
+||youtube.com/pagead/
+||youtube.com/ptracking
+||youtube.com/get_midroll_info
+||youtube.com/youtubei/v1/player/ad_break
+||youtube.com/pcs/activeview
+||youtube.com/api/stats/qoe?*adformat=
+! Google's ad paths and the video ads SDK, only on YouTube's pages.
+||google.com/pagead/$domain=youtube.com|youtube-nocookie.com
+||imasdk.googleapis.com/$domain=youtube.com|youtube-nocookie.com
+! Let YouTube's one-line blocker test through in its own frames.
+@@||static.doubleclick.net/instream/ad_status.js$domain=youtube.com|youtube-nocookie.com
+! Sponsored tiles, masthead and promoted cards in YouTube's pages.
+youtube.com##ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer), ytd-rich-item-renderer:has(ytd-ad-slot-renderer), ytd-rich-section-renderer:has(> #content > ytd-statement-banner-renderer), ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-display-ad-renderer, ytd-promoted-sparkles-web-renderer, ytd-promoted-video-renderer, ytd-compact-promoted-video-renderer, ytd-search-pyv-renderer, ytd-banner-promo-renderer, ytd-statement-banner-renderer, ytd-video-masthead-ad-v3-renderer, #masthead-ad, ytd-companion-slot-renderer, ytd-action-companion-ad-renderer, ytd-player-legacy-desktop-watch-ads-renderer
+youtube.com##ytm-rich-item-renderer:has(> ad-slot-renderer), ad-slot-renderer, ytm-promoted-sparkles-web-renderer, ytm-companion-ad-renderer
+! SoundCloud audio ads and banner boxes.
+||api-v2.soundcloud.com/audio-ads
+||adswizz.com^$domain=soundcloud.com
+||htlbid.com^$domain=soundcloud.com
+soundcloud.com##.bannerAd

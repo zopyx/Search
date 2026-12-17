@@ -4,6 +4,8 @@
     <file>style.css</file>
     <file>reader.js</file>
     <file>trackers.json</file>
+    <file>adblock-base.txt</file>
+    <file>adblock-media.txt</file>
     <file>hide-picker.js</file>
     <file>login.js</file>
     <file>peek.js</file>

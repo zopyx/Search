@@ -86,9 +86,26 @@ so the frame is rebuilt in GTK.
   Downloads button even with an empty list; otherwise it appears while the
   list has rows. The downloads list itself lives in `src/downloads.c` (speed
   formatting, duplicate lookup, unique paths, removal).
-- **Tracker/ad blocking** on by default: a content-blocker list of common ad
-  and tracker hosts (`data/trackers.json`) compiled by WebKit into
-  `~/.local/share/search-linux/filters/`; toggle in Settings.
+- **Ad blocking** on by default: several filter lists in Adblock Plus syntax
+  (`data/adblock-base.txt` for third-party ad/tracker hosts and cosmetic slots,
+  `data/adblock-media.txt` for YouTube's ad paths/tiles and SoundCloud's audio
+  ads/banners) are parsed by `src/adblock.c` and compiled together into one
+  WebKit content-rule list in `~/.local/share/search-linux/filters/`. The
+  parser covers `||domain^`, `|start`, end anchors, `*` and `^` wildcards,
+  plain substring rules, a conservative `/regex/` subset, cosmetic `##` and
+  site-scoped `domains##` rules, `@@` exceptions and common options
+  (`third-party`/`~third-party`, `domain=`, resource types, `match-case`,
+  `document`, `elemhide`, `generichide`), with safety caps on source size
+  (4 MB), rule count (150,000), regex/selector lengths and line count.
+  Settings › Ad Blocking adds lists from local files or http(s) URLs (fetched
+  asynchronously with libsoup, cached, refreshed by **Update now**), toggles or
+  removes them, lists per-site exceptions (on for a site and its subdomains,
+  also saved in `~/.config/search-linux/adblock.ini`), offers **Report Broken
+  Page — Turn Off Here** for the current site, and shows per-list counts plus
+  what filter state each open tab has. WebKitGTK's content-filter API does not
+  report a blocked-request count, so the per-tab diagnostics show site,
+  on/off/paused and attached lists/rules. The master switch is in General
+  (and View › Block Trackers and Ads).
 - **Privacy** (`Settings › Privacy`):
   - **Clear browsing data** removes history, cache, cookies, site data (local
     storage, IndexedDB, service workers, HSTS/ITP) and the downloads list, for
@@ -162,7 +179,7 @@ so the frame is rebuilt in GTK.
   Settings toggle applies.
 - **Addresses on the command line**: `./search heise.de spiegel.de` opens them
   as tabs (also how a link from another program gets here).
-- **Settings** (`Ctrl+,`), six pages: *General* — search engine (Google,
+- **Settings** (`Ctrl+,`), seven pages: *General* — search engine (Google,
   DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
   (system/light/dark), ad blocking, session restore, proxy (empty follows the
   desktop's own); *Bookmarks* — **Bookmarks bar** on/off and bar style
@@ -170,7 +187,9 @@ so the frame is rebuilt in GTK.
   Downloads (warn before downloading again, ask where to save each file,
   remember last folder, always show downloads button, all in
   `settings.ini`); *Privacy* — clear browsing data, popup blocker, custom
-  filter rules; *Keyboard & Mouse* — the **Shortcuts** editor (see below),
+  filter rules; *Ad Blocking* — filter lists, local-file/URL subscriptions,
+  update, per-site exceptions and tab diagnostics; *Keyboard & Mouse* — the
+  **Shortcuts** editor (see below),
   the **space number keys** option and the **link peek modifier**; *Site
   permissions* — every host with saved permission decisions or a tracker
   exception, with a summary and **Reset** to remove its site settings;
@@ -270,7 +289,7 @@ is in Settings › Passwords, and Duplicate Tab here is `Ctrl+Shift+D` because
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-make test          # address, history, settings, bookmarks, session, password tools, downloads, filter/privacy logic
+make test          # address, history, settings, bookmarks, session, password tools, downloads, filter/adblock/privacy logic
 ./search           # start it
 ```
 
@@ -312,6 +331,7 @@ WebKit libraries to the helpers.
 | `src/privacy.c` | What a private tab keeps and what it leaves alone (persistence boundaries) |
 | `src/session.c` | Session model: spaces, tabs, pins, closed tabs, split pane widths |
 | `src/hides.c` | Per-host hidden-element rules |
+| `src/adblock.c` | Adblock Plus syntax parser → WebKit content-rule JSON, filter lists, per-site exceptions (`FilterRules.swift`, `Shield.swift`) |
 | `src/importer.c` | Netscape bookmark HTML parser (links and folder hierarchy) |
 | `src/sites.c` | Per-site permissions and tracker-blocking overrides (`sites.ini`) |
 | `src/secrets.c` | Saved passwords in the system keyring (libsecret) |
@@ -323,7 +343,9 @@ WebKit libraries to the helpers.
 | `data/peek.js` | Link peek badge under the configured modifier |
 | `data/style.css` | Colours and spacing (`Design.swift`) |
 | `data/reader.js` | Reader mode extraction |
-| `data/trackers.json` | Tracker/ad blocking list |
+| `data/adblock-base.txt` | Built-in ABP filter list: ad/tracker hosts, cosmetic slots |
+| `data/adblock-media.txt` | Built-in ABP list: YouTube and SoundCloud rules |
+| `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
 | `tests/` | Unit tests for the logic modules, plus `ui_passwords_test.sh` (Xvfb) |
 
 ## Still to port

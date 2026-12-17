@@ -409,3 +409,17 @@ row.tab-group > box { padding: 0 8px; }
 .privacy-rule-text { font-size: 12px; }
 .light .privacy-rule-text { color: #171717; }
 .dark .privacy-rule-text { color: #ededed; }
+
+/* Settings › Ad Blocking */
+.adblock-page { padding-bottom: 24px; }
+.adblock-row { margin: 4px 0; }
+.adblock-input { margin: 4px 0 8px; }
+.adblock-list-row {
+  padding: 8px 10px; margin: 4px 0; border-radius: 8px; border-width: 1px; border-style: solid;
+}
+.light .adblock-list-row { background-color: #fafafa; border-color: #e8e8e8; }
+.dark .adblock-list-row { background-color: #262626; border-color: #333333; }
+.adblock-title { font-size: 13px; font-weight: 600; }
+.adblock-source { font-size: 11px; opacity: 0.7; }
+.adblock-status { font-size: 11px; opacity: 0.7; }
+.adblock-tabs { font-size: 12px; padding: 1px 0; }
