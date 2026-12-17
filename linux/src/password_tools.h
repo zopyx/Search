@@ -36,6 +36,16 @@ gboolean password_validate(const char *origin, const char *username, const char 
 // Case-insensitive search over site and username; an empty query matches all.
 gboolean password_login_matches(const char *origin, const char *username, const char *query);
 
+// ── one-time codes ──────────────────────────────────────────────────────────
+
+// A one-time verification code found on the clipboard, or NULL when there is
+// none or the text is ambiguous. A bare 4-8 digit code is accepted as is;
+// longer text must name a code ("code", "verification", "OTP", "passcode",
+// "one-time", "2FA", "MFA") and contain exactly one standalone 4-8 digit
+// number, with no other 4+ digit numbers (so dates, phone numbers and pairs
+// of codes are refused). URLs and email addresses are refused. Free the result.
+char *password_otp_from_text(const char *text);
+
 // ── CSV import ──────────────────────────────────────────────────────────────
 
 typedef struct {

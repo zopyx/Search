@@ -7440,6 +7440,23 @@ static GtkWidget *build_passwords_page(SettingsUi *ui) {
     gtk_widget_set_vexpand(scroll, TRUE);
     gtk_box_append(GTK_BOX(box), scroll);
 
+    GtkWidget *info = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(info, "password-info");
+    gtk_box_append(GTK_BOX(info), settings_label_row(
+        "Passkeys (WebAuthn)",
+        "Not available on Linux. WebKitGTK 2.54.5 is built without WebAuthn "
+        "(ENABLE_WEB_AUTHN is off for the GTK port and there is no GTK passkey or "
+        "platform-authenticator API), so sites cannot create or use passkeys here. "
+        "Passkeys from iCloud Keychain and one-time codes from Messages are macOS-only.",
+        NULL));
+    gtk_box_append(GTK_BOX(info), settings_label_row(
+        "Verification codes",
+        "When a one-time-code field is focused on a sign-in page, a 4–8 digit code "
+        "found on the clipboard appears in the bar above the page. Click it to fill the "
+        "field; nothing is filled on its own, and private tabs never offer codes.",
+        NULL));
+    gtk_box_append(GTK_BOX(box), info);
+
     passwords_ui_reload(pui);
     return box;
 }
@@ -9223,12 +9240,17 @@ static void on_fill_clicked(GtkButton *button, gpointer data) {
     gtk_widget_grab_focus(tab->view);
 }
 
-static void show_fill_bar(App *app, Tab *tab) {
+static void clear_fill_buttons(App *app) {
     if (app->fill_buttons == NULL) return;
     GtkWidget *child;
     while ((child = gtk_widget_get_first_child(app->fill_buttons)) != NULL) {
         gtk_box_remove(GTK_BOX(app->fill_buttons), child);
     }
+}
+
+static void show_fill_bar(App *app, Tab *tab) {
+    if (app->fill_buttons == NULL) return;
+    clear_fill_buttons(app);
     char *host = host_of(tab_url(tab));
     if (host == NULL) {
         hide_fill_bar(app);
@@ -9257,6 +9279,113 @@ static void show_fill_bar(App *app, Tab *tab) {
     }
     secrets_credentials_free(creds);
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->fill_revealer), TRUE);
+}
+
+// The tab that owns a view, or NULL once the view's tab has been closed.
+// The view pointer is compared, never dereferenced.
+static Tab *tab_for_view(App *app, WebKitWebView *view) {
+    if (app == NULL || view == NULL) return NULL;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            if (tab->view == GTK_WIDGET(view)) return tab;
+        }
+    }
+    return NULL;
+}
+
+typedef struct {
+    App *app;
+    WebKitWebView *view;
+    char *code;
+} OtpChoice;
+
+static void otp_choice_destroy(gpointer data, GClosure *closure) {
+    (void)closure;
+    OtpChoice *c = data;
+    if (c == NULL) return;
+    if (c->view != NULL) g_object_unref(c->view);
+    g_free(c->code);
+    g_free(c);
+}
+
+static void on_otp_fill_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    OtpChoice *c = data;
+    App *app = c->app;
+    Tab *tab = tab_for_view(app, c->view);
+    if (tab != NULL && tab == app->active) {
+        char *code = js_quote(c->code);
+        char *script = g_strdup_printf("window.__searchFillOtp && window.__searchFillOtp(%s);", code);
+        g_free(code);
+        webkit_web_view_evaluate_javascript(c->view, script, -1, NULL, NULL, NULL, NULL, NULL);
+        g_free(script);
+        hide_fill_bar(app);
+        gtk_widget_grab_focus(GTK_WIDGET(c->view));
+    }
+}
+
+static void show_otp_bar(App *app, WebKitWebView *view, const char *code) {
+    if (app->fill_buttons == NULL || code == NULL) return;
+    clear_fill_buttons(app);
+    gtk_label_set_text(GTK_LABEL(app->fill_label), "Verification code from clipboard");
+    char *label = g_strdup_printf("Use %s", code);
+    GtkWidget *btn = gtk_button_new_with_label(label);
+    g_free(label);
+    gtk_widget_add_css_class(btn, "fillbar-choice");
+    gtk_widget_set_focusable(btn, FALSE);
+    gtk_widget_set_tooltip_text(btn, "Fill this code into the focused field");
+    OtpChoice *ctx = g_new0(OtpChoice, 1);
+    ctx->app = app;
+    ctx->view = WEBKIT_WEB_VIEW(g_object_ref(view));
+    ctx->code = g_strdup(code);
+    g_signal_connect_data(btn, "clicked", G_CALLBACK(on_otp_fill_clicked), ctx, otp_choice_destroy, 0);
+    gtk_box_append(GTK_BOX(app->fill_buttons), btn);
+    gtk_revealer_set_reveal_child(GTK_REVEALER(app->fill_revealer), TRUE);
+}
+
+typedef struct {
+    App *app;
+    WebKitWebView *view;
+    char *uri;
+} OtpClipboardCtx;
+
+static void on_otp_clipboard_text(GObject *source, GAsyncResult *res, gpointer data) {
+    OtpClipboardCtx *ctx = data;
+    GError *error = NULL;
+    char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), res, &error);
+    if (error != NULL) g_error_free(error);
+    Tab *tab = tab_for_view(ctx->app, ctx->view);
+    if (text != NULL && tab != NULL && tab == ctx->app->active &&
+        g_strcmp0(tab_url(tab), ctx->uri) == 0) {
+        char *code = password_otp_from_text(text);
+        if (code != NULL) {
+            show_otp_bar(ctx->app, ctx->view, code);
+            g_free(code);
+        }
+    }
+    g_free(text);
+    g_free(ctx->uri);
+    g_object_unref(ctx->view);
+    g_free(ctx);
+}
+
+// A one-time-code field was focused: read the clipboard, and if it holds an
+// unambiguous code, offer it in the bar. Nothing is filled until clicked.
+static void offer_otp_from_clipboard(App *app, Tab *tab) {
+    if (!privacy_offer_passwords(tab->is_private)) return;
+    char *host = host_of(tab_url(tab));
+    gboolean has_host = host != NULL;
+    g_free(host);
+    if (!has_host || tab->view == NULL) return;
+    GdkClipboard *clipboard = gtk_widget_get_clipboard(tab->view);
+    if (clipboard == NULL) return;
+    OtpClipboardCtx *ctx = g_new0(OtpClipboardCtx, 1);
+    ctx->app = app;
+    ctx->view = WEBKIT_WEB_VIEW(g_object_ref(tab->view));
+    ctx->uri = g_strdup(tab_url(tab));
+    gdk_clipboard_read_text_async(clipboard, NULL, on_otp_clipboard_text, ctx);
 }
 
 typedef struct {
@@ -9364,6 +9493,8 @@ static void on_login_message(WebKitUserContentManager *manager, JSCValue *value,
     if (type == NULL) return;
     if (strcmp(type, "focus") == 0) {
         show_fill_bar(app, tab);
+    } else if (strcmp(type, "otp") == 0) {
+        offer_otp_from_clipboard(app, tab);
     } else if (strcmp(type, "submit") == 0) {
         char *username = jsc_string_prop(value, "username");
         char *password = jsc_string_prop(value, "password");

@@ -381,6 +381,13 @@ row.tab-group > box { padding: 0 8px; }
 .password-empty { padding: 14px; font-size: 12px; }
 .light .password-empty { color: #8c8c8c; }
 .dark .password-empty { color: #949494; }
+.password-info {
+  padding-top: 10px;
+  border-top-width: 1px;
+  border-top-style: solid;
+}
+.light .password-info { border-top-color: #e8e8e8; }
+.dark .password-info { border-top-color: #333333; }
 
 /* Blocked popup bar above the page */
 .popupbar { padding: 6px 10px; border-radius: 10px; border-width: 1px; }

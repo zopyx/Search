@@ -273,7 +273,12 @@ so the frame is rebuilt in GTK.
   accounts for the site; picking one fills the form (through the page's own
   input events), nothing is filled on its own. After a form with a password
   is submitted, Search asks "Save the password for …?" once and stores it in
-  the keyring. Passkeys and one-time codes are not ported.
+  the keyring. **Verification codes**: focusing a one-time-code field on a
+  sign-in page checks the clipboard and, when it holds an unambiguous 4–8
+  digit code (alone or in a message that says "code"/"verification"/"OTP"),
+  offers **Use 123456** in the same bar; clicking it fills the focused field,
+  nothing is filled on its own, and private tabs never offer codes. Passkeys
+  (WebAuthn) are not available — see "Passkeys and verification codes" below.
 - **Password manager** (Settings › Passwords): lists every saved login from
   libsecret (schema `app.searchbrowser.SearchLinux.Password`), with search over
   site and username, passwords masked until **Show** is clicked, **Copy** to
@@ -287,6 +292,68 @@ so the frame is rebuilt in GTK.
   UTF-8 BOM. Invalid or duplicate rows are skipped and reported by line
   number without exposing passwords. Apple Passwords / iCloud shared groups
   have no Linux counterpart; local logins live only in the desktop keyring.
+  The page ends with a short note on passkey availability and clipboard
+  verification codes.
+
+## Passkeys and verification codes
+
+### WebKitGTK 2.54.5: no WebAuthn API
+
+Checked before writing any code, against the headers the build uses
+(`.sysroot/usr/include/webkitgtk-6.0/webkit/` and
+`../../WebKit-deps/install/include/webkitgtk-6.0/webkit/`, all 86 headers)
+and the WebKit sources in `../WebKit`:
+
+- **No public GTK API.** Searching the installed headers for
+  `WebAuthn`, `Passkey`, `PublicKeyCredential` and `Authenticator` finds
+  nothing. The only matches for `credential`/`authenticate` are HTTP
+  authentication types: `WebKitAuthenticationRequest.h` (`authenticate`
+  signal, `WebKitAuthenticationScheme`), `WebKitCredential.h` (username/
+  password/certificate for HTTP auth) and `WebKitNetworkSession`'s
+  `webkit_network_session_set_persistent_credential_storage_enabled` (HTTP
+  credentials, not passkeys). There is no `WebKitWebAuthn*`,
+  `WebKitPublicKeyCredential*`, `WebKitAuthenticator*` or `WebKitPasskey*`
+  header, and no `webkit_web_view_*` / `webkit_web_context_*` function or
+  property for WebAuthn or platform authenticators.
+- **The GTK port is built without WebAuthn.** In WebKit's
+  `Source/cmake/WebKitFeatures.cmake` line 316:
+  `WEBKIT_OPTION_DEFINE(ENABLE_WEB_AUTHN "Toggle Web AuthN support" PRIVATE OFF)`.
+  Only `Source/cmake/OptionsMac.cmake` and `OptionsIOS.cmake` (and
+  `Source/WTF/wtf/PlatformEnableCocoa.h`) turn it on. The local build's
+  `WebKitBuild/GTK/CMakeCache.txt` has `ENABLE_WEB_AUTHN:BOOL=OFF`.
+- **No non-Cocoa platform authenticator backend.** WebCore's
+  `Source/WebCore/Modules/webauthn/*.idl` are `Conditional=WEB_AUTHN`;
+  `Source/WebKit/UIProcess/WebAuthentication/` contains only `Cocoa/`
+  (AuthenticationServices), `fido/` (USB/NFC security keys), `Virtual/` and
+  `Mock/`, with no GTK/GLib or libsecret platform-authenticator
+  implementation; `WebPageProxy.cpp` guards its
+  `WebAuthenticatorCoordinatorProxy` use with `#if ENABLE(WEB_AUTHN)`.
+  Consequently a GTK build cannot create or assert passkeys, and there is no
+  WebKit hook to plug a libsecret / freedesktop Secret Service passkey store
+  into. The Mac's `Passkeys.swift` relies on
+  `ASAuthorizationWebBrowserPublicKeyCredentialManager` and iCloud Keychain
+  (and `MessageCodeTarget.swift` on Messages and `SecTrust`), which have no
+  Linux/WebKitGTK equivalent.
+
+So there is deliberately no dead passkey registration code here. Settings ›
+Passwords and `search://about` say passkeys are unavailable on Linux and why.
+
+### What Search for Linux does
+
+- **One-time codes from the clipboard** (instead of Messages): `data/login.js`
+  recognizes one-time-code fields (`autocomplete="one-time-code"`, or a
+  code/OTP/2FA/verification/passcode name, id, placeholder or label with a
+  numeric hint or `maxlength` 4–8) and reports focus to the app.
+  `password_otp_from_text()` in `src/password_tools.c` reads the clipboard:
+  a bare 4–8 digit string is accepted; longer text needs a code keyword and
+  exactly one standalone 4–8 digit number, ignoring 1–3 digit numbers (like
+  "10 minutes") and refusing URLs, email addresses, phone numbers, dates and
+  pairs of codes. If a code is found, the bar above the page offers
+  **Use 123456**; clicking it fills the focused field through the page's own
+  `input`/`change` events. Nothing is auto-filled, private tabs never offer
+  codes, and a code is not read into the page until clicked. No TOTP secret
+  store/authenticator was added — the Mac feature is Messages code
+  detection, not a TOTP generator.
 - **Light or dark**, the same greys `Design.swift` uses; links that ask for a
   new window open a tab.
 
@@ -406,8 +473,8 @@ WebKit libraries to the helpers.
 | `src/importer.c` | Netscape bookmark HTML parser (links and folder hierarchy) |
 | `src/sites.c` | Per-site permissions and tracker-blocking overrides (`sites.ini`) |
 | `src/secrets.c` | Saved passwords in the system keyring (libsecret) |
-| `src/password_tools.c` | Password generator, validation, search matching, CSV import parser |
-| `data/login.js` | Login form detection and filling |
+| `src/password_tools.c` | Password generator, validation, search matching, CSV import parser, clipboard one-time-code extraction |
+| `data/login.js` | Login form and one-time-code field detection, filling |
 | `src/internal.c` | `search://` pages as HTML |
 | `src/zoom.c` | Zoom levels remembered per site |
 | `data/hide-picker.js` | Element picker for "hide for good" |
@@ -422,7 +489,10 @@ WebKit libraries to the helpers.
 
 ## Still to port
 
-- Passkeys (WebAuthn) and one-time codes from authenticators.
+- Passkeys (WebAuthn): blocked on WebKitGTK — the 2.54.5 GTK build has
+  `ENABLE_WEB_AUTHN=OFF` and no public GTK WebAuthn/platform-authenticator
+  API (see "Passkeys and verification codes"); only clipboard one-time codes
+  are offered.
 - WebKitGTK's public Web Inspector API exposes only show/close/attach/detach:
   the JavaScript Console key opens the inspector without focusing Console, and
   View › Inspect Element opens the inspector (element picking from the menu is
