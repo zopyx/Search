@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>PiP Audio Page</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; }
+    h1 { font-size: 20px; }
+  </style>
+</head>
+<body>
+  <h1>Picture-in-Picture audio test</h1>
+  <p>An audio-only page: the floating window shows its title and controls, with no video frames.</p>
+  <audio id="tone" title="PiP Test Audio" src="pip_test_audio.wav" controls loop></audio>
+  <button id="play" type="button">Play Audio</button>
+  <p id="status">status: idle</p>
+  <script>
+    var a = document.getElementById('tone');
+    function note(s) { document.getElementById('status').textContent = 'status: ' + s; }
+    a.addEventListener('play', function () { note('playing'); });
+    a.addEventListener('pause', function () { note('paused'); });
+    document.getElementById('play').addEventListener('click', function () {
+      a.muted = false;
+      var p = a.play();
+      if (p && p.catch) p.catch(function () { a.muted = true; a.play().catch(function () {}); });
+    });
+    document.addEventListener('click', function () { a.muted = false; a.play().catch(function () {}); });
+    a.play().catch(function () {});
+  </script>
+</body>
+</html>

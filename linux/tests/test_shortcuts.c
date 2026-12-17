@@ -179,6 +179,7 @@ int main(void) {
     expect_default(s, "inspect-element", "Ctrl+Alt+C");
     expect_default(s, "developer-mode", "Ctrl+Alt+Shift+I");
     expect_default(s, "full-screen", "F11");
+    expect_default(s, "float-video", "Ctrl+Shift+P");
     expect_default(s, "split-view", "Ctrl+Alt+N");
     expect_default(s, "separate-split", "Ctrl+Alt+Shift+N");
     expect_default(s, "previous-tab", "Ctrl+Shift+Bracketleft");

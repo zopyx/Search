@@ -99,7 +99,7 @@ int main(void) {
         "undo", "redo", "cut", "copy", "paste", "paste-match", "select-all",
         "find", "find-next", "find-previous",
         "show-sidebar", "zoom-in", "zoom-out", "actual-size", "reload", "reload-origin",
-        "reader", "page-outline", "auto-scroll", "hide-elements", "full-screen", "block-ads", "restore-session",
+        "reader", "page-outline", "auto-scroll", "hide-elements", "full-screen", "float-video", "block-ads", "restore-session",
         "site-settings",
         "web-inspector", "javascript-console", "inspect-element", "developer-mode",
         "theme",
@@ -190,6 +190,17 @@ int main(void) {
     EXPECT(menu_item_enabled(menu_item_find("find"), &ctx), "find on a web page");
     EXPECT(menu_item_enabled(menu_item_find("page-outline"), &ctx), "outline on a web page");
     EXPECT(menu_item_enabled(menu_item_find("auto-scroll"), &ctx), "autoscroll on a web page");
+    // Float Video needs media in the page; when floating it can be turned off.
+    EXPECT(!menu_item_enabled(menu_item_find("float-video"), &ctx), "float needs media");
+    ctx.has_media = TRUE;
+    EXPECT(menu_item_enabled(menu_item_find("float-video"), &ctx), "float with media");
+    EXPECT(!menu_item_checked(menu_item_find("float-video"), &ctx), "float unticked");
+    ctx.floating = TRUE;
+    EXPECT(menu_item_checked(menu_item_find("float-video"), &ctx), "float ticked");
+    ctx.has_media = FALSE;
+    EXPECT(menu_item_enabled(menu_item_find("float-video"), &ctx), "float can close while open");
+    ctx.has_media = TRUE;
+    ctx.floating = FALSE;
     EXPECT(!menu_item_checked(menu_item_find("page-outline"), &ctx), "outline panel starts closed");
     EXPECT(!menu_item_checked(menu_item_find("auto-scroll"), &ctx), "autoscroll starts off");
     ctx.panel_outline = TRUE;

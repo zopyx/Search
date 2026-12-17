@@ -70,6 +70,8 @@ typedef struct {
     gboolean panel_downloads;
     gboolean panel_outline;
     gboolean autoscroll;
+    gboolean has_media; // the active tab has a loaded/playing video or audio
+    gboolean floating;  // the active tab is the one in the floating window
     gboolean inspector_available; // Settings › Developer › Web Inspector is on
     gboolean developer_mode;      // Developer Mode for the active site
 } MenuContext;
