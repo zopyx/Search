@@ -22,6 +22,7 @@ int main(void) {
     session_group_add(s, work, 1, "News", 2, TRUE);
     session_space_add_tab(s, work, "https://www.heise.de/", "heise online", 1);
     session_space_add_tab(s, work, "https://www.spiegel.de/", "DER SPIEGEL", 0);
+    session_tab_set_keep_awake(s, work, TRUE);
     session_tab_set_split(s, work, 7);
     session_tab_set_split_pos(s, work, 1);
     double split_sizes[4] = { 0.35, 0.65, 0.0, 0.0 };
@@ -30,6 +31,9 @@ int main(void) {
     session_set_active(s, (int)work, 1);
     session_pin_add(s, "https://www.onkopedia.com/de", "Onkopedia");
     session_pin_add(s, "https://www.onkopedia.com/de", "Onkopedia");
+    session_pin_set_keep_awake(s, "https://www.onkopedia.com/de", TRUE);
+    session_pin_set_folder(s, "https://www.onkopedia.com/de", "Medical");
+    session_pin_add(s, "https://news.ycombinator.com/", "Hacker News");
     session_closed_push(s, "https://www.google.com/", "Google");
 
     char *text = session_to_text(s);
@@ -57,6 +61,8 @@ int main(void) {
     EXPECT(((SessionPage *)g_ptr_array_index(w->tabs, 1))->group == 0, "ungrouped tab kept");
     EXPECT(((SessionPage *)g_ptr_array_index(w->tabs, 1))->split == 7, "tab split id kept");
     EXPECT(((SessionPage *)g_ptr_array_index(w->tabs, 1))->split_pos == 1, "tab split position kept");
+    EXPECT(((SessionPage *)g_ptr_array_index(w->tabs, 1))->keep_awake == TRUE, "tab keep awake kept");
+    EXPECT(((SessionPage *)g_ptr_array_index(w->tabs, 0))->keep_awake == FALSE, "tab sleep default kept");
     EXPECT(w->splits->len == 1, "one split in work");
     SessionSplit *split = g_ptr_array_index(w->splits, 0);
     EXPECT(split->id == 7, "split id kept");
@@ -66,11 +72,17 @@ int main(void) {
     EXPECT(h->splits->len == 0, "no splits in personal");
     EXPECT(back->active_space == 0, "active space kept");
     EXPECT(w->active == 1, "active tab kept");
-    EXPECT(back->pins->len == 1, "pins deduplicated");
+    EXPECT(back->pins->len == 2, "pins deduplicated");
+    SessionPage *pin0 = g_ptr_array_index(back->pins, 0);
+    SessionPage *pin1 = g_ptr_array_index(back->pins, 1);
+    EXPECT(pin0->keep_awake == TRUE, "pin keep awake kept");
+    EXPECT(strcmp(pin0->folder, "Medical") == 0, "pin folder kept");
+    EXPECT(pin1->keep_awake == FALSE, "pin sleep default kept");
+    EXPECT(pin1->folder != NULL && pin1->folder[0] == '\0', "pin folder empty default");
     EXPECT(back->closed->len == 1, "closed kept");
 
     session_pin_remove(back, "https://www.onkopedia.com/de");
-    EXPECT(back->pins->len == 0, "pin removed");
+    EXPECT(back->pins->len == 1, "pin removed");
     session_free(back);
 
     // Bad input gives an empty session, not a crash.

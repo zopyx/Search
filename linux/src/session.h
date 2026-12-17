@@ -13,6 +13,8 @@ typedef struct {
     int group;     // 0: not in a group
     int split;     // 0: not in a split view
     int split_pos; // 0-based pane position inside that split
+    gboolean keep_awake; // tab / pin is never put to sleep
+    char *folder;  // pins: folder name, empty for none
 } SessionPage;
 
 typedef struct {
@@ -54,11 +56,15 @@ void session_group_add(Session *session, guint space, int id, const char *name, 
 void session_tab_set_split(Session *session, guint space, int split);
 // Marks the tab added last in that space with its pane position (0-based).
 void session_tab_set_split_pos(Session *session, guint space, int pos);
+// Marks the tab added last in that space as kept awake (never auto-slept).
+void session_tab_set_keep_awake(Session *session, guint space, gboolean keep_awake);
 // Remembers the pane widths of split `id` in that space.
 void session_split_add(Session *session, guint space, int id, guint count, const double *sizes);
 void session_set_active(Session *session, int space, int tab);
 void session_pin_add(Session *session, const char *url, const char *title);
 void session_pin_remove(Session *session, const char *url);
+void session_pin_set_keep_awake(Session *session, const char *url, gboolean keep_awake);
+void session_pin_set_folder(Session *session, const char *url, const char *folder);
 void session_closed_push(Session *session, const char *url, const char *title);
 
 char *session_to_text(Session *session);

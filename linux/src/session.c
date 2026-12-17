@@ -6,6 +6,7 @@ static void page_free(gpointer data) {
     SessionPage *p = data;
     g_free(p->url);
     g_free(p->title);
+    g_free(p->folder);
     g_free(p);
 }
 
@@ -13,6 +14,7 @@ static SessionPage *page_new(const char *url, const char *title) {
     SessionPage *p = g_new0(SessionPage, 1);
     p->url = g_strdup(url);
     p->title = g_strdup(title ? title : "");
+    p->folder = g_strdup("");
     return p;
 }
 
@@ -75,6 +77,14 @@ void session_tab_set_split_pos(Session *session, guint space, int pos) {
     if (s->tabs->len == 0) return;
     SessionPage *p = g_ptr_array_index(s->tabs, s->tabs->len - 1);
     p->split_pos = pos > 0 ? pos : 0;
+}
+
+void session_tab_set_keep_awake(Session *session, guint space, gboolean keep_awake) {
+    if (space >= session->spaces->len) return;
+    SessionSpace *s = g_ptr_array_index(session->spaces, space);
+    if (s->tabs->len == 0) return;
+    SessionPage *p = g_ptr_array_index(s->tabs, s->tabs->len - 1);
+    p->keep_awake = keep_awake;
 }
 
 void session_split_add(Session *session, guint space, int id, guint count, const double *sizes) {
@@ -144,6 +154,29 @@ void session_pin_remove(Session *session, const char *url) {
     }
 }
 
+void session_pin_set_keep_awake(Session *session, const char *url, gboolean keep_awake) {
+    if (url == NULL) return;
+    for (guint i = 0; i < session->pins->len; i++) {
+        SessionPage *p = g_ptr_array_index(session->pins, i);
+        if (strcmp(p->url, url) == 0) {
+            p->keep_awake = keep_awake;
+            return;
+        }
+    }
+}
+
+void session_pin_set_folder(Session *session, const char *url, const char *folder) {
+    if (url == NULL) return;
+    for (guint i = 0; i < session->pins->len; i++) {
+        SessionPage *p = g_ptr_array_index(session->pins, i);
+        if (strcmp(p->url, url) == 0) {
+            g_free(p->folder);
+            p->folder = g_strdup(folder ? folder : "");
+            return;
+        }
+    }
+}
+
 void session_closed_push(Session *session, const char *url, const char *title) {
     if (url == NULL || url[0] == '\0') return;
     g_ptr_array_add(session->closed, page_new(url, title));
@@ -174,6 +207,7 @@ char *session_to_text(Session *session) {
             g_key_file_set_integer(file, tab, "group", p->group);
             g_key_file_set_integer(file, tab, "split", p->split);
             g_key_file_set_integer(file, tab, "split-pos", p->split_pos);
+            g_key_file_set_boolean(file, tab, "keep-awake", p->keep_awake);
             g_free(tab);
         }
         for (guint j = 0; j < s->splits->len; j++) {
@@ -203,6 +237,8 @@ char *session_to_text(Session *session) {
         char *group = g_strdup_printf("pin%u", i);
         g_key_file_set_string(file, group, "url", p->url);
         g_key_file_set_string(file, group, "title", p->title);
+        g_key_file_set_boolean(file, group, "keep-awake", p->keep_awake);
+        g_key_file_set_string(file, group, "folder", p->folder ? p->folder : "");
         g_free(group);
     }
     for (guint i = 0; i < session->closed->len; i++) {
@@ -241,12 +277,14 @@ Session *session_from_text(const char *text) {
             gint tab_group = g_key_file_get_integer(file, tab, "group", NULL);
             gint tab_split = g_key_file_get_integer(file, tab, "split", NULL);
             gint tab_split_pos = g_key_file_get_integer(file, tab, "split-pos", NULL);
+            gboolean tab_keep_awake = g_key_file_get_boolean(file, tab, "keep-awake", NULL);
             if (url && url[0]) {
                 session_space_add_tab(session, at, url, title, tab_group);
                 if (tab_split > 0) {
                     session_tab_set_split(session, at, tab_split);
                     session_tab_set_split_pos(session, at, tab_split_pos);
                 }
+                if (tab_keep_awake) session_tab_set_keep_awake(session, at, TRUE);
             }
             g_free(url);
             g_free(title);
@@ -291,9 +329,16 @@ Session *session_from_text(const char *text) {
         char *group = g_strdup_printf("pin%d", i);
         char *url = g_key_file_get_string(file, group, "url", NULL);
         char *title = g_key_file_get_string(file, group, "title", NULL);
-        if (url && url[0]) session_pin_add(session, url, title);
+        gboolean keep_awake = g_key_file_get_boolean(file, group, "keep-awake", NULL);
+        char *folder = g_key_file_get_string(file, group, "folder", NULL);
+        if (url && url[0]) {
+            session_pin_add(session, url, title);
+            if (keep_awake) session_pin_set_keep_awake(session, url, TRUE);
+            if (folder && folder[0]) session_pin_set_folder(session, url, folder);
+        }
         g_free(url);
         g_free(title);
+        g_free(folder);
         g_free(group);
     }
     gint closed = g_key_file_get_integer(file, "session", "closed-count", NULL);

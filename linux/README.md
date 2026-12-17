@@ -20,12 +20,32 @@ so the frame is rebuilt in GTK.
   stays available as a floating button over the page.
 - **Tabs in a column** on the left: the open tab marked, close button on hover,
   favicon (letter until the site's icon arrives), `+ New tab` under the last
-  row. Right-click a row for **Pin Tab** / **Close Tab**.
+  row. Right-click a row for **Pin Tab**, **Keep Awake**, **Duplicate Tab**,
+  **Duplicate in Private Tab**, **Open in Split View**, **Move to Group** /
+  **New Group…**, **Remove from Group**, **Mute Tab** and **Close Tab**.
+  Inactive tabs show a blue `●` or number for title changes they saw while in
+  the background; the badge clears when the tab is activated.
+- **Tab memory (sleeping tabs)**: inactive tabs are unloaded after the idle
+  time in Settings › General (30 minutes by default) or when more than the
+  configured number of tabs (12 by default) are loaded, whichever comes first.
+  A sleeping tab shows `zZ` and dims its title; clicking it wakes it, reloads
+  its URL and restores its scroll position and back/forward history. **Keep
+  Awake** in a tab's (or pinned site's) right-click menu prevents it from
+  being unloaded; the choice is saved in the session. Private tabs, tabs in a
+  split view and tabs that are still loading are not unloaded automatically.
+  Settings › General has the enable toggle, minutes and loaded-tab limit.
+- **Hover preview**: rest the pointer on a tab row for about half a second and
+  a small popover shows a WebKit snapshot thumbnail of the page with its title
+  and address (or says that the tab is sleeping); it hides as the pointer
+  leaves the row.
 - **Spaces**: chips at the top of the column, each its own set of tabs. `+`
   adds one, right-click a chip to rename or delete it. Every space keeps its
   tabs across restarts.
 - **Pinned sites**: their letter in a row above the tabs; clicking goes to the
-  open tab for the site or opens it; right-click to unpin. Pinned sites are
+  open tab for the site or opens it; right-click for **Keep Awake**, **Move to
+  Folder…**, **Remove from Folder**, **Open in Private Tab** and **Unpin
+  Site**. Pins in the same folder sit under a collapsible folder header;
+  folders and the keep-awake flag persist in the session. Pinned sites are
   shared by all spaces.
 - **One field**: a new tab shows it in the middle, `Ctrl+L` opens it over the
   page with the current address. Words are a search (engine from Settings,
@@ -154,7 +174,8 @@ so the frame is rebuilt in GTK.
     compiled to WebKit content-blocker JSON and re-saved to the content
     blocker store (`custom`) on every change; the apply toggle sits beside it.
 - **Session restore** on by default: spaces, their tabs (restored lazily — only
-  the active tab loads at start), pins and recently closed tabs come back from
+  the active tab loads at start), pins (with their folders and keep-awake
+  flags), tab keep-awake flags and recently closed tabs come back from
   `~/.config/search-linux/session.ini`.
 - **Reopen closed tab** (`Ctrl+Shift+T`, last 20).
 - **Hide anything, for good** (`Ctrl+Shift+H`): highlights what is under the
@@ -165,9 +186,10 @@ so the frame is rebuilt in GTK.
   (Chrome, Firefox, Safari, Arc), keeps its folder hierarchy, adds the links
   and opens the bookmarks panel. (`Ctrl+Shift+I` also opens the Web
   Inspector; reassign either key in Settings › Keyboard & Mouse › Shortcuts.)
-- **Tab groups**: right-click a tab → **New Group**; the group gets a header in
-  the column, click it to collapse or expand, right-click the header to rename
-  or delete. Groups persist in the session.
+- **Tab groups**: right-click a tab → **New Group…** (name it in the dialog)
+  or **Move to Group** to put another tab in an existing group; the group gets
+  a header in the column, click it to collapse or expand, right-click the
+  header to rename or delete. Groups persist in the session.
 - **Split View**: right-click a tab → **Open in Split View**, or drag a tab onto
   the page; up to four panes side by side. Dividers between the panes can be
   dragged (CSS-styled handles with a grip) and their widths come back from the
@@ -231,8 +253,9 @@ so the frame is rebuilt in GTK.
   as tabs (also how a link from another program gets here).
 - **Settings** (`Ctrl+,`), eight pages: *General* — search engine (Google,
   DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
-  (system/light/dark), ad blocking, session restore, live search suggestions
-  (off), proxy (empty follows the
+  (system/light/dark), ad blocking, session restore, tab memory (**Put
+  inactive tabs to sleep**, sleep after minutes, most loaded tabs), live
+  search suggestions (off), proxy (empty follows the
   desktop's own), and page translation (target language, endpoint template
   with `{lang}`/`{q}`, enable toggle; default Google Translate gtx endpoint,
   saved in `settings.ini`); *Bookmarks* — **Bookmarks bar** on/off and bar style
@@ -307,8 +330,8 @@ Settings › Keyboard & Mouse › Shortcuts (stored in
 | `Ctrl+O` | Open a local file in a new tab |
 | `Ctrl+R` / `Ctrl+Alt+R` / `Ctrl+Shift+R` | Reload / reload from origin / reader mode |
 | `Ctrl+[` / `Ctrl+]` | Back / forward (`Alt+←` / `Alt+→` stay as aliases) |
-| `Ctrl+Shift+[` / `Ctrl+Shift+]` | Previous / next tab (`Ctrl+Shift+Tab` stays as alias) |
-| `Ctrl+Tab` | Tab switcher (`Ctrl+K` opens the filterable switcher too) |
+| `Ctrl+Shift+[` / `Ctrl+Shift+]` | Previous / next tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab (cycles; `Ctrl+K` opens the filterable switcher) |
 | `Alt+1` … `Alt+9` | Jump to space (see Space number keys; `Ctrl+1–9` with the option) |
 | `Ctrl+1` … `Ctrl+9` | Jump to tab (see Space number keys; `Alt+1–9` with the option) |
 | `Ctrl+Shift+D` | Duplicate tab |
@@ -400,7 +423,8 @@ WebKit libraries to the helpers.
 | `src/privacy.c` | Clear-browsing-data time ranges and history clearing |
 | `src/shortcuts.c` | Shortcut table (defaults from the menu), combo parser, conflicts, `shortcuts.ini` |
 | `src/privacy.c` | What a private tab keeps and what it leaves alone (persistence boundaries) |
-| `src/session.c` | Session model: spaces, tabs, pins, closed tabs, split pane widths |
+| `src/session.c` | Session model: spaces, tabs, pins, pin folders, keep-awake flags, closed tabs, split pane widths |
+| `src/tabstate.c` | Tab sleep/keep-awake/unread state machine (idle minutes, loaded-tab limit, title-change counts) |
 | `src/hides.c` | Per-host hidden-element rules |
 | `src/adblock.c` | Adblock Plus syntax parser → WebKit content-rule JSON, filter lists, per-site exceptions (`FilterRules.swift`, `Shield.swift`) |
 | `src/importer.c` | Netscape bookmark HTML parser (links and folder hierarchy) |

@@ -46,6 +46,11 @@ typedef struct {
     gboolean translate_enabled; // page context menu offers Translate to …
     char *translate_target;     // target language code, "en" by default
     char *translate_endpoint;   // endpoint template with {lang} and {q}
+    // Tab memory: inactive tabs unload after the idle time or when more than
+    // the limit of tabs are loaded; kept-awake tabs are never unloaded.
+    gboolean tab_sleep_enabled;
+    int tab_sleep_minutes;  // idle minutes before an inactive tab sleeps (1..240)
+    int tab_sleep_max_tabs; // most loaded tabs before the oldest inactive sleep (2..100)
 } Settings;
 
 Settings *settings_open(const char *path);
