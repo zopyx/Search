@@ -211,3 +211,17 @@ void history_entries_free(GPtrArray *entries) {
 guint history_count(const History *history) {
     return history ? history->entries->len : 0;
 }
+
+guint history_remove_since(History *history, gint64 cutoff_usec) {
+    if (history == NULL) return 0;
+    guint removed = 0;
+    for (gint i = (gint)history->entries->len - 1; i >= 0; i--) {
+        HistoryEntry *e = g_ptr_array_index(history->entries, (guint)i);
+        if (cutoff_usec <= 0 || e->time >= cutoff_usec) {
+            g_ptr_array_remove_index(history->entries, (guint)i);
+            removed++;
+        }
+    }
+    if (removed > 0) save(history);
+    return removed;
+}

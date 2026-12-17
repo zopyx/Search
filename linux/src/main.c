@@ -14,6 +14,8 @@
 #include "zoom.h"
 #include "menu.h"
 #include "shortcuts.h"
+#include "filters.h"
+#include "privacy.h"
 
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
@@ -157,7 +159,12 @@ struct App {
     gpointer settings_ui; // SettingsUi, NULL while the dialog is closed
 
     WebKitUserContentFilter *filter;
+    WebKitUserContentFilter *custom_filter;
     WebKitUserContentFilterStore *filter_store;
+    CustomFilters *custom; // the person's own filter rules
+    GtkWidget *popup_revealer;
+    GtkLabel *popup_label;
+    GPtrArray *blocked_popups; // char* URIs of blocked popups
     char *reader_js;
     char *login_js;
     char *peek_js;
@@ -239,6 +246,11 @@ static void install_content_scripts(App *app, Tab *tab);
 static void apply_peek_modifier(App *app);
 static void open_hidden_dialog(App *app);
 static gboolean shortcut_combo_from_event(guint keyval, GdkModifierType state, KeyCombo *out);
+static void apply_filters_to_view(App *app, GtkWidget *view);
+static void recompile_custom_filters(App *app);
+static void set_privacy_status(App *app, const char *text);
+static void show_blocked_popup_bar(App *app);
+static void popup_page_refresh_rules(App *app);
 
 static char *config_path(const char *name) {
     return g_build_filename(g_get_user_config_dir(), "search-linux", name, NULL);
@@ -673,9 +685,18 @@ static void reopen_closed_tab(App *app) {
 
 static GtkWidget *on_view_create(WebKitWebView *view, WebKitNavigationAction *action, gpointer data) {
     (void)view;
-    (void)action;
     Tab *tab = data;
     App *app = tab->app;
+    // Popups opened by a script (not by clicking a link) are stopped while
+    // the blocker is on; the bar over the page says so and can open them.
+    if (app->settings->block_popups &&
+        webkit_navigation_action_get_navigation_type(action) != WEBKIT_NAVIGATION_TYPE_LINK_CLICKED) {
+        WebKitURIRequest *request = webkit_navigation_action_get_request(action);
+        const char *uri = request ? webkit_uri_request_get_uri(request) : NULL;
+        if (uri != NULL && uri[0] != '\0') g_ptr_array_add(app->blocked_popups, g_strdup(uri));
+        show_blocked_popup_bar(app);
+        return NULL;
+    }
     Space *space = tab->space;
     Tab *newtab = app_open_tab_in(app, space, NULL, FALSE, NULL);
     activate_tab(app, newtab);
@@ -835,10 +856,7 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     g_object_ref_sink(tab->view); // the tab owns one reference; parents hold their own
     WebKitSettings *settings = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(tab->view));
     webkit_settings_set_enable_developer_extras(settings, FALSE);
-    if (app->settings->block_ads && app->filter != NULL) {
-        webkit_user_content_manager_add_filter(webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view)),
-                                               app->filter);
-    }
+    apply_filters_to_view(app, tab->view);
     g_object_set_data(G_OBJECT(tab->view), "tab", tab);
     char *stack_name = g_strdup_printf("tab-%u", ++app->tab_seq);
     gtk_stack_add_named(GTK_STACK(app->stack), tab->view, stack_name);
@@ -2204,32 +2222,35 @@ static void on_download_started(GObject *source, WebKitDownload *download, gpoin
 
 // ── ad and tracker blocking ─────────────────────────────────────────────────
 
-static void add_filter_to_all_views(App *app) {
-    if (app->filter == NULL) return;
+static void apply_filters_to_manager(App *app, WebKitUserContentManager *manager) {
+    webkit_user_content_manager_remove_all_filters(manager);
+    if (app->settings->block_ads && app->filter != NULL)
+        webkit_user_content_manager_add_filter(manager, app->filter);
+    if (app->settings->block_ads && app->settings->custom_filters && app->custom_filter != NULL)
+        webkit_user_content_manager_add_filter(manager, app->custom_filter);
+}
+
+static void apply_filters_to_view(App *app, GtkWidget *view) {
+    if (view == NULL) return;
+    apply_filters_to_manager(app, webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(view)));
+}
+
+static void apply_filters_all(App *app) {
     for (guint i = 0; i < app->spaces->len; i++) {
         Space *space = g_ptr_array_index(app->spaces, i);
         for (guint j = 0; j < space->tabs->len; j++) {
             Tab *tab = g_ptr_array_index(space->tabs, j);
-            WebKitUserContentManager *manager =
-                webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view));
-            webkit_user_content_manager_remove_all_filters(manager);
-            if (app->settings->block_ads) webkit_user_content_manager_add_filter(manager, app->filter);
+            apply_filters_to_view(app, tab->view);
         }
     }
 }
 
+static void add_filter_to_all_views(App *app) {
+    apply_filters_all(app);
+}
+
 static void apply_block_ads(App *app) {
-    if (app->filter == NULL) return;
-    for (guint i = 0; i < app->spaces->len; i++) {
-        Space *space = g_ptr_array_index(app->spaces, i);
-        for (guint j = 0; j < space->tabs->len; j++) {
-            Tab *tab = g_ptr_array_index(space->tabs, j);
-            WebKitUserContentManager *manager =
-                webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view));
-            webkit_user_content_manager_remove_all_filters(manager);
-            if (app->settings->block_ads) webkit_user_content_manager_add_filter(manager, app->filter);
-        }
-    }
+    apply_filters_all(app);
 }
 
 static void on_filter_saved(GObject *source, GAsyncResult *res, gpointer data) {
@@ -2270,6 +2291,72 @@ static void setup_adblock(App *app) {
     app->filter_store = webkit_user_content_filter_store_new(dir);
     g_free(dir);
     webkit_user_content_filter_store_load(app->filter_store, "trackers", NULL, on_filter_loaded, app);
+}
+
+// ── custom content filters ──────────────────────────────────────────────────
+
+static void on_custom_filter_saved(GObject *source, GAsyncResult *res, gpointer data) {
+    App *app = data;
+    GError *error = NULL;
+    WebKitUserContentFilter *filter =
+        webkit_user_content_filter_store_save_finish(WEBKIT_USER_CONTENT_FILTER_STORE(source), res, &error);
+    if (error) {
+        char *msg = g_strdup_printf("Filter error: %s", error->message);
+        set_privacy_status(app, msg);
+        g_free(msg);
+        g_error_free(error);
+        return;
+    }
+    if (app->custom_filter != NULL) webkit_user_content_filter_unref(app->custom_filter);
+    app->custom_filter = filter;
+    apply_filters_all(app);
+}
+
+static void on_custom_filter_removed(GObject *source, GAsyncResult *res, gpointer data) {
+    (void)data;
+    GError *error = NULL;
+    webkit_user_content_filter_store_remove_finish(WEBKIT_USER_CONTENT_FILTER_STORE(source), res, &error);
+    if (error) g_error_free(error);
+}
+
+static void recompile_custom_filters(App *app) {
+    if (app->custom == NULL || app->filter_store == NULL) return;
+    FilterCompileResult *result = custom_filters_compile(app->custom);
+    GString *status = g_string_new(NULL);
+    if (result->errors->len > 0) {
+        g_string_append(status, "Filter error: ");
+        guint shown = MIN(result->errors->len, 3u);
+        for (guint i = 0; i < shown; i++) {
+            if (i) g_string_append(status, "; ");
+            g_string_append(status, (const char *)g_ptr_array_index(result->errors, i));
+        }
+        if (result->errors->len > shown)
+            g_string_append_printf(status, "; … %u more", result->errors->len - shown);
+        g_string_append(status, ".");
+    } else if (result->accepted == 0) {
+        g_string_append(status, "No custom filter rules are enabled.");
+    } else {
+        g_string_append_printf(status, "%u custom rule%s compiled.", result->accepted,
+                               result->accepted == 1 ? "" : "s");
+    }
+    set_privacy_status(app, status->str);
+    g_string_free(status, TRUE);
+
+    if (result->accepted == 0) {
+        if (app->custom_filter != NULL) {
+            webkit_user_content_filter_unref(app->custom_filter);
+            app->custom_filter = NULL;
+        }
+        apply_filters_all(app);
+        webkit_user_content_filter_store_remove(app->filter_store, "custom", NULL,
+                                                on_custom_filter_removed, app);
+    } else {
+        GBytes *source = g_bytes_new(result->json, strlen(result->json));
+        webkit_user_content_filter_store_save(app->filter_store, "custom", source, NULL,
+                                              on_custom_filter_saved, app);
+        g_bytes_unref(source);
+    }
+    filters_compile_result_free(result);
 }
 
 // ── settings window ─────────────────────────────────────────────────────────
@@ -2352,10 +2439,29 @@ typedef struct {
     GtkWidget *peek_drop;
     GArray *rows; // ShortcutRow
     gboolean updating; // set while refresh() fills the widgets back in
+
+    // Privacy page
+    GtkWidget *privacy_status;
+    GtkWidget *privacy_rules;
+    GtkWidget *privacy_entry;
+    GtkWidget *clear_history;
+    GtkWidget *clear_cache;
+    GtkWidget *clear_cookies;
+    GtkWidget *clear_site_data;
+    GtkWidget *clear_downloads;
+    GtkWidget *clear_range;
 } SettingsUi;
 
 static void settings_ui_refresh(SettingsUi *ui);
 static void open_capture(SettingsUi *ui, const ShortcutSpec *spec);
+static void privacy_rules_refresh(SettingsUi *ui);
+
+static void set_privacy_status(App *app, const char *text) {
+    if (app == NULL) return;
+    SettingsUi *ui = app->settings_ui;
+    if (ui != NULL && ui->privacy_status != NULL && GTK_IS_LABEL(ui->privacy_status))
+        gtk_label_set_text(GTK_LABEL(ui->privacy_status), text ? text : "");
+}
 
 static void settings_ui_free(gpointer data) {
     SettingsUi *ui = data;
@@ -2587,6 +2693,475 @@ static GtkWidget *settings_label_row(const char *heading, const char *hint, GtkW
     return row;
 }
 
+// ── blocked popup bar ───────────────────────────────────────────────────────
+
+static void show_blocked_popup_bar(App *app) {
+    if (app->popup_label == NULL || app->popup_revealer == NULL) return;
+    guint count = app->blocked_popups ? app->blocked_popups->len : 0;
+    char *text = count > 1 ? g_strdup_printf("Popup blocked — %u blocked", count)
+                           : g_strdup("Popup blocked");
+    gtk_label_set_text(app->popup_label, text);
+    g_free(text);
+    gtk_revealer_set_reveal_child(GTK_REVEALER(app->popup_revealer), TRUE);
+}
+
+static void on_popup_show_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    GPtrArray *uris = app->blocked_popups;
+    app->blocked_popups = g_ptr_array_new_with_free_func(g_free);
+    if (uris != NULL) {
+        for (guint i = 0; i < uris->len; i++) {
+            const char *uri = g_ptr_array_index(uris, i);
+            if (uri && uri[0]) app_open_tab(app, uri);
+        }
+        g_ptr_array_unref(uris);
+    }
+    gtk_revealer_set_reveal_child(GTK_REVEALER(app->popup_revealer), FALSE);
+}
+
+static void on_popup_dismiss_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    gtk_revealer_set_reveal_child(GTK_REVEALER(app->popup_revealer), FALSE);
+}
+
+// ── Settings › Privacy ──────────────────────────────────────────────────────
+
+static void on_popup_blocker_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->block_popups = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+}
+
+static void on_custom_filters_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->custom_filters = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    apply_filters_all(app);
+}
+
+static void clear_downloads(App *app) {
+    if (app->downloads == NULL) return;
+    for (guint i = 0; i < app->downloads->len; i++) {
+        DownloadItem *item = g_ptr_array_index(app->downloads, i);
+        if (item->download != NULL) g_signal_handlers_disconnect_by_data(item->download, item);
+        g_free(item->name);
+        g_free(item->path);
+        g_free(item);
+    }
+    g_ptr_array_set_size(app->downloads, 0);
+    if (app->panel_mode == PANEL_DOWNLOADS) render_panel(app);
+}
+
+static void on_website_data_cleared(GObject *source, GAsyncResult *res, gpointer data) {
+    App *app = data;
+    GError *error = NULL;
+    if (!webkit_website_data_manager_clear_finish(WEBKIT_WEBSITE_DATA_MANAGER(source), res, &error)) {
+        char *msg = g_strdup_printf("Could not clear website data: %s",
+                                    error ? error->message : "unknown error");
+        set_privacy_status(app, msg);
+        g_free(msg);
+        if (error) g_error_free(error);
+        return;
+    }
+    set_privacy_status(app, "Website cache, cookies and site data cleared.");
+}
+
+typedef struct {
+    App *app;
+    SettingsUi *ui;
+    PrivacyRange range;
+    gboolean history;
+    gboolean cache;
+    gboolean cookies;
+    gboolean site_data;
+    gboolean downloads;
+    GtkWidget *window;
+} ClearChoice;
+
+static void on_clear_dialog_destroy(GtkWindow *window, gpointer data) {
+    (void)window;
+    g_free(data);
+}
+
+static void on_clear_confirm(GtkButton *button, gpointer data) {
+    (void)button;
+    ClearChoice *choice = data;
+    App *app = choice->app;
+    guint history_removed = 0;
+    if (choice->history) {
+        history_removed = privacy_history_clear(app->history, choice->range, g_get_real_time());
+        if (app->panel_mode == PANEL_HISTORY) render_panel(app);
+    }
+    if (choice->downloads) clear_downloads(app);
+
+    WebKitWebsiteDataTypes types = 0;
+    if (choice->cache)
+        types |= WEBKIT_WEBSITE_DATA_MEMORY_CACHE | WEBKIT_WEBSITE_DATA_DISK_CACHE |
+                 WEBKIT_WEBSITE_DATA_OFFLINE_APPLICATION_CACHE | WEBKIT_WEBSITE_DATA_DOM_CACHE;
+    if (choice->cookies)
+        types |= WEBKIT_WEBSITE_DATA_COOKIES | WEBKIT_WEBSITE_DATA_SESSION_STORAGE;
+    if (choice->site_data)
+        types |= WEBKIT_WEBSITE_DATA_LOCAL_STORAGE | WEBKIT_WEBSITE_DATA_INDEXEDDB_DATABASES |
+                 WEBKIT_WEBSITE_DATA_SERVICE_WORKER_REGISTRATIONS | WEBKIT_WEBSITE_DATA_HSTS_CACHE |
+                 WEBKIT_WEBSITE_DATA_ITP | WEBKIT_WEBSITE_DATA_DEVICE_ID_HASH_SALT;
+    if (types != 0) {
+        WebKitWebsiteDataManager *manager =
+            webkit_network_session_get_website_data_manager(webkit_network_session_get_default());
+        GTimeSpan timespan = (GTimeSpan)privacy_range_span_usec(choice->range);
+        webkit_website_data_manager_clear(manager, types, timespan, NULL, on_website_data_cleared, app);
+    }
+
+    if (choice->history && !choice->cache && !choice->cookies && !choice->site_data) {
+        char *msg = g_strdup_printf("Cleared %u history entries.", history_removed);
+        set_privacy_status(app, msg);
+        g_free(msg);
+    } else if (!choice->cache && !choice->cookies && !choice->site_data) {
+        set_privacy_status(app, "Browsing data cleared.");
+    }
+    gtk_window_destroy(GTK_WINDOW(choice->window));
+}
+
+static void on_clear_cancel(GtkButton *button, gpointer data) {
+    (void)button;
+    ClearChoice *choice = data;
+    gtk_window_destroy(GTK_WINDOW(choice->window));
+}
+
+static void on_clear_browsing_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    SettingsUi *ui = data;
+    App *app = ui->app;
+    gboolean history = gtk_check_button_get_active(GTK_CHECK_BUTTON(ui->clear_history));
+    gboolean cache = gtk_check_button_get_active(GTK_CHECK_BUTTON(ui->clear_cache));
+    gboolean cookies = gtk_check_button_get_active(GTK_CHECK_BUTTON(ui->clear_cookies));
+    gboolean site = gtk_check_button_get_active(GTK_CHECK_BUTTON(ui->clear_site_data));
+    gboolean downloads = gtk_check_button_get_active(GTK_CHECK_BUTTON(ui->clear_downloads));
+    if (!history && !cache && !cookies && !site && !downloads) {
+        set_privacy_status(app, "Nothing is selected to clear.");
+        return;
+    }
+    guint selected_range = gtk_drop_down_get_selected(GTK_DROP_DOWN(ui->clear_range));
+    if (selected_range == GTK_INVALID_LIST_POSITION || selected_range > PRIVACY_RANGE_ALL)
+        selected_range = PRIVACY_RANGE_ALL;
+
+    ClearChoice *choice = g_new0(ClearChoice, 1);
+    choice->app = app;
+    choice->ui = ui;
+    choice->range = (PrivacyRange)selected_range;
+    choice->history = history;
+    choice->cache = cache;
+    choice->cookies = cookies;
+    choice->site_data = site;
+    choice->downloads = downloads;
+
+    GtkWidget *dlg = gtk_window_new();
+    choice->window = dlg;
+    gtk_window_set_title(GTK_WINDOW(dlg), "Clear Browsing Data");
+    gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(ui->window));
+    gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 420, -1);
+    gtk_window_set_resizable(GTK_WINDOW(dlg), FALSE);
+    g_signal_connect(dlg, "destroy", G_CALLBACK(on_clear_dialog_destroy), choice);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_add_css_class(box, "settings-box");
+    GtkWidget *heading = gtk_label_new("Clear browsing data?");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "heading");
+    gtk_box_append(GTK_BOX(box), heading);
+
+    GString *summary = g_string_new(NULL);
+    g_string_append_printf(summary, "Time range: %s\n\nThis will remove:\n", privacy_range_label(choice->range));
+    if (history) g_string_append(summary, "• History entries\n");
+    if (cache) g_string_append(summary, "• Cache\n");
+    if (cookies) g_string_append(summary, "• Cookies\n");
+    if (site) g_string_append(summary, "• Site data (local storage, IndexedDB, service workers)\n");
+    if (downloads) g_string_append(summary, "• Download entries\n");
+    GtkWidget *details = gtk_label_new(summary->str);
+    g_string_free(summary, TRUE);
+    gtk_label_set_xalign(GTK_LABEL(details), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(details), TRUE);
+    gtk_box_append(GTK_BOX(box), details);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    GtkWidget *confirm = gtk_button_new_with_label("Clear");
+    gtk_widget_add_css_class(confirm, "destructive-action");
+    g_signal_connect(cancel, "clicked", G_CALLBACK(on_clear_cancel), choice);
+    g_signal_connect(confirm, "clicked", G_CALLBACK(on_clear_confirm), choice);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), confirm);
+    gtk_box_append(GTK_BOX(box), buttons);
+
+    gtk_window_set_child(GTK_WINDOW(dlg), box);
+    gtk_window_present(GTK_WINDOW(dlg));
+}
+
+static void on_privacy_rule_toggled(GtkCheckButton *check, gpointer data) {
+    SettingsUi *ui = data;
+    App *app = ui->app;
+    guint index = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(check), "rule-index"));
+    custom_filters_set_enabled(app->custom, index, gtk_check_button_get_active(check));
+    GError *error = NULL;
+    if (!custom_filters_save(app->custom, &error)) {
+        if (error) g_error_free(error);
+    }
+    recompile_custom_filters(app);
+}
+
+static void on_privacy_rule_removed(GtkButton *button, gpointer data) {
+    SettingsUi *ui = data;
+    App *app = ui->app;
+    guint index = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "rule-index"));
+    if (!custom_filters_remove(app->custom, index)) return;
+    GError *error = NULL;
+    if (!custom_filters_save(app->custom, &error)) {
+        if (error) g_error_free(error);
+    }
+    privacy_rules_refresh(ui);
+    recompile_custom_filters(app);
+}
+
+static void privacy_rules_refresh(SettingsUi *ui) {
+    if (ui == NULL || ui->privacy_rules == NULL) return;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(ui->privacy_rules)) != NULL)
+        gtk_box_remove(GTK_BOX(ui->privacy_rules), child);
+    App *app = ui->app;
+    guint count = custom_filters_count(app->custom);
+    if (count == 0) {
+        GtkWidget *empty = gtk_label_new("No custom rules yet.");
+        gtk_label_set_xalign(GTK_LABEL(empty), 0.0f);
+        gtk_widget_add_css_class(empty, "hint");
+        gtk_box_append(GTK_BOX(ui->privacy_rules), empty);
+        return;
+    }
+    for (guint i = 0; i < count; i++) {
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_widget_add_css_class(row, "privacy-rule-row");
+        GtkWidget *check = gtk_check_button_new();
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(check), custom_filters_rule_enabled(app->custom, i));
+        gtk_widget_set_tooltip_text(check, "Enable or disable this rule");
+        g_object_set_data(G_OBJECT(check), "rule-index", GUINT_TO_POINTER(i));
+        g_signal_connect(check, "toggled", G_CALLBACK(on_privacy_rule_toggled), ui);
+        GtkWidget *label = gtk_label_new(custom_filters_rule(app->custom, i));
+        gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+        gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+        gtk_widget_set_hexpand(label, TRUE);
+        gtk_widget_add_css_class(label, "privacy-rule-text");
+        GtkWidget *remove = gtk_button_new_with_label("\xe2\x9c\x95");
+        gtk_widget_add_css_class(remove, "panel-row-remove");
+        gtk_widget_set_focusable(remove, FALSE);
+        gtk_widget_set_tooltip_text(remove, "Remove rule");
+        g_object_set_data(G_OBJECT(remove), "rule-index", GUINT_TO_POINTER(i));
+        g_signal_connect(remove, "clicked", G_CALLBACK(on_privacy_rule_removed), ui);
+        gtk_box_append(GTK_BOX(row), check);
+        gtk_box_append(GTK_BOX(row), label);
+        gtk_box_append(GTK_BOX(row), remove);
+        gtk_box_append(GTK_BOX(ui->privacy_rules), row);
+    }
+}
+
+static void popup_page_refresh_rules(App *app) {
+    SettingsUi *ui = app ? app->settings_ui : NULL;
+    if (ui != NULL) privacy_rules_refresh(ui);
+}
+
+static void on_privacy_add_rule(GtkButton *button, gpointer data) {
+    (void)button;
+    SettingsUi *ui = data;
+    App *app = ui->app;
+    const char *text = gtk_editable_get_text(GTK_EDITABLE(ui->privacy_entry));
+    if (text == NULL || text[0] == '\0') return;
+    FilterCompileResult *probe = filters_compile(text);
+    if (probe->accepted == 0) {
+        GString *msg = g_string_new("Rule error: ");
+        g_string_append(msg, probe->errors->len ? (const char *)g_ptr_array_index(probe->errors, 0)
+                                                : "not a usable filter rule");
+        g_string_append_c(msg, '.');
+        set_privacy_status(app, msg->str);
+        g_string_free(msg, TRUE);
+        filters_compile_result_free(probe);
+        return;
+    }
+    filters_compile_result_free(probe);
+    if (!custom_filters_add(app->custom, text)) {
+        set_privacy_status(app, "That rule is already in the list.");
+        return;
+    }
+    GError *error = NULL;
+    if (!custom_filters_save(app->custom, &error)) {
+        char *msg = g_strdup_printf("Could not save custom rules: %s", error ? error->message : "error");
+        set_privacy_status(app, msg);
+        g_free(msg);
+        if (error) g_error_free(error);
+    }
+    gtk_editable_set_text(GTK_EDITABLE(ui->privacy_entry), "");
+    privacy_rules_refresh(ui);
+    recompile_custom_filters(app);
+}
+
+static void on_privacy_import_chosen(GObject *source, GAsyncResult *res, gpointer data) {
+    App *app = data;
+    GError *error = NULL;
+    GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), res, &error);
+    if (file == NULL) {
+        if (error) g_error_free(error);
+        return;
+    }
+    char *contents = NULL;
+    gsize length = 0;
+    if (!g_file_load_contents(file, NULL, &contents, &length, NULL, &error)) {
+        char *msg = g_strdup_printf("Could not read filter list: %s", error ? error->message : "error");
+        set_privacy_status(app, msg);
+        g_free(msg);
+        if (error) g_error_free(error);
+        g_object_unref(file);
+        return;
+    }
+    g_object_unref(file);
+    GPtrArray *errors = g_ptr_array_new_with_free_func(g_free);
+    guint added = custom_filters_import_text(app->custom, contents, errors);
+    g_free(contents);
+    GError *save_error = NULL;
+    if (!custom_filters_save(app->custom, &save_error)) {
+        if (save_error) g_error_free(save_error);
+    }
+    popup_page_refresh_rules(app);
+    if (app->settings_ui != NULL) recompile_custom_filters(app);
+    GString *msg = g_string_new(NULL);
+    g_string_append_printf(msg, "Imported %u rule%s", added, added == 1 ? "" : "s");
+    if (errors->len > 0) {
+        g_string_append_printf(msg, "; %u line%s skipped: ", errors->len, errors->len == 1 ? "" : "s");
+        guint shown = MIN(errors->len, 2u);
+        for (guint i = 0; i < shown; i++) {
+            if (i) g_string_append(msg, "; ");
+            g_string_append(msg, (const char *)g_ptr_array_index(errors, i));
+        }
+        if (errors->len > shown) g_string_append(msg, "; …");
+    }
+    g_string_append_c(msg, '.');
+    set_privacy_status(app, msg->str);
+    g_string_free(msg, TRUE);
+    g_ptr_array_unref(errors);
+}
+
+static void on_privacy_import_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    SettingsUi *ui = data;
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Import Filter List");
+    gtk_file_dialog_open(dialog, GTK_WINDOW(ui->window), NULL, on_privacy_import_chosen, ui->app);
+    g_object_unref(dialog);
+}
+
+static GtkWidget *build_privacy_page(SettingsUi *ui) {
+    App *app = ui->app;
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
+
+    // Clear browsing data
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Clear browsing data",
+        "Remove history, cache, cookies and site data, and the downloads list. "
+        "A confirmation shows what will go before anything is removed.",
+        NULL));
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 4);
+    ui->clear_history = gtk_check_button_new_with_label("History");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(ui->clear_history), TRUE);
+    ui->clear_cache = gtk_check_button_new_with_label("Cache");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(ui->clear_cache), TRUE);
+    ui->clear_cookies = gtk_check_button_new_with_label("Cookies");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(ui->clear_cookies), TRUE);
+    ui->clear_site_data = gtk_check_button_new_with_label("Site data");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(ui->clear_site_data), TRUE);
+    ui->clear_downloads = gtk_check_button_new_with_label("Downloads list");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(ui->clear_downloads), TRUE);
+    gtk_grid_attach(GTK_GRID(grid), ui->clear_history, 0, 0, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), ui->clear_cache, 1, 0, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), ui->clear_cookies, 0, 1, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), ui->clear_site_data, 1, 1, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), ui->clear_downloads, 0, 2, 2, 1);
+    static const char *range_names[] = {"Last hour", "Last 24 hours", "Last 7 days",
+                                        "Last 4 weeks", "All time", NULL};
+    ui->clear_range = gtk_drop_down_new_from_strings(range_names);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(ui->clear_range), PRIVACY_RANGE_ALL);
+    gtk_grid_attach(GTK_GRID(grid), ui->clear_range, 0, 3, 2, 1);
+    gtk_box_append(GTK_BOX(box), grid);
+    GtkWidget *clear_btn = gtk_button_new_with_label("Clear browsing data…");
+    gtk_widget_set_halign(clear_btn, GTK_ALIGN_START);
+    gtk_widget_set_margin_top(clear_btn, 8);
+    gtk_widget_set_margin_bottom(clear_btn, 12);
+    g_signal_connect(clear_btn, "clicked", G_CALLBACK(on_clear_browsing_clicked), ui);
+    gtk_box_append(GTK_BOX(box), clear_btn);
+
+    // Popup blocker
+    GtkWidget *popup_switch = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(popup_switch), app->settings->block_popups);
+    g_signal_connect(popup_switch, "notify::active", G_CALLBACK(on_popup_blocker_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Block popups", "Stops script-opened popups. A bar over the page says when one was blocked.", popup_switch));
+
+    // Custom filters
+    GtkWidget *custom_switch = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(custom_switch), app->settings->custom_filters);
+    g_signal_connect(custom_switch, "notify::active", G_CALLBACK(on_custom_filters_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Apply custom filters",
+        "Uses your own rules alongside the tracker list. Experimental Adblock syntax subset: "
+        "||domain^, |start, end|, * wildcard, @@ exceptions, domain##selector, "
+        "$third-party, $domain=, $script/image/stylesheet/font/media/xmlhttprequest/popup.",
+        custom_switch));
+
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Custom filter rules",
+        "Saved in ~/.config/search-linux/custom-filters.txt. Adding, removing or importing "
+        "recompiles the content blocker store at once.",
+        NULL));
+    GtkWidget *addbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    ui->privacy_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(ui->privacy_entry), "||ads.example.com^");
+    gtk_widget_set_hexpand(ui->privacy_entry, TRUE);
+    g_signal_connect(ui->privacy_entry, "activate", G_CALLBACK(on_privacy_add_rule), ui);
+    GtkWidget *add = gtk_button_new_with_label("Add Rule");
+    g_signal_connect(add, "clicked", G_CALLBACK(on_privacy_add_rule), ui);
+    GtkWidget *import = gtk_button_new_with_label("Import…");
+    g_signal_connect(import, "clicked", G_CALLBACK(on_privacy_import_clicked), ui);
+    gtk_box_append(GTK_BOX(addbar), ui->privacy_entry);
+    gtk_box_append(GTK_BOX(addbar), add);
+    gtk_box_append(GTK_BOX(addbar), import);
+    gtk_box_append(GTK_BOX(box), addbar);
+
+    ui->privacy_rules = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_margin_top(ui->privacy_rules, 8);
+    gtk_box_append(GTK_BOX(box), ui->privacy_rules);
+    privacy_rules_refresh(ui);
+
+    ui->privacy_status = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(ui->privacy_status), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(ui->privacy_status), TRUE);
+    gtk_widget_set_margin_top(ui->privacy_status, 8);
+    gtk_widget_add_css_class(ui->privacy_status, "hint");
+    gtk_box_append(GTK_BOX(box), ui->privacy_status);
+    char *status = g_strdup_printf("%u custom rule%s saved.", custom_filters_count(app->custom),
+                                   custom_filters_count(app->custom) == 1 ? "" : "s");
+    gtk_label_set_text(GTK_LABEL(ui->privacy_status), status);
+    g_free(status);
+
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
 static GtkWidget *build_general_page(App *app) {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(box, "settings-box");
@@ -2723,7 +3298,7 @@ static void open_settings(App *app) {
     gtk_window_set_title(GTK_WINDOW(dlg), "Settings");
     gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(app->window));
     gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
-    gtk_window_set_default_size(GTK_WINDOW(dlg), 540, 640);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 540, 720);
     g_signal_connect(dlg, "destroy", G_CALLBACK(on_settings_closed), app);
 
     SettingsUi *ui = g_new0(SettingsUi, 1);
@@ -2744,6 +3319,7 @@ static void open_settings(App *app) {
     gtk_box_append(GTK_BOX(outer), switcher);
 
     gtk_stack_add_titled(GTK_STACK(stack), build_general_page(app), "general", "General");
+    gtk_stack_add_titled(GTK_STACK(stack), build_privacy_page(ui), "privacy", "Privacy");
     gtk_stack_add_titled(GTK_STACK(stack), build_keyboard_page(ui), "keyboard", "Keyboard & Mouse");
     gtk_box_append(GTK_BOX(outer), stack);
 
@@ -4369,6 +4945,10 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     path = config_path("shortcuts.ini");
     app->shortcuts = shortcuts_open(path);
     g_free(path);
+    path = config_path("custom-filters.txt");
+    app->custom = custom_filters_open(path);
+    g_free(path);
+    app->blocked_popups = g_ptr_array_new_with_free_func(g_free);
 
     GBytes *reader = g_resources_lookup_data("/app/search/reader.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
     if (reader) {
@@ -4646,6 +5226,32 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_revealer_set_child(GTK_REVEALER(app->fill_revealer), fillbar);
     watch_revealer(app->fill_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->fill_revealer);
+
+    // Blocked popup bar: says a popup was stopped and can open the list.
+    GtkWidget *popbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(popbar, "popupbar");
+    gtk_widget_set_halign(popbar, GTK_ALIGN_CENTER);
+    app->popup_label = GTK_LABEL(gtk_label_new("Popup blocked"));
+    gtk_widget_add_css_class(GTK_WIDGET(app->popup_label), "popupbar-label");
+    GtkWidget *popup_show = gtk_button_new_with_label("Show blocked popups");
+    gtk_widget_add_css_class(popup_show, "popupbar-choice");
+    gtk_widget_set_focusable(popup_show, FALSE);
+    g_signal_connect(popup_show, "clicked", G_CALLBACK(on_popup_show_clicked), app);
+    GtkWidget *popup_close = gtk_button_new_with_label("\xe2\x9c\x95");
+    gtk_widget_add_css_class(popup_close, "popupbar-close");
+    gtk_widget_set_focusable(popup_close, FALSE);
+    g_signal_connect(popup_close, "clicked", G_CALLBACK(on_popup_dismiss_clicked), app);
+    gtk_box_append(GTK_BOX(popbar), GTK_WIDGET(app->popup_label));
+    gtk_box_append(GTK_BOX(popbar), popup_show);
+    gtk_box_append(GTK_BOX(popbar), popup_close);
+    app->popup_revealer = gtk_revealer_new();
+    gtk_revealer_set_transition_type(GTK_REVEALER(app->popup_revealer), GTK_REVEALER_TRANSITION_TYPE_CROSSFADE);
+    gtk_widget_set_halign(app->popup_revealer, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(app->popup_revealer, GTK_ALIGN_START);
+    gtk_widget_set_margin_top(app->popup_revealer, 54);
+    gtk_revealer_set_child(GTK_REVEALER(app->popup_revealer), popbar);
+    watch_revealer(app->popup_revealer);
+    gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->popup_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->menu_button_float);
 
     gtk_box_append(GTK_BOX(app->root), app->content_overlay);
@@ -4661,6 +5267,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     apply_theme(app);
     connect_download_signals(app);
     setup_adblock(app);
+    recompile_custom_filters(app);
     apply_proxy(app);
     webkit_web_context_register_uri_scheme(webkit_web_context_get_default(), "search", on_uri_scheme, app, NULL);
 

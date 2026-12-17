@@ -24,11 +24,15 @@ int main(void) {
     EXPECT(s->restore_session == TRUE, "restore session on by default");
     EXPECT(s->sidebar == TRUE, "sidebar shown by default");
     EXPECT(s->theme == THEME_SYSTEM, "system theme by default");
+    EXPECT(s->block_popups == TRUE, "popup blocker on by default");
+    EXPECT(s->custom_filters == TRUE, "custom filters on by default");
 
     s->engine = ENGINE_DUCKDUCKGO;
     s->block_ads = FALSE;
     s->restore_session = FALSE;
     s->sidebar = FALSE;
+    s->block_popups = FALSE;
+    s->custom_filters = FALSE;
     s->theme = THEME_DARK;
     settings_save(s);
     settings_free(s);
@@ -38,6 +42,8 @@ int main(void) {
     EXPECT(again->block_ads == FALSE, "block ads saved");
     EXPECT(again->restore_session == FALSE, "restore saved");
     EXPECT(again->sidebar == FALSE, "sidebar saved");
+    EXPECT(again->block_popups == FALSE, "popup blocker saved");
+    EXPECT(again->custom_filters == FALSE, "custom filters saved");
     EXPECT(again->theme == THEME_DARK, "theme saved");
     settings_free(again);
 

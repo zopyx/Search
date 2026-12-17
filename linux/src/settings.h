@@ -28,6 +28,8 @@ typedef struct {
     gboolean block_ads;       // the tracker blocking list (on by default)
     gboolean restore_session; // bring back the tabs and spaces of the last run (on)
     gboolean sidebar;         // the column of tabs on the left (on by default)
+    gboolean block_popups;    // stop script-opened popups (on by default)
+    gboolean custom_filters;  // apply the person's own filter rules (on)
     Theme theme;
     char *proxy; // "http://host:port", empty for the system's own
 } Settings;

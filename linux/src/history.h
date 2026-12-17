@@ -28,6 +28,10 @@ void history_entries_free(GPtrArray *entries);
 
 guint history_count(const History *history);
 
+// Removes every visit at or after `cutoff_usec` (0 removes all, whatever the
+// time), saves the file and returns how many entries went.
+guint history_remove_since(History *history, gint64 cutoff_usec);
+
 // JSON string escaping, exposed for the tests.
 char *history_json_escape(const char *text);
 char *history_json_unescape(const char *text);
