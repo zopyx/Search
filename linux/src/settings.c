@@ -308,6 +308,9 @@ static void settings_defaults(Settings *s) {
     s->fullscreen_hide_sidebar = TRUE;
     s->high_contrast_tabs = FALSE;
     s->roomy_tabs = FALSE;
+    s->reduced_motion = FALSE;
+    s->focus_rings = TRUE;
+    s->tidy_titles = FALSE;
     s->bookmarks_bar = TRUE;
     s->bookmarks_bar_icons = FALSE;
     s->block_popups = TRUE;
@@ -465,6 +468,9 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
         read_bool(file, "fullscreen-hide-sidebar", s->fullscreen_hide_sidebar);
     s->high_contrast_tabs = read_bool(file, "high-contrast-tabs", s->high_contrast_tabs);
     s->roomy_tabs = read_bool(file, "roomy-tabs", s->roomy_tabs);
+    s->reduced_motion = read_bool(file, "reduced-motion", s->reduced_motion);
+    s->focus_rings = read_bool(file, "focus-rings", s->focus_rings);
+    s->tidy_titles = read_bool(file, "tidy-titles", s->tidy_titles);
     s->bookmarks_bar = read_bool(file, "bookmarks-bar", s->bookmarks_bar);
     s->bookmarks_bar_icons = read_bool(file, "bookmarks-bar-icons", s->bookmarks_bar_icons);
     s->warn_download_duplicates =
@@ -575,6 +581,9 @@ static void settings_fill_file(const Settings *s, GKeyFile *file) {
     g_key_file_set_boolean(file, "general", "sidebar-profile", s->sidebar_show_profile);
     g_key_file_set_boolean(file, "general", "high-contrast-tabs", s->high_contrast_tabs);
     g_key_file_set_boolean(file, "general", "roomy-tabs", s->roomy_tabs);
+    g_key_file_set_boolean(file, "general", "reduced-motion", s->reduced_motion);
+    g_key_file_set_boolean(file, "general", "focus-rings", s->focus_rings);
+    g_key_file_set_boolean(file, "general", "tidy-titles", s->tidy_titles);
     g_key_file_set_boolean(file, "general", "bookmarks-bar", s->bookmarks_bar);
     g_key_file_set_boolean(file, "general", "bookmarks-bar-icons", s->bookmarks_bar_icons);
     g_key_file_set_boolean(file, "general", "warn-download-duplicates", s->warn_download_duplicates);

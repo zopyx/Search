@@ -30,7 +30,7 @@ static guint count_matches(const char *query) {
 int main(void) {
     // Pages are all present, described, and in the sidebar's order.
     static const char *wanted_pages[] = {
-        "general", "appearance", "layout", "omnibox", "profiles", "tabs",
+        "general", "appearance", "layout", "accessibility", "omnibox", "profiles", "tabs",
         "downloads", "updates", "privacy", "passwords", "ai", "security", "adblock", "sites", "bookmarks",
         "keyboard", "autofill", "developer", "extensions", "advanced", "integration",
     };
@@ -47,6 +47,9 @@ int main(void) {
         }
     }
     EXPECT(settings_index_page("nope") == NULL, "unknown page is NULL");
+    GPtrArray *ahits = settings_index_search("tidy titles");
+    EXPECT(results_contain(ahits, "accessibility.tidy-titles"), "search tidy titles");
+    g_ptr_array_unref(ahits);
 
     // Every entry belongs to a known page and has a title and description.
     gsize entry_count = 0;
