@@ -14,6 +14,9 @@ typedef struct {
 typedef struct Secrets Secrets;
 
 Secrets *secrets_new(void);
+// Separate libsecret schema (keyring namespace) per profile; NULL or
+// "personal" uses the original SearchLinux schema so existing logins remain.
+Secrets *secrets_new_for_profile(const char *profile_id);
 void secrets_free(Secrets *secrets);
 
 gboolean secrets_store(Secrets *secrets, const char *origin, const char *username, const char *password);

@@ -7,12 +7,16 @@ static const MenuItem menu_table[] = {
     { MENU_FILE, "new-tab", "New Tab", "<Control>t", MENU_ITEM_ACTION, NULL },
     { MENU_FILE, "new-private-tab", "New Private Tab", "<Control><Shift>n", MENU_ITEM_ACTION, NULL },
     { MENU_FILE, "new-window", "New Window", "<Control>n", MENU_ITEM_ACTION, NULL },
+    { MENU_FILE, "new-profile", "New Profile…", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_FILE, "manage-profiles", "Manage Profiles…", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_FILE, "new-space", "New Space", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_FILE, "reopen-tab", "Reopen Closed Tab", "<Control><Shift>t", MENU_ITEM_ACTION, NULL },
     { MENU_FILE, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_FILE, "open-address", "Open Address…", "<Control>l", MENU_ITEM_ACTION, NULL },
     { MENU_FILE, "open-file", "Open File…", "<Control>o", MENU_ITEM_ACTION, NULL },
     { MENU_FILE, "import-bookmarks", "Import Bookmarks…", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_FILE, "export-spaces", "Export Spaces…", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_FILE, "import-spaces", "Import Spaces…", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_FILE, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_FILE, "close-tab", "Close Tab", "<Control>w", MENU_ITEM_ACTION, NULL },
     { MENU_FILE, "close-window", "Close Window", "<Control><Shift>w", MENU_ITEM_ACTION, NULL },
@@ -185,6 +189,8 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
     if (item == NULL || ctx == NULL || item->action == NULL) return FALSE;
     const char *a = item->action;
     if (strcmp(a, "new-tab") == 0 || strcmp(a, "new-private-tab") == 0 || strcmp(a, "new-window") == 0 ||
+        strcmp(a, "new-profile") == 0 || strcmp(a, "manage-profiles") == 0 ||
+        strcmp(a, "export-spaces") == 0 || strcmp(a, "import-spaces") == 0 ||
         strcmp(a, "new-space") == 0 || strcmp(a, "open-file") == 0 || strcmp(a, "import-bookmarks") == 0 ||
         strcmp(a, "close-window") == 0 || strcmp(a, "show-sidebar") == 0 || strcmp(a, "hide-sidebar") == 0 ||
         strcmp(a, "full-screen") == 0 || strcmp(a, "block-ads") == 0 || strcmp(a, "restore-session") == 0 ||

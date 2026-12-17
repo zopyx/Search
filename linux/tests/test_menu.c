@@ -107,6 +107,7 @@ int main(void) {
         "goto-space-1", "duplicate-tab", "copy-address", "paste-and-go",
         "focus-left-pane", "focus-right-pane", "close-pane",
         "new-window", "hide-sidebar", "hidden-on-site",
+        "new-profile", "manage-profiles", "export-spaces", "import-spaces",
         "bookmark-this-page", "show-bookmarks", "bookmarks-bar", "back", "forward", "show-history", "show-downloads",
         "minimize", "zoom-window", "shortcuts", "about", "settings", "quit",
     };
@@ -127,6 +128,10 @@ int main(void) {
     EXPECT(!menu_item_enabled(menu_item_find("find"), &ctx), "find off without a page");
     EXPECT(menu_item_enabled(menu_item_find("new-tab"), &ctx), "new tab always");
     EXPECT(menu_item_enabled(menu_item_find("new-window"), &ctx), "new window always");
+    EXPECT(menu_item_enabled(menu_item_find("new-profile"), &ctx), "new profile always");
+    EXPECT(menu_item_enabled(menu_item_find("manage-profiles"), &ctx), "manage profiles always");
+    EXPECT(menu_item_enabled(menu_item_find("export-spaces"), &ctx), "export spaces always");
+    EXPECT(menu_item_enabled(menu_item_find("import-spaces"), &ctx), "import spaces always");
     EXPECT(menu_item_enabled(menu_item_find("hide-sidebar"), &ctx), "hide sidebar always");
     EXPECT(menu_item_enabled(menu_item_find("paste-and-go"), &ctx), "paste and go always");
     EXPECT(!menu_item_enabled(menu_item_find("open-address"), &ctx), "open address needs a tab");

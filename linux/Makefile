@@ -73,7 +73,7 @@ CFLAGS ?= -O2 -g
 ALL_CFLAGS := $(CFLAGS) $(WARN) $(INCLUDES) $(GLIB_CFLAGS)
 
 RESOURCES := $(BUILD)/resources.c
-CORE := src/address.c src/omnibox.c src/history.c src/settings.c src/bookmarks.c src/session.c src/tabstate.c src/hides.c src/importer.c src/devmode.c src/secrets.c src/autofill.c src/autofill_secrets.c src/password_tools.c src/internal.c src/zoom.c src/privacy.c src/downloads.c src/sites.c src/menu.c src/shortcuts.c src/filters.c src/adblock.c src/suggest.c src/translate.c src/main.c
+CORE := src/address.c src/omnibox.c src/history.c src/settings.c src/bookmarks.c src/session.c src/tabstate.c src/profiles.c src/spaces_export.c src/hides.c src/importer.c src/devmode.c src/secrets.c src/autofill.c src/autofill_secrets.c src/password_tools.c src/internal.c src/zoom.c src/privacy.c src/downloads.c src/sites.c src/menu.c src/shortcuts.c src/filters.c src/adblock.c src/suggest.c src/translate.c src/main.c
 OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE)) $(BUILD)/resources.o
 
 .PHONY: all test run clean
@@ -84,7 +84,7 @@ all: search.bin
 search.bin: $(OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $(OBJS) $(LIBS)
 
-$(BUILD)/%.o: src/%.c src/address.h src/omnibox.h src/history.h src/settings.h src/bookmarks.h src/session.h src/tabstate.h src/hides.h src/importer.h src/devmode.h src/secrets.h src/autofill.h src/autofill_secrets.h src/password_tools.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h src/sites.h src/filters.h src/adblock.h src/suggest.h src/translate.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/address.h src/omnibox.h src/history.h src/settings.h src/bookmarks.h src/session.h src/tabstate.h src/profiles.h src/spaces_export.h src/hides.h src/importer.h src/devmode.h src/secrets.h src/autofill.h src/autofill_secrets.h src/password_tools.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h src/sites.h src/filters.h src/adblock.h src/suggest.h src/translate.h | $(BUILD)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 
 $(RESOURCES): $(wildcard data/*) | $(BUILD)
@@ -121,6 +121,12 @@ $(BUILD)/test_session: tests/test_session.c src/session.c src/session.h | $(BUIL
 
 $(BUILD)/test_tabsleep: tests/test_tabsleep.c src/tabstate.c src/tabstate.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_tabsleep.c src/tabstate.c -lglib-2.0
+
+$(BUILD)/test_profiles: tests/test_profiles.c src/profiles.c src/profiles.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_profiles.c src/profiles.c -lglib-2.0
+
+$(BUILD)/test_spaces_export: tests/test_spaces_export.c src/spaces_export.c src/spaces_export.h src/session.c src/session.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_spaces_export.c src/spaces_export.c src/session.c -lglib-2.0 -lm
 
 $(BUILD)/test_hides: tests/test_hides.c src/hides.c src/hides.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_hides.c src/hides.c -lglib-2.0
@@ -167,7 +173,7 @@ $(BUILD)/test_suggest: tests/test_suggest.c src/suggest.c src/suggest.h src/addr
 $(BUILD)/test_privacy: tests/test_privacy.c src/privacy.c src/privacy.h src/history.c src/history.h src/omnibox.c src/omnibox.h src/address.c src/address.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_privacy.c src/privacy.c src/history.c src/omnibox.c src/address.c -lglib-2.0
 
-test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_tabsleep $(BUILD)/test_hides $(BUILD)/test_sites $(BUILD)/test_importer $(BUILD)/test_password_tools $(BUILD)/test_autofill $(BUILD)/test_devmode $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_downloads $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_filters $(BUILD)/test_adblock $(BUILD)/test_suggest $(BUILD)/test_translate $(BUILD)/test_privacy
+test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_tabsleep $(BUILD)/test_profiles $(BUILD)/test_spaces_export $(BUILD)/test_hides $(BUILD)/test_sites $(BUILD)/test_importer $(BUILD)/test_password_tools $(BUILD)/test_autofill $(BUILD)/test_devmode $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_downloads $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_filters $(BUILD)/test_adblock $(BUILD)/test_suggest $(BUILD)/test_translate $(BUILD)/test_privacy
 	$(BUILD)/test_address
 	$(BUILD)/test_omnibox
 	$(BUILD)/test_history
@@ -175,6 +181,8 @@ test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)
 	$(BUILD)/test_bookmarks
 	$(BUILD)/test_session
 	$(BUILD)/test_tabsleep
+	$(BUILD)/test_profiles
+	$(BUILD)/test_spaces_export
 	$(BUILD)/test_hides
 	$(BUILD)/test_sites
 	$(BUILD)/test_importer
