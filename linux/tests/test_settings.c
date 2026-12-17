@@ -41,6 +41,9 @@ int main(void) {
     EXPECT(s->translate_enabled == TRUE, "translation enabled by default");
     EXPECT(strcmp(s->translate_target, "en") == 0, "default translate target en");
     EXPECT(strstr(s->translate_endpoint, "translate.googleapis.com") != NULL, "default translate endpoint");
+    EXPECT(s->tab_sleep_enabled == TRUE, "tab sleep on by default");
+    EXPECT(s->tab_sleep_minutes == 30, "default tab sleep 30 minutes");
+    EXPECT(s->tab_sleep_max_tabs == 12, "default tab sleep max tabs 12");
 
     s->engine = ENGINE_DUCKDUCKGO;
     s->block_ads = FALSE;
@@ -67,6 +70,9 @@ int main(void) {
     s->translate_target = g_strdup("de");
     g_free(s->translate_endpoint);
     s->translate_endpoint = g_strdup("http://127.0.0.1:9000/t?tl={lang}&q={q}");
+    s->tab_sleep_enabled = FALSE;
+    s->tab_sleep_minutes = 7;
+    s->tab_sleep_max_tabs = 20;
     settings_save(s);
     settings_free(s);
 
@@ -94,6 +100,9 @@ int main(void) {
     EXPECT(strcmp(again->translate_target, "de") == 0, "translate target saved");
     EXPECT(strcmp(again->translate_endpoint, "http://127.0.0.1:9000/t?tl={lang}&q={q}") == 0,
            "translate endpoint saved");
+    EXPECT(again->tab_sleep_enabled == FALSE, "tab sleep toggle saved");
+    EXPECT(again->tab_sleep_minutes == 7, "tab sleep minutes saved");
+    EXPECT(again->tab_sleep_max_tabs == 20, "tab sleep max tabs saved");
     settings_free(again);
 
     // A partial settings file keeps the defaults for the missing keys and

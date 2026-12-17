@@ -84,6 +84,9 @@ Settings *settings_open(const char *path) {
     s->translate_enabled = TRUE;
     s->translate_target = g_strdup(TRANSLATE_DEFAULT_TARGET);
     s->translate_endpoint = g_strdup(TRANSLATE_DEFAULT_ENDPOINT);
+    s->tab_sleep_enabled = TRUE;
+    s->tab_sleep_minutes = 30;
+    s->tab_sleep_max_tabs = 12;
 
     GKeyFile *file = g_key_file_new();
     GError *error = NULL;
@@ -174,6 +177,15 @@ Settings *settings_open(const char *path) {
         b = g_key_file_get_boolean(file, "general", "translate-enabled", &e);
         if (e) g_clear_error(&e);
         else s->translate_enabled = b;
+        b = g_key_file_get_boolean(file, "general", "tab-sleep-enabled", &e);
+        if (e) g_clear_error(&e);
+        else s->tab_sleep_enabled = b;
+        gint minutes = g_key_file_get_integer(file, "general", "tab-sleep-minutes", &e);
+        if (e) g_clear_error(&e);
+        else if (minutes >= 1 && minutes <= 240) s->tab_sleep_minutes = minutes;
+        gint max_tabs = g_key_file_get_integer(file, "general", "tab-sleep-max-tabs", &e);
+        if (e) g_clear_error(&e);
+        else if (max_tabs >= 2 && max_tabs <= 100) s->tab_sleep_max_tabs = max_tabs;
     }
     if (error) g_error_free(error);
     g_key_file_free(file);
@@ -208,6 +220,9 @@ void settings_save(Settings *s) {
                           s->translate_target ? s->translate_target : TRANSLATE_DEFAULT_TARGET);
     g_key_file_set_string(file, "general", "translate-endpoint",
                           s->translate_endpoint ? s->translate_endpoint : TRANSLATE_DEFAULT_ENDPOINT);
+    g_key_file_set_boolean(file, "general", "tab-sleep-enabled", s->tab_sleep_enabled);
+    g_key_file_set_integer(file, "general", "tab-sleep-minutes", s->tab_sleep_minutes);
+    g_key_file_set_integer(file, "general", "tab-sleep-max-tabs", s->tab_sleep_max_tabs);
     gsize len = 0;
     char *data = g_key_file_to_data(file, &len, NULL);
     char *dir = g_path_get_dirname(s->path);
