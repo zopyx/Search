@@ -73,7 +73,7 @@ CFLAGS ?= -O2 -g
 ALL_CFLAGS := $(CFLAGS) $(WARN) $(INCLUDES) $(GLIB_CFLAGS)
 
 RESOURCES := $(BUILD)/resources.c
-CORE := src/address.c src/omnibox.c src/history.c src/settings.c src/settings_index.c src/settings_transfer.c src/bookmarks.c src/session.c src/tabstate.c src/profiles.c src/spaces_export.c src/hides.c src/importer.c src/migration.c src/devmode.c src/secrets.c src/autofill.c src/autofill_secrets.c src/password_tools.c src/internal.c src/zoom.c src/privacy.c src/downloads.c src/sites.c src/menu.c src/shortcuts.c src/filters.c src/adblock.c src/suggest.c src/translate.c src/ai.c src/ai_secrets.c src/reading.c src/markdown.c src/archive.c src/textfile.c src/docview.c src/extensions.c src/pip.c src/updater.c src/main.c
+CORE := src/address.c src/omnibox.c src/history.c src/settings.c src/settings_index.c src/settings_transfer.c src/bookmarks.c src/session.c src/tabstate.c src/profiles.c src/spaces_export.c src/hides.c src/importer.c src/migration.c src/devmode.c src/secrets.c src/autofill.c src/autofill_secrets.c src/password_tools.c src/internal.c src/zoom.c src/privacy.c src/downloads.c src/sites.c src/menu.c src/shortcuts.c src/filters.c src/adblock.c src/suggest.c src/translate.c src/ai.c src/ai_secrets.c src/reading.c src/markdown.c src/archive.c src/textfile.c src/docview.c src/extensions.c src/pip.c src/updater.c src/http_auth.c src/http_auth_secrets.c src/neterror.c src/main.c
 OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE)) $(BUILD)/resources.o
 
 .PHONY: all test run clean
@@ -84,7 +84,7 @@ all: search.bin
 search.bin: $(OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $(OBJS) $(LIBS)
 
-$(BUILD)/%.o: src/%.c src/address.h src/omnibox.h src/history.h src/settings.h src/settings_index.h src/settings_transfer.h src/bookmarks.h src/session.h src/tabstate.h src/profiles.h src/spaces_export.h src/hides.h src/importer.h src/migration.h src/devmode.h src/secrets.h src/autofill.h src/autofill_secrets.h src/password_tools.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h src/sites.h src/filters.h src/adblock.h src/suggest.h src/translate.h src/ai.h src/ai_secrets.h src/reading.h src/markdown.h src/archive.h src/textfile.h src/docview.h src/extensions.h src/pip.h src/updater.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/address.h src/omnibox.h src/history.h src/settings.h src/settings_index.h src/settings_transfer.h src/bookmarks.h src/session.h src/tabstate.h src/profiles.h src/spaces_export.h src/hides.h src/importer.h src/migration.h src/devmode.h src/secrets.h src/autofill.h src/autofill_secrets.h src/password_tools.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h src/sites.h src/filters.h src/adblock.h src/suggest.h src/translate.h src/ai.h src/ai_secrets.h src/reading.h src/markdown.h src/archive.h src/textfile.h src/docview.h src/extensions.h src/pip.h src/updater.h src/http_auth.h src/neterror.h | $(BUILD)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 
 $(RESOURCES): $(wildcard data/*) | $(BUILD)
@@ -209,7 +209,13 @@ $(BUILD)/test_reading: tests/test_reading.c src/reading.c src/reading.h | $(BUIL
 $(BUILD)/test_pip: tests/test_pip.c src/pip.c src/pip.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_pip.c src/pip.c -lglib-2.0 -lm
 
-test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_settings_index $(BUILD)/test_settings_transfer $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_tabsleep $(BUILD)/test_profiles $(BUILD)/test_spaces_export $(BUILD)/test_hides $(BUILD)/test_sites $(BUILD)/test_importer $(BUILD)/test_migration $(BUILD)/test_password_tools $(BUILD)/test_autofill $(BUILD)/test_devmode $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_downloads $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_filters $(BUILD)/test_adblock $(BUILD)/test_updater $(BUILD)/test_suggest $(BUILD)/test_translate $(BUILD)/test_ai $(BUILD)/test_privacy $(BUILD)/test_reading $(BUILD)/test_markdown $(BUILD)/test_textfile $(BUILD)/test_archive $(BUILD)/test_docview $(BUILD)/test_extensions $(BUILD)/test_pip
+$(BUILD)/test_http_auth: tests/test_http_auth.c src/http_auth.c src/http_auth.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_http_auth.c src/http_auth.c -lglib-2.0
+
+$(BUILD)/test_neterror: tests/test_neterror.c src/neterror.c src/neterror.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) $(SUGGEST_TEST_INCLUDES) -o $@ tests/test_neterror.c src/neterror.c $(SUGGEST_TEST_LIBS)
+
+test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_settings_index $(BUILD)/test_settings_transfer $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_tabsleep $(BUILD)/test_profiles $(BUILD)/test_spaces_export $(BUILD)/test_hides $(BUILD)/test_sites $(BUILD)/test_importer $(BUILD)/test_migration $(BUILD)/test_password_tools $(BUILD)/test_autofill $(BUILD)/test_devmode $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_downloads $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_filters $(BUILD)/test_adblock $(BUILD)/test_updater $(BUILD)/test_suggest $(BUILD)/test_translate $(BUILD)/test_ai $(BUILD)/test_privacy $(BUILD)/test_reading $(BUILD)/test_markdown $(BUILD)/test_textfile $(BUILD)/test_archive $(BUILD)/test_docview $(BUILD)/test_extensions $(BUILD)/test_pip $(BUILD)/test_http_auth $(BUILD)/test_neterror
 	$(BUILD)/test_address
 	$(BUILD)/test_omnibox
 	$(BUILD)/test_history
@@ -248,9 +254,12 @@ test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)
 	$(BUILD)/test_textfile
 	$(BUILD)/test_archive
 	$(BUILD)/test_docview
+
 	node tests/test_pip_js.js
 	$(BUILD)/test_pip
 	$(BUILD)/test_extensions
+	$(BUILD)/test_http_auth
+	$(BUILD)/test_neterror
 
 run: search.bin
 	./search
