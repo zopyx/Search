@@ -22,12 +22,25 @@ typedef enum {
     THEME_DARK,
 } Theme;
 
+typedef enum {
+    LAYOUT_SIDEBAR,
+    LAYOUT_TOP_TABS,
+} WindowLayout;
+
 typedef struct {
     char *path;
     Engine engine;
     gboolean block_ads;       // the tracker blocking list (on by default)
     gboolean restore_session; // bring back the tabs and spaces of the last run (on)
     gboolean sidebar;         // the column of tabs on the left (on by default)
+    WindowLayout layout;      // sidebar on the left, or tabs across the top
+    gboolean sidebar_icons_only; // fold the sidebar to a narrow icon strip
+    gboolean sidebar_show_newtab; // configurable sidebar buttons
+    gboolean sidebar_show_bookmarks;
+    gboolean sidebar_show_downloads;
+    gboolean sidebar_show_profile;
+    gboolean high_contrast_tabs; // stronger tab title contrast
+    gboolean roomy_tabs;         // taller, more padded tab rows
     gboolean bookmarks_bar;   // the bookmarks bar above the page (on by default)
     gboolean bookmarks_bar_icons; // bar shows only letters/icons, not titles
     gboolean block_popups;    // stop script-opened popups (on by default)
@@ -65,5 +78,8 @@ const char *settings_engine_template(Engine engine);
 
 const char *settings_theme_name(Theme theme);
 Theme settings_theme_from_name(const char *name);
+
+const char *settings_layout_name(WindowLayout layout);
+WindowLayout settings_layout_from_name(const char *name);
 
 #endif

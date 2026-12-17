@@ -38,6 +38,28 @@ so the frame is rebuilt in GTK.
   a small popover shows a WebKit snapshot thumbnail of the page with its title
   and address (or says that the tab is sleeping); it hides as the pointer
   leaves the row.
+- **Sidebar & Tabs layouts** (Settings › Sidebar & Tabs, also View ›
+  **Tabs Across the Top** / **Compact Sidebar**): the default sidebar on the
+  left can be folded to a narrow **icons-only** strip with favicons/letters
+  (button in the sidebar header, `⇤`/`⇥`), and the alternative **tabs across
+  the top** layout shows a horizontal tab strip with back/forward/reload on the
+  left, tabs in the middle and the menu on the right (the sidebar is hidden).
+  Both choices persist in `settings.ini` (`layout=sidebar|top`,
+  `sidebar-icons-only=true|false`). Sidebar buttons are configurable —
+  **New tab**, **Bookmarks**, **Downloads** and **Profile** (the profile
+  button opens a small local-profile dialog with Settings and New Private Tab)
+  — via checkboxes on the same Settings page (`sidebar-newtab`,
+  `sidebar-bookmarks`, `sidebar-downloads`, `sidebar-profile`). **High-contrast
+  tab titles** and **Roomier tabs** switch CSS classes on the window
+  (`.high-contrast-tabs`, `.roomy-tabs` in `data/style.css`, with
+  `@define-color` values for the contrast colours).
+- **What's playing**: a small panel at the foot of the sidebar lists tabs
+  whose page has an `<audio>`/`<video>` element (or media session metadata).
+  An injected page script reports title, playing and muted state to the GTK
+  side over a `searchmedia` message handler (inline JS in `src/main.c`, no
+  extra resource file); its title activates the tab and its **Play/Pause** and
+  **Mute/Unmute** buttons talk back to the page's media elements over
+  JavaScript. Hidden while the sidebar is folded to icons or hidden.
 - **Spaces**: chips at the top of the column, each its own set of tabs. `+`
   adds one, right-click a chip to rename or delete it. Every space keeps its
   tabs across restarts.
@@ -299,7 +321,10 @@ so the frame is rebuilt in GTK.
   search suggestions (off), proxy (empty follows the
   desktop's own), and page translation (target language, endpoint template
   with `{lang}`/`{q}`, enable toggle; default Google Translate gtx endpoint,
-  saved in `settings.ini`); *Omnibox* — address bar commands toggle, Clean
+  saved in `settings.ini`); *Sidebar & Tabs* — layout (sidebar left / tabs
+  across the top), compact sidebar to icons only, configurable sidebar buttons
+  (New tab, Bookmarks, Downloads, Profile), and tab title contrast/density;
+  *Omnibox* — address bar commands toggle, Clean
   links toggle, and the keyword book (add word + search address with `%s`,
   list and Remove; saved in `keywords.ini`); *Bookmarks* — **Bookmarks bar** on/off and bar style
   (titles / icons only), plus Export HTML, Export Bookmark File and Import;
@@ -548,6 +573,7 @@ make               # ./search.bin, started by ./search
 make test          # address, omnibox, history, settings, bookmarks, session, password tools/autofill, downloads, filter/adblock/suggest/translate/privacy logic
 ./tests/ui_omnibox_xvfb.sh      # optional Xvfb UI test (display :69): keywords, commands, e-mail typo, Clean Link, IDN
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
+./tests/ui_sidebar_xvfb.sh     # sidebar/tabs layout UI test (display :66)
 ./search           # start it
 ```
 
@@ -568,6 +594,14 @@ context menu with `/tmp/xdo/usr/bin/xdotool` and checks the translated page,
 status bar, **Show Original** and the failure message; it never uses the
 external network. tesseract, ImageMagick and python3 are used for the
 checks.
+
+`tests/ui_sidebar_xvfb.sh` runs under `Xvfb :66` (`UI_DISPLAY` overrides) with
+local test pages (one with an `<audio>` element) and checks the sidebar
+layout's buttons and **What's playing** panel, its Mute control, folding to
+the icons-only strip and persistence across a restart, hiding the Bookmarks
+button in Settings › Sidebar & Tabs, switching to tabs across the top and its
+persistence, and clicking a tab in the horizontal top strip. Set
+`EVIDENCE_DIR=…` to keep the screenshots and app log.
 
 `setup-dev.sh` needs no root: it fetches the `-dev` packages with
 `apt-get download` and unpacks them under `linux/.sysroot` (about 155 MB),
@@ -628,7 +662,7 @@ WebKit libraries to the helpers.
 | `data/adblock-media.txt` | Built-in ABP list: YouTube and SoundCloud rules |
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-| `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
 
 ## Still to port
 

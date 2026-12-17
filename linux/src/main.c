@@ -39,6 +39,7 @@
 #include <string.h>
 
 #define SIDEBAR_WIDTH 186
+#define SIDEBAR_ICONS_WIDTH 52
 #define SUGGESTIONS 8
 #define TRANSLATE_WORLD "search-translate"
 #define TRANSLATE_MAX_REQUESTS 4
@@ -56,7 +57,9 @@ typedef struct {
     Space *space;
     GtkWidget *view;        // WebKitWebView, NULL while the tab sleeps
     GtkWidget *row;         // GtkListBoxRow in the column
+    GtkWidget *line;        // horizontal box inside that row
     GtkWidget *title;       // GtkLabel in that row
+    GtkWidget *close_button; // ✕ in that row
     GtkWidget *favicon;     // GtkStack: "letter" or "icon"
     GtkWidget *favicon_img; // GtkImage
     GtkWidget *letter;      // GtkLabel
@@ -113,6 +116,12 @@ typedef struct {
     GtkWidget *peek_url_label;
     guint peek_source; // timeout id before the popover opens
     guint peek_token;  // discards snapshots of a preview already closed
+
+    // Media state reported by data: URIs and real pages for "What's playing".
+    gboolean media_active;
+    gboolean media_playing;
+    gboolean media_muted;
+    char *media_title;
 } Tab;
 
 typedef struct Group {
@@ -184,8 +193,21 @@ struct App {
     GtkWidget *window;
     GtkWidget *root;
     GtkWidget *sidebar;
+    GtkWidget *sidebar_header;    // topbar in the column (or vertical in icon mode)
+    GtkWidget *sidebar_header_buttons;
+    GtkWidget *sidebar_toggle;    // fold / unfold the sidebar to icons
     GtkWidget *menu_button;       // ☰ in the sidebar
     GtkWidget *menu_button_float; // ☰ over the page while the sidebar is hidden
+    GtkWidget *newtab_button;
+    GtkWidget *new_private_button;
+    GtkWidget *bookmarks_button;  // configurable sidebar buttons
+    GtkWidget *media_panel;       // "What's playing" at the sidebar foot
+    GtkWidget *media_rows;
+    GtkWidget *top_strip;         // layout: tabs across the top
+    GtkWidget *top_tabs_box;
+    GtkWidget *back_button;
+    GtkWidget *forward_button;
+    GtkWidget *reload_button;
     GtkWidget *shortcuts_window;
     gboolean menu_ready;
     gboolean alt_alone;
@@ -433,6 +455,12 @@ static void start_spaces_export(App *app);
 static void start_spaces_import(App *app);
 static const char *profile_name_for(App *app, const char *profile_id);
 static void menu_apply_sidebar(App *app);
+static void apply_layout(App *app);
+static void update_sidebar_buttons(App *app);
+static void rebuild_top_tabs(App *app);
+static void update_top_nav(App *app);
+static void rebuild_media_panel(App *app);
+static void on_media_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void open_shortcuts(App *app);
 static void separate_split(App *app, Tab *tab);
 static void cycle_tab(App *app, int delta);
@@ -587,6 +615,8 @@ static void mark_active(App *app) {
     split_update_focus(app);
     sync_window_title(app);
     update_private_indicator(app);
+    update_top_nav(app);
+    rebuild_top_tabs(app);
     menu_refresh(app);
 }
 
@@ -783,6 +813,7 @@ static void tab_rename(App *app, Tab *tab, const char *title) {
     gtk_label_set_text(GTK_LABEL(tab->title), tab->name);
     tab_update_tooltip(tab);
     if (tab == app->active) sync_window_title(app);
+    rebuild_top_tabs(app);
 }
 
 static void activate_tab(App *app, Tab *tab) {
@@ -983,6 +1014,7 @@ static void close_tab(App *app, Tab *tab) {
     if (app->active == tab) app->active = NULL;
     if (space->active == tab) space->active = NULL;
     g_ptr_array_remove(space->tabs, tab);
+    rebuild_media_panel(app);
     if (view != NULL) {
         GtkWidget *view_parent = gtk_widget_get_parent(view);
         if (view_parent == app->stack) gtk_stack_remove(GTK_STACK(app->stack), view);
@@ -999,6 +1031,7 @@ static void close_tab(App *app, Tab *tab) {
     if (tab->network_session != NULL) g_object_unref(tab->network_session);
     g_free(tab->adblock_host);
     g_free(tab->translate_target);
+    g_free(tab->media_title);
     g_free(tab);
     if (view != NULL) g_object_unref(view);
     g_object_unref(row);
@@ -1338,11 +1371,64 @@ static char *build_peek_script(App *app) {
     return g_strdup_printf("window.__searchPeekModifier = \"%s\";\n%s", modifier, app->peek_js);
 }
 
+// Watches <audio>/<video> elements in the page and reports what is playing
+// (or loaded) to the sidebar's "What's playing" panel. Kept as an inline
+// string so it needs no extra resource file.
+static const char *MEDIA_JS =
+    "(function(){\n"
+    "  if (window.__searchMediaInit) return;\n"
+    "  window.__searchMediaInit = true;\n"
+    "  function send(o){ try { if (window.webkit && window.webkit.messageHandlers &&\n"
+    "      window.webkit.messageHandlers.searchmedia) window.webkit.messageHandlers.searchmedia.postMessage(o); } catch(e){} }\n"
+    "  var last = '';\n"
+    "  function tick(){\n"
+    "    try {\n"
+    "      var els = document.querySelectorAll('audio,video');\n"
+    "      var chosen = null, playing = false;\n"
+    "      for (var i = 0; i < els.length; i++) {\n"
+    "        var m = els[i];\n"
+    "        if (!m.__searchMediaHooked) {\n"
+    "          m.__searchMediaHooked = true;\n"
+    "          ['play','pause','ended','volumechange','loadedmetadata','emptied'].forEach(function(ev){\n"
+    "            m.addEventListener(ev, function(){ setTimeout(tick, 0); }, true);\n"
+    "          });\n"
+    "        }\n"
+    "        var has = !!(m.currentSrc || m.src);\n"
+    "        if (has && !m.paused && !m.ended) { chosen = m; playing = true; break; }\n"
+    "        if (has && !chosen) chosen = m;\n"
+    "      }\n"
+    "      var o;\n"
+    "      if (!chosen) {\n"
+    "        o = {active:false, playing:false, muted:false, title:'', src:''};\n"
+    "      } else {\n"
+    "        var title = chosen.getAttribute('title') || '';\n"
+    "        var md = navigator.mediaSession && navigator.mediaSession.metadata;\n"
+    "        if (md && md.title) title = md.title + (md.artist ? ' \\u2014 ' + md.artist : '');\n"
+    "        if (!title) title = document.title || location.hostname || 'Media';\n"
+    "        o = {active:true, playing:playing, muted:!!chosen.muted,\n"
+    "             title:title, src:chosen.currentSrc || chosen.src || ''};\n"
+    "      }\n"
+    "      var s = JSON.stringify(o);\n"
+    "      if (s !== last) { last = s; send(o); }\n"
+    "    } catch(e) {}\n"
+    "  }\n"
+    "  setInterval(tick, 1000);\n"
+    "  document.addEventListener('DOMContentLoaded', tick);\n"
+    "  window.addEventListener('load', tick);\n"
+    "  setTimeout(tick, 250);\n"
+    "})();\n";
+
 static void install_content_scripts(App *app, Tab *tab) {
     if (tab == NULL || tab->view == NULL) return;
     WebKitUserContentManager *manager =
         webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view));
     webkit_user_content_manager_remove_all_scripts(manager);
+    // Media watcher for the "What's playing" widget.
+    WebKitUserScript *media_script =
+        webkit_user_script_new(MEDIA_JS, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                               WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
+    webkit_user_content_manager_add_script(manager, media_script);
+    webkit_user_script_unref(media_script);
     if (app->login_js != NULL && privacy_offer_passwords(tab->is_private)) {
         WebKitUserScript *login_script =
             webkit_user_script_new(app->login_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
@@ -1502,6 +1588,8 @@ static void tab_setup_view(App *app, Tab *tab, gboolean is_private, WebKitNetwor
     webkit_user_content_manager_register_script_message_handler(manager, "searchlogin", NULL);
     g_signal_connect(manager, "script-message-received::searchautofill", G_CALLBACK(on_autofill_message), tab);
     webkit_user_content_manager_register_script_message_handler(manager, "searchautofill", NULL);
+    g_signal_connect(manager, "script-message-received::searchmedia", G_CALLBACK(on_media_message), tab);
+    webkit_user_content_manager_register_script_message_handler(manager, "searchmedia", NULL);
     install_content_scripts(app, tab);
 }
 
@@ -1528,6 +1616,7 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     if (is_private) gtk_widget_add_css_class(tab->row, "private");
     gtk_widget_set_has_tooltip(tab->row, FALSE);
     GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    tab->line = line;
 
     tab->favicon = gtk_stack_new();
     gtk_widget_add_css_class(tab->favicon, "tab-favicon");
@@ -1552,6 +1641,7 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     gtk_widget_set_focusable(close, FALSE);
     gtk_widget_set_tooltip_text(close, "Close tab");
     g_signal_connect(close, "clicked", G_CALLBACK(on_close_clicked), tab);
+    tab->close_button = close;
     gtk_box_append(GTK_BOX(line), tab->favicon);
     if (is_private) {
         // A visible mark on a tab that keeps nothing, besides its accent.
@@ -3116,6 +3206,8 @@ static void rebuild_sidebar(App *app) {
     }
     for (guint i = 0; i < old->len; i++) g_object_unref(g_ptr_array_index(old, i));
     g_ptr_array_unref(old);
+    rebuild_top_tabs(app);
+    rebuild_media_panel(app);
     menu_refresh(app);
 }
 
@@ -5493,6 +5585,10 @@ static void download_item_free(gpointer data) {
 
 static void update_downloads_button(App *app) {
     if (app->downloads_button == NULL) return;
+    if (!app->settings->sidebar_show_downloads) {
+        gtk_widget_set_visible(app->downloads_button, FALSE);
+        return;
+    }
     guint total = app->downloads ? app->downloads->len : 0;
     guint active = 0;
     for (guint i = 0; app->downloads && i < app->downloads->len; i++) {
@@ -5504,8 +5600,10 @@ static void update_downloads_button(App *app) {
         gtk_widget_set_visible(app->downloads_button, FALSE);
         return;
     }
+    gboolean icons = app->settings->sidebar_icons_only;
     char *label;
-    if (active > 0) label = g_strdup_printf("\xe2\xac\x87  Downloads (%u active)", active);
+    if (icons) label = g_strdup(active > 0 ? "\xe2\xac\x87*" : "\xe2\xac\x87");
+    else if (active > 0) label = g_strdup_printf("\xe2\xac\x87  Downloads (%u active)", active);
     else if (total > 0) label = g_strdup_printf("\xe2\xac\x87  Downloads (%u)", total);
     else label = g_strdup("\xe2\xac\x87  Downloads");
     gtk_button_set_label(GTK_BUTTON(app->downloads_button), label);
@@ -6905,6 +7003,69 @@ static void on_translate_endpoint_changed(GtkEditable *editable, gpointer data) 
     app->settings->translate_endpoint = g_strdup(gtk_editable_get_text(editable));
     settings_save(app->settings);
 }
+
+static void on_layout_changed(GObject *dropdown, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(dropdown));
+    if (selected == GTK_INVALID_LIST_POSITION) return;
+    app->settings->layout = selected == 1 ? LAYOUT_TOP_TABS : LAYOUT_SIDEBAR;
+    settings_save(app->settings);
+    apply_layout(app);
+}
+
+static void on_sidebar_icons_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->sidebar_icons_only = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    apply_layout(app);
+}
+
+static void on_sidebar_newtab_toggled(GtkCheckButton *check, gpointer data) {
+    App *app = data;
+    app->settings->sidebar_show_newtab = gtk_check_button_get_active(check);
+    settings_save(app->settings);
+    update_sidebar_buttons(app);
+}
+
+static void on_sidebar_bookmarks_toggled(GtkCheckButton *check, gpointer data) {
+    App *app = data;
+    app->settings->sidebar_show_bookmarks = gtk_check_button_get_active(check);
+    settings_save(app->settings);
+    update_sidebar_buttons(app);
+}
+
+static void on_sidebar_downloads_toggled(GtkCheckButton *check, gpointer data) {
+    App *app = data;
+    app->settings->sidebar_show_downloads = gtk_check_button_get_active(check);
+    settings_save(app->settings);
+    update_sidebar_buttons(app);
+    update_downloads_button(app);
+}
+
+static void on_sidebar_profile_toggled(GtkCheckButton *check, gpointer data) {
+    App *app = data;
+    app->settings->sidebar_show_profile = gtk_check_button_get_active(check);
+    settings_save(app->settings);
+    update_sidebar_buttons(app);
+}
+
+static void on_tabs_contrast_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->high_contrast_tabs = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    apply_layout(app);
+}
+
+static void on_tabs_roomy_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->roomy_tabs = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    apply_layout(app);
+}
 static void shortcuts_apply_accels(App *app) {
     gsize count = 0;
     const MenuItem *items = menu_items(&count);
@@ -7998,6 +8159,75 @@ static GtkWidget *build_omnibox_page(SettingsUi *ui) {
     gtk_widget_set_margin_top(ui->keywords_box, 8);
     gtk_box_append(GTK_BOX(box), ui->keywords_box);
     keywords_refresh(ui);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
+static GtkWidget *build_layout_page(App *app) {
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
+
+    static const char *layout_names[] = {"Sidebar on the left", "Tabs across the top", NULL};
+    GtkWidget *layout = gtk_drop_down_new_from_strings(layout_names);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(layout),
+                               app->settings->layout == LAYOUT_TOP_TABS ? 1 : 0);
+    g_signal_connect(layout, "notify::selected", G_CALLBACK(on_layout_changed), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Layout",
+        "Sidebar on the left keeps the column of tabs; tabs across the top shows a horizontal "
+        "strip with back, forward and reload on its left and hides the sidebar.",
+        layout));
+
+    GtkWidget *icons = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(icons), app->settings->sidebar_icons_only);
+    g_signal_connect(icons, "notify::active", G_CALLBACK(on_sidebar_icons_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Compact sidebar",
+        "Fold the sidebar to a narrow strip with favicons and letters. The button in its "
+        "header toggles it too; saved in settings.ini.",
+        icons));
+
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Sidebar buttons", "Which buttons appear under the tab list.", NULL));
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 18);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 4);
+    GtkWidget *newtab = gtk_check_button_new_with_label("New tab");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(newtab), app->settings->sidebar_show_newtab);
+    g_signal_connect(newtab, "toggled", G_CALLBACK(on_sidebar_newtab_toggled), app);
+    GtkWidget *bookmarks = gtk_check_button_new_with_label("Bookmarks");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(bookmarks), app->settings->sidebar_show_bookmarks);
+    g_signal_connect(bookmarks, "toggled", G_CALLBACK(on_sidebar_bookmarks_toggled), app);
+    GtkWidget *downloads = gtk_check_button_new_with_label("Downloads");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(downloads), app->settings->sidebar_show_downloads);
+    g_signal_connect(downloads, "toggled", G_CALLBACK(on_sidebar_downloads_toggled), app);
+    GtkWidget *profile = gtk_check_button_new_with_label("Profile");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(profile), app->settings->sidebar_show_profile);
+    g_signal_connect(profile, "toggled", G_CALLBACK(on_sidebar_profile_toggled), app);
+    gtk_grid_attach(GTK_GRID(grid), newtab, 0, 0, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), bookmarks, 1, 0, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), downloads, 0, 1, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), profile, 1, 1, 1, 1);
+    gtk_box_append(GTK_BOX(box), grid);
+
+    GtkWidget *contrast = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(contrast), app->settings->high_contrast_tabs);
+    g_signal_connect(contrast, "notify::active", G_CALLBACK(on_tabs_contrast_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "High-contrast tab titles",
+        "Use stronger title and letter colours in the tab list and the top strip.",
+        contrast));
+
+    GtkWidget *roomy = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(roomy), app->settings->roomy_tabs);
+    g_signal_connect(roomy, "notify::active", G_CALLBACK(on_tabs_roomy_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Roomier tabs",
+        "Taller, more padded tab rows and top tabs, with a little more space around each title.",
+        roomy));
 
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
     return scroll;
@@ -9864,6 +10094,7 @@ static void open_settings(App *app) {
     gtk_box_append(GTK_BOX(outer), switcher);
 
     gtk_stack_add_titled(GTK_STACK(stack), build_general_page(app), "general", "General");
+    gtk_stack_add_titled(GTK_STACK(stack), build_layout_page(app), "layout", "Sidebar & Tabs");
     gtk_stack_add_titled(GTK_STACK(stack), build_omnibox_page(ui), "omnibox", "Omnibox");
     gtk_stack_add_titled(GTK_STACK(stack), build_profiles_page(app), "profiles", "Profiles");
     gtk_stack_add_titled(GTK_STACK(stack), build_bookmarks_page(app), "bookmarks", "Bookmarks");
@@ -11981,6 +12212,36 @@ static char *jsc_string_prop(JSCValue *obj, const char *name) {
     return s;
 }
 
+static gboolean jsc_bool_prop(JSCValue *obj, const char *name, gboolean fallback) {
+    JSCValue *v = jsc_value_object_get_property(obj, name);
+    if (v == NULL) return fallback;
+    gboolean b = jsc_value_is_boolean(v) ? jsc_value_to_boolean(v) : fallback;
+    g_object_unref(v);
+    return b;
+}
+
+static void on_media_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
+    (void)manager;
+    Tab *tab = data;
+    if (tab == NULL || tab->app == NULL || value == NULL || !jsc_value_is_object(value)) return;
+    gboolean active = jsc_bool_prop(value, "active", FALSE);
+    gboolean playing = jsc_bool_prop(value, "playing", FALSE);
+    gboolean muted = jsc_bool_prop(value, "muted", FALSE);
+    char *title = jsc_string_prop(value, "title");
+    if (title == NULL) title = g_strdup("");
+    gboolean changed = active != tab->media_active || playing != tab->media_playing ||
+                       muted != tab->media_muted || g_strcmp0(title, tab->media_title) != 0;
+    if (changed) {
+        tab->media_active = active;
+        tab->media_playing = playing;
+        tab->media_muted = muted;
+        g_free(tab->media_title);
+        tab->media_title = g_steal_pointer(&title);
+        rebuild_media_panel(tab->app);
+    }
+    g_free(title);
+}
+
 static void on_login_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
     (void)manager;
     Tab *tab = data;
@@ -12159,6 +12420,8 @@ static void menu_fill_context(App *app, MenuContext *ctx) {
         }
     }
     ctx->sidebar = app->settings->sidebar;
+    ctx->compact_sidebar = app->settings->sidebar_icons_only;
+    ctx->top_tabs = app->settings->layout == LAYOUT_TOP_TABS;
     ctx->theme = settings_theme_name(app->settings->theme);
     ctx->block_ads = app->settings->block_ads;
     ctx->restore_session = app->settings->restore_session;
@@ -12173,10 +12436,247 @@ static void menu_fill_context(App *app, MenuContext *ctx) {
     ctx->panel_downloads = panel && app->panel_mode == PANEL_DOWNLOADS;
 }
 
+// ── layouts, top tab strip, media panel, configurable sidebar buttons ──────
+
+static void on_top_tab_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    Tab *tab = data;
+    if (tab != NULL && tab->app != NULL) activate_tab(tab->app, tab);
+}
+
+static void on_top_back_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    if (app->active != NULL) webkit_web_view_go_back(WEBKIT_WEB_VIEW(app->active->view));
+}
+
+static void on_top_forward_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    if (app->active != NULL) webkit_web_view_go_forward(WEBKIT_WEB_VIEW(app->active->view));
+}
+
+static void on_top_reload_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    if (app->active != NULL) webkit_web_view_reload(WEBKIT_WEB_VIEW(app->active->view));
+}
+
+static void update_top_nav(App *app) {
+    if (app->back_button == NULL) return;
+    gboolean has = app->active != NULL && app->active->view != NULL;
+    WebKitWebView *view = has ? WEBKIT_WEB_VIEW(app->active->view) : NULL;
+    gtk_widget_set_sensitive(app->back_button, has && webkit_web_view_can_go_back(view));
+    gtk_widget_set_sensitive(app->forward_button, has && webkit_web_view_can_go_forward(view));
+    gtk_widget_set_sensitive(app->reload_button, has);
+}
+
+static void rebuild_top_tabs(App *app) {
+    if (app->top_tabs_box == NULL) return;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(app->top_tabs_box)) != NULL)
+        gtk_box_remove(GTK_BOX(app->top_tabs_box), child);
+    Space *space = app->active_space;
+    if (space != NULL) {
+        for (guint i = 0; i < space->tabs->len; i++) {
+            Tab *tab = g_ptr_array_index(space->tabs, i);
+            GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+            gtk_widget_add_css_class(box, "top-tab");
+            if (tab == space->active || tab == app->active) gtk_widget_add_css_class(box, "active");
+            if (tab->is_private) gtk_widget_add_css_class(box, "private");
+            GtkWidget *title = gtk_button_new_with_label(tab->name);
+            gtk_widget_add_css_class(title, "top-tab-title");
+            gtk_widget_set_focusable(title, FALSE);
+            GtkWidget *title_label = gtk_button_get_child(GTK_BUTTON(title));
+            if (title_label != NULL && GTK_IS_LABEL(title_label)) {
+                gtk_label_set_ellipsize(GTK_LABEL(title_label), PANGO_ELLIPSIZE_END);
+                gtk_label_set_max_width_chars(GTK_LABEL(title_label), 24);
+            }
+            const char *uri = tab_url(tab);
+            gtk_widget_set_tooltip_text(title, uri && uri[0] ? uri : tab->name);
+            g_signal_connect(title, "clicked", G_CALLBACK(on_top_tab_clicked), tab);
+            GtkWidget *close = gtk_button_new_with_label("\xe2\x9c\x95");
+            gtk_widget_add_css_class(close, "top-tab-close");
+            gtk_widget_set_focusable(close, FALSE);
+            gtk_widget_set_tooltip_text(close, "Close tab");
+            g_signal_connect(close, "clicked", G_CALLBACK(on_close_clicked), tab);
+            gtk_box_append(GTK_BOX(box), title);
+            gtk_box_append(GTK_BOX(box), close);
+            gtk_box_append(GTK_BOX(app->top_tabs_box), box);
+        }
+    }
+    update_top_nav(app);
+}
+
+static void on_media_title_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    Tab *tab = data;
+    if (tab != NULL && tab->app != NULL) activate_tab(tab->app, tab);
+}
+
+static void on_media_play_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    Tab *tab = data;
+    if (tab == NULL || tab->view == NULL) return;
+    const char *js = tab->media_playing
+        ? "(function(){var m=document.querySelectorAll('audio,video');for(var i=0;i<m.length;i++){try{m[i].pause();}catch(e){}}})()"
+        : "(function(){var m=document.querySelectorAll('audio,video');for(var i=0;i<m.length;i++){try{var p=m[i].play();if(p&&p.catch)p.catch(function(){});}catch(e){}}})()";
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), js, -1, NULL, NULL, NULL, NULL, NULL);
+}
+
+static void on_media_mute_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    Tab *tab = data;
+    if (tab == NULL || tab->view == NULL) return;
+    const char *js =
+        "(function(){var m=document.querySelectorAll('audio,video');if(!m.length)return;"
+        "var muted=m[0].muted;for(var i=0;i<m.length;i++){m[i].muted=!muted;}})()";
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), js, -1, NULL, NULL, NULL, NULL, NULL);
+}
+
+static void rebuild_media_panel(App *app) {
+    if (app->media_rows == NULL || app->media_panel == NULL) return;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(app->media_rows)) != NULL)
+        gtk_box_remove(GTK_BOX(app->media_rows), child);
+    gboolean any = FALSE;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            if (!tab->media_active) continue;
+            any = TRUE;
+            GtkWidget *row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+            gtk_widget_add_css_class(row, "media-row");
+            const char *name = tab->media_title && tab->media_title[0] ? tab->media_title : tab->name;
+            char *text = g_strdup_printf("%s  %s", tab->media_playing ? "\xe2\x96\xb6" : "\xe2\x8f\xb8", name);
+            GtkWidget *title = gtk_button_new_with_label(text);
+            g_free(text);
+            gtk_widget_add_css_class(title, "media-title");
+            gtk_widget_set_focusable(title, FALSE);
+            gtk_widget_set_tooltip_text(title, "Go to the tab");
+            GtkWidget *title_label = gtk_button_get_child(GTK_BUTTON(title));
+            if (title_label != NULL && GTK_IS_LABEL(title_label)) {
+                gtk_label_set_ellipsize(GTK_LABEL(title_label), PANGO_ELLIPSIZE_END);
+                gtk_label_set_xalign(GTK_LABEL(title_label), 0.0f);
+            }
+            g_signal_connect(title, "clicked", G_CALLBACK(on_media_title_clicked), tab);
+            gtk_box_append(GTK_BOX(row), title);
+            GtkWidget *controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+            GtkWidget *play = gtk_button_new_with_label(tab->media_playing ? "Pause" : "Play");
+            gtk_widget_add_css_class(play, "media-button");
+            gtk_widget_set_focusable(play, FALSE);
+            g_signal_connect(play, "clicked", G_CALLBACK(on_media_play_clicked), tab);
+            GtkWidget *mute = gtk_button_new_with_label(tab->media_muted ? "Unmute" : "Mute");
+            gtk_widget_add_css_class(mute, "media-button");
+            gtk_widget_set_focusable(mute, FALSE);
+            g_signal_connect(mute, "clicked", G_CALLBACK(on_media_mute_clicked), tab);
+            gtk_box_append(GTK_BOX(controls), play);
+            gtk_box_append(GTK_BOX(controls), mute);
+            gtk_box_append(GTK_BOX(row), controls);
+            gtk_box_append(GTK_BOX(app->media_rows), row);
+        }
+    }
+    gtk_widget_set_visible(app->media_panel, any && !app->settings->sidebar_icons_only);
+}
+
+static void update_sidebar_buttons(App *app) {
+    if (app->sidebar == NULL || app->settings == NULL) return;
+    gboolean icons = app->settings->sidebar_icons_only;
+    if (app->newtab_button) {
+        gtk_button_set_label(GTK_BUTTON(app->newtab_button), icons ? "+" : "+  New tab");
+        gtk_widget_set_visible(app->newtab_button, app->settings->sidebar_show_newtab);
+    }
+    if (app->new_private_button) {
+        gtk_button_set_label(GTK_BUTTON(app->new_private_button),
+                             icons ? "\xe2\x8a\x98" : "\xe2\x8a\x98  New private tab");
+        gtk_widget_set_visible(app->new_private_button, app->settings->sidebar_show_newtab);
+    }
+    if (app->bookmarks_button) {
+        gtk_button_set_label(GTK_BUTTON(app->bookmarks_button),
+                             icons ? "\xe2\x98\x85" : "\xe2\x98\x85  Bookmarks");
+        gtk_widget_set_visible(app->bookmarks_button, app->settings->sidebar_show_bookmarks);
+    }
+    if (app->profile_button) {
+        if (icons) {
+            gtk_button_set_label(GTK_BUTTON(app->profile_button), "\xe2\x97\x89");
+        } else {
+            char *profile_label = g_strdup_printf("\xe2\x97\x89  Profile: %s",
+                                                  profile_name_for(app, app->profile_id));
+            gtk_button_set_label(GTK_BUTTON(app->profile_button), profile_label);
+            g_free(profile_label);
+        }
+        gtk_widget_set_visible(app->profile_button, app->settings->sidebar_show_profile);
+    }
+}
+
+static void apply_layout(App *app) {
+    if (app == NULL || app->settings == NULL) return;
+    gboolean top = app->settings->layout == LAYOUT_TOP_TABS;
+    gboolean show_sidebar = !top && app->settings->sidebar;
+    gboolean icons = app->settings->sidebar_icons_only;
+    if (app->sidebar != NULL) {
+        gtk_widget_set_visible(app->sidebar, show_sidebar);
+        gtk_widget_set_size_request(app->sidebar, icons ? SIDEBAR_ICONS_WIDTH : SIDEBAR_WIDTH, -1);
+        if (icons) gtk_widget_add_css_class(app->sidebar, "icons-only");
+        else gtk_widget_remove_css_class(app->sidebar, "icons-only");
+    }
+    if (app->sidebar_header != NULL) {
+        gtk_widget_set_valign(app->sidebar_header_buttons,
+                              icons ? GTK_ALIGN_END : GTK_ALIGN_START);
+        gtk_widget_set_halign(app->sidebar_header_buttons,
+                              icons ? GTK_ALIGN_CENTER : GTK_ALIGN_END);
+        gtk_box_set_spacing(GTK_BOX(app->sidebar_header_buttons), icons ? 0 : 2);
+        if (app->menu_button != NULL) {
+            gtk_widget_set_margin_end(app->menu_button, icons ? 0 : 6);
+            gtk_widget_set_margin_top(app->menu_button, icons ? 0 : 4);
+        }
+        gtk_widget_set_size_request(app->sidebar_header, -1, icons ? 96 : -1);
+    }
+    if (app->spaces_box != NULL)
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(app->spaces_box),
+                                       icons ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
+    if (app->pins_box != NULL)
+        gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(app->pins_box), icons ? 1 : 5);
+    if (app->top_strip != NULL) gtk_widget_set_visible(app->top_strip, top);
+    if (app->menu_button_float != NULL)
+        gtk_widget_set_visible(app->menu_button_float, !top && !show_sidebar);
+    if (app->sidebar_toggle != NULL) {
+        gtk_button_set_label(GTK_BUTTON(app->sidebar_toggle), icons ? "\xe2\x87\xa5" : "\xe2\x87\xa4");
+        gtk_widget_set_tooltip_text(app->sidebar_toggle,
+                                    icons ? "Expand sidebar" : "Collapse sidebar to icons");
+    }
+    if (app->window != NULL) {
+        gtk_widget_add_css_class(app->window,
+                                 top ? "top-tabs-layout" : "sidebar-layout");
+        if (!top) gtk_widget_remove_css_class(app->window, "top-tabs-layout");
+        else gtk_widget_remove_css_class(app->window, "sidebar-layout");
+        if (app->settings->high_contrast_tabs) gtk_widget_add_css_class(app->window, "high-contrast-tabs");
+        else gtk_widget_remove_css_class(app->window, "high-contrast-tabs");
+        if (app->settings->roomy_tabs) gtk_widget_add_css_class(app->window, "roomy-tabs");
+        else gtk_widget_remove_css_class(app->window, "roomy-tabs");
+    }
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            if (tab->title != NULL) gtk_widget_set_visible(tab->title, !icons);
+            if (tab->close_button != NULL) gtk_widget_set_visible(tab->close_button, !icons);
+            if (tab->private_badge != NULL) gtk_widget_set_visible(tab->private_badge, !icons);
+            if (tab->line != NULL)
+                gtk_widget_set_halign(tab->line, icons ? GTK_ALIGN_CENTER : GTK_ALIGN_FILL);
+        }
+    }
+    update_sidebar_buttons(app);
+    update_downloads_button(app);
+    rebuild_top_tabs(app);
+    rebuild_media_panel(app);
+    update_top_nav(app);
+    menu_refresh(app);
+}
+
 static void menu_apply_sidebar(App *app) {
-    gboolean visible = app->settings->sidebar;
-    if (app->sidebar != NULL) gtk_widget_set_visible(app->sidebar, visible);
-    if (app->menu_button_float != NULL) gtk_widget_set_visible(app->menu_button_float, !visible);
+    apply_layout(app);
 }
 
 static void menu_refresh(App *app) {
@@ -12508,6 +13008,20 @@ static GtkWidget *build_profiles_page(App *app) {
     return box;
 }
 
+static void on_profile_menu_settings(GtkButton *button, gpointer data) {
+    App *app = data;
+    GtkWidget *pop = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+    if (pop != NULL) gtk_popover_popdown(GTK_POPOVER(pop));
+    open_settings(app);
+}
+
+static void on_profile_menu_private(GtkButton *button, gpointer data) {
+    App *app = data;
+    GtkWidget *pop = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+    if (pop != NULL) gtk_popover_popdown(GTK_POPOVER(pop));
+    open_private_tab(app, app->active_space, NULL, NULL);
+}
+
 static void profile_menu_show(App *app, GtkWidget *anchor) {
     GtkWidget *pop = gtk_popover_new();
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -12534,8 +13048,16 @@ static void profile_menu_show(App *app, GtkWidget *anchor) {
     GtkWidget *manage = gtk_button_new_with_label("Manage Profiles…");
     gtk_widget_set_focusable(manage, FALSE);
     g_signal_connect_swapped(manage, "clicked", G_CALLBACK(open_profiles_dialog), app);
+    GtkWidget *settings = gtk_button_new_with_label("Settings…");
+    gtk_widget_set_focusable(settings, FALSE);
+    g_signal_connect(settings, "clicked", G_CALLBACK(on_profile_menu_settings), app);
+    GtkWidget *priv = gtk_button_new_with_label("New Private Tab");
+    gtk_widget_set_focusable(priv, FALSE);
+    g_signal_connect(priv, "clicked", G_CALLBACK(on_profile_menu_private), app);
     gtk_box_append(GTK_BOX(box), newp);
     gtk_box_append(GTK_BOX(box), manage);
+    gtk_box_append(GTK_BOX(box), settings);
+    gtk_box_append(GTK_BOX(box), priv);
     gtk_popover_set_child(GTK_POPOVER(pop), box);
     g_signal_connect(pop, "closed", G_CALLBACK(on_menu_closed), NULL);
     gtk_widget_set_parent(pop, anchor);
@@ -12824,6 +13346,14 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
         app->settings->sidebar = !app->settings->sidebar;
         settings_save(app->settings);
         menu_apply_sidebar(app);
+    } else if (strcmp(id, "compact-sidebar") == 0) {
+        app->settings->sidebar_icons_only = state;
+        settings_save(app->settings);
+        apply_layout(app);
+    } else if (strcmp(id, "tabs-on-top") == 0) {
+        app->settings->layout = state ? LAYOUT_TOP_TABS : LAYOUT_SIDEBAR;
+        settings_save(app->settings);
+        apply_layout(app);
     } else if (strcmp(id, "hidden-on-site") == 0) {
         if (tab == NULL || !tab->is_private) open_hidden_dialog(app);
     } else if (strcmp(id, "site-settings") == 0) {
@@ -13450,6 +13980,20 @@ static void on_downloads_button_clicked(GtkButton *button, gpointer data) {
     toggle_panel(data, PANEL_DOWNLOADS);
 }
 
+static void on_bookmarks_button_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    toggle_panel(data, PANEL_BOOKMARKS);
+}
+
+static void on_sidebar_toggle_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    app->settings->sidebar_icons_only = !app->settings->sidebar_icons_only;
+    settings_save(app->settings);
+    apply_layout(app);
+}
+
+
 static void app_build_window(App *app, gboolean restore);
 
 static Runtime *runtime_create(GtkApplication *gapp) {
@@ -13649,10 +14193,24 @@ static void app_build_window(App *app, gboolean restore) {
     g_signal_connect(app->menu_button_float, "notify::active", G_CALLBACK(on_menu_button_active), app);
     g_object_unref(menu_model);
 
+    app->sidebar_toggle = gtk_button_new_with_label("\xe2\x87\xa4");
+    gtk_widget_add_css_class(app->sidebar_toggle, "menu-button");
+    gtk_widget_set_tooltip_text(app->sidebar_toggle, "Collapse sidebar to icons");
+    gtk_widget_set_focusable(app->sidebar_toggle, FALSE);
+    g_signal_connect(app->sidebar_toggle, "clicked", G_CALLBACK(on_sidebar_toggle_clicked), app);
+
+    app->sidebar_header_buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    gtk_widget_add_css_class(app->sidebar_header_buttons, "header-buttons");
+    gtk_widget_set_valign(app->sidebar_header_buttons, GTK_ALIGN_START);
+    gtk_widget_set_halign(app->sidebar_header_buttons, GTK_ALIGN_END);
+    gtk_box_append(GTK_BOX(app->sidebar_header_buttons), app->sidebar_toggle);
+    gtk_box_append(GTK_BOX(app->sidebar_header_buttons), app->menu_button);
+
     GtkWidget *topbar = gtk_overlay_new();
     gtk_widget_add_css_class(topbar, "topbar");
+    app->sidebar_header = topbar;
     gtk_overlay_set_child(GTK_OVERLAY(topbar), app->spaces_box);
-    gtk_overlay_add_overlay(GTK_OVERLAY(topbar), app->menu_button);
+    gtk_overlay_add_overlay(GTK_OVERLAY(topbar), app->sidebar_header_buttons);
 
     app->pins_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(app->pins_box, "pins");
@@ -13671,15 +14229,28 @@ static void app_build_window(App *app, gboolean restore) {
     GtkWidget *newtab = gtk_button_new_with_label("+  New tab");
     gtk_widget_add_css_class(newtab, "newtab");
     gtk_widget_set_halign(newtab, GTK_ALIGN_START);
+    gtk_widget_set_tooltip_text(newtab, "New Tab (Ctrl+T)");
+    gtk_widget_set_focusable(newtab, FALSE);
     g_signal_connect(newtab, "clicked", G_CALLBACK(on_newtab_clicked), app);
+    app->newtab_button = newtab;
     gtk_box_append(GTK_BOX(column), newtab);
     GtkWidget *newpriv = gtk_button_new_with_label("\xe2\x8a\x98  New private tab");
     gtk_widget_add_css_class(newpriv, "newtab");
     gtk_widget_add_css_class(newpriv, "new-private");
     gtk_widget_set_halign(newpriv, GTK_ALIGN_START);
     gtk_widget_set_tooltip_text(newpriv, "New Private Tab (Ctrl+Shift+N)");
+    gtk_widget_set_focusable(newpriv, FALSE);
     g_signal_connect(newpriv, "clicked", G_CALLBACK(on_new_private_tab_clicked), app);
+    app->new_private_button = newpriv;
     gtk_box_append(GTK_BOX(column), newpriv);
+    GtkWidget *bm_btn = gtk_button_new_with_label("\xe2\x98\x85  Bookmarks");
+    gtk_widget_add_css_class(bm_btn, "downloads-button");
+    gtk_widget_set_halign(bm_btn, GTK_ALIGN_START);
+    gtk_widget_set_tooltip_text(bm_btn, "Show bookmarks (Ctrl+Shift+B)");
+    gtk_widget_set_focusable(bm_btn, FALSE);
+    g_signal_connect(bm_btn, "clicked", G_CALLBACK(on_bookmarks_button_clicked), app);
+    app->bookmarks_button = bm_btn;
+    gtk_box_append(GTK_BOX(column), bm_btn);
     GtkWidget *dl_btn = gtk_button_new_with_label("\xe2\xac\x87  Downloads");
     gtk_widget_add_css_class(dl_btn, "downloads-button");
     gtk_widget_set_halign(dl_btn, GTK_ALIGN_START);
@@ -13704,6 +14275,19 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), column);
     gtk_widget_set_vexpand(scrolled, TRUE);
     gtk_box_append(GTK_BOX(sidebar), scrolled);
+
+    // "What's playing": appears at the foot of the sidebar when a page is
+    // playing (or has loaded) media. The page script reports it over JS.
+    app->media_panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_add_css_class(app->media_panel, "media-panel");
+    gtk_widget_set_visible(app->media_panel, FALSE);
+    GtkWidget *media_heading = gtk_label_new("What's playing");
+    gtk_widget_add_css_class(media_heading, "media-heading");
+    gtk_label_set_xalign(GTK_LABEL(media_heading), 0.0f);
+    gtk_box_append(GTK_BOX(app->media_panel), media_heading);
+    app->media_rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_box_append(GTK_BOX(app->media_panel), app->media_rows);
+    gtk_box_append(GTK_BOX(sidebar), app->media_panel);
     gtk_box_append(GTK_BOX(app->root), sidebar);
 
     // The pages, with the field, find bar, panels and switcher floating over,
@@ -13711,6 +14295,52 @@ static void app_build_window(App *app, gboolean restore) {
     GtkWidget *mainbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_hexpand(mainbox, TRUE);
     gtk_widget_set_vexpand(mainbox, TRUE);
+
+    // Top tabs layout: back/forward/reload on the left, then tabs. Hidden
+    // while the sidebar layout is active.
+    app->top_strip = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_add_css_class(app->top_strip, "top-tabs-bar");
+    GtkWidget *nav = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(nav, "top-nav");
+    app->back_button = gtk_button_new_with_label("\xe2\x80\xb9");
+    gtk_widget_add_css_class(app->back_button, "top-nav-button");
+    gtk_widget_set_tooltip_text(app->back_button, "Back (Ctrl+[)");
+    gtk_widget_set_focusable(app->back_button, FALSE);
+    g_signal_connect(app->back_button, "clicked", G_CALLBACK(on_top_back_clicked), app);
+    app->forward_button = gtk_button_new_with_label("\xe2\x80\xba");
+    gtk_widget_add_css_class(app->forward_button, "top-nav-button");
+    gtk_widget_set_tooltip_text(app->forward_button, "Forward (Ctrl+])");
+    gtk_widget_set_focusable(app->forward_button, FALSE);
+    g_signal_connect(app->forward_button, "clicked", G_CALLBACK(on_top_forward_clicked), app);
+    app->reload_button = gtk_button_new_with_label("\xe2\x9f\xb3");
+    gtk_widget_add_css_class(app->reload_button, "top-nav-button");
+    gtk_widget_set_tooltip_text(app->reload_button, "Reload (Ctrl+R)");
+    gtk_widget_set_focusable(app->reload_button, FALSE);
+    g_signal_connect(app->reload_button, "clicked", G_CALLBACK(on_top_reload_clicked), app);
+    gtk_box_append(GTK_BOX(nav), app->back_button);
+    gtk_box_append(GTK_BOX(nav), app->forward_button);
+    gtk_box_append(GTK_BOX(nav), app->reload_button);
+    gtk_box_append(GTK_BOX(app->top_strip), nav);
+    GtkWidget *top_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(top_scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    gtk_widget_set_hexpand(top_scroll, TRUE);
+    gtk_widget_set_size_request(top_scroll, -1, 34);
+    app->top_tabs_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    gtk_widget_add_css_class(app->top_tabs_box, "top-tabs");
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(top_scroll), app->top_tabs_box);
+    gtk_box_append(GTK_BOX(app->top_strip), top_scroll);
+    GMenuModel *top_model = menu_build_model();
+    GtkWidget *top_menu = gtk_menu_button_new();
+    gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(top_menu), "open-menu-symbolic");
+    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(top_menu), top_model);
+    g_object_unref(top_model);
+    gtk_widget_add_css_class(top_menu, "menu-button");
+    gtk_widget_set_focusable(top_menu, FALSE);
+    gtk_widget_set_tooltip_text(top_menu, "Main menu (F10)");
+    gtk_box_append(GTK_BOX(app->top_strip), top_menu);
+    gtk_widget_set_visible(app->top_strip, FALSE);
+    gtk_box_append(GTK_BOX(mainbox), app->top_strip);
+
     app->bookmarks_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     gtk_widget_add_css_class(app->bookmarks_bar, "bookmarks-bar");
     gtk_box_append(GTK_BOX(mainbox), app->bookmarks_bar);
