@@ -175,6 +175,7 @@ int main(void) {
     expect_default(s, "hidden-on-site", "Ctrl+Shift+U");
     expect_default(s, "full-screen", "F11");
     expect_default(s, "split-view", "Ctrl+Alt+N");
+    expect_default(s, "separate-split", "Ctrl+Alt+Shift+N");
     expect_default(s, "previous-tab", "Ctrl+Shift+Bracketleft");
     expect_default(s, "next-tab", "Ctrl+Shift+Bracketright");
     expect_default(s, "switch-tab", "Ctrl+K");

@@ -68,8 +68,14 @@ so the frame is rebuilt in GTK.
   the column, click it to collapse or expand, right-click the header to rename
   or delete. Groups persist in the session.
 - **Split View**: right-click a tab → **Open in Split View**, or drag a tab onto
-  the page; up to four panes side by side, drag a tab onto the page to add it,
-  close a pane to leave the split.
+  the page; up to four panes side by side. Dividers between the panes can be
+  dragged (CSS-styled handles with a grip) and their widths come back from the
+  session. The
+  focused pane and its tab row get a blue focus frame, moved by clicking a pane
+  or `Ctrl+Alt+←` / `Ctrl+Alt+→`. `Ctrl+Alt+N` splits / adds the active tab and
+  `Ctrl+Alt+Shift+N` separates all pane tabs again; `Ctrl+W` closes the focused
+  pane and leaves the split when fewer than two panes remain. Right-click a tab
+  in a split for **Remove from Split View** / **Separate Split Tabs**.
 - **Link menu** (right-click a link): **Open Link in New Tab**, **Open Link in
   Private Tab**, **Open Link in Split View**, **Copy Link Address**; elsewhere
   the WebKit default page menu (Back/Forward/Stop/Reload) appears.
@@ -132,7 +138,7 @@ Settings › Keyboard & Mouse › Shortcuts (stored in
 | `Ctrl+N` / `Ctrl+T` | New window / new tab |
 | `Ctrl+Shift+N` | New private tab |
 | `Ctrl+Shift+T` | Reopen closed tab |
-| `Ctrl+W` / `Ctrl+Shift+W` | Close tab / close window |
+| `Ctrl+W` / `Ctrl+Shift+W` | Close the focused pane/tab / close window (a split collapses when fewer than two panes remain) |
 | `Ctrl+L` | Edit the address (Enter goes, Esc closes the field) |
 | `Ctrl+O` | Open a local file in a new tab |
 | `Ctrl+R` / `Ctrl+Alt+R` / `Ctrl+Shift+R` | Reload / reload from origin / reader mode |
@@ -154,7 +160,8 @@ Settings › Keyboard & Mouse › Shortcuts (stored in
 | `Ctrl+Shift+I` | Import bookmarks from an HTML export |
 | `Ctrl+S` / `Ctrl+Shift+S` | Hide the sidebar / show the sidebar |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
-| `Ctrl+Alt+N` | Open the active tab in split view |
+| `Ctrl+Alt+N` | Split / add the active tab to a split view |
+| `Ctrl+Alt+Shift+N` | Separate Split Tabs (dissolve the split view) |
 | `Ctrl+P` | Print |
 | `F10` / `Alt` | Open the main menu |
 | `F11` | Full screen |
@@ -206,7 +213,7 @@ WebKit libraries to the helpers.
 | `src/settings.c` | Settings key file, search engines (`Engine.swift`) |
 | `src/shortcuts.c` | Shortcut table (defaults from the menu), combo parser, conflicts, `shortcuts.ini` |
 | `src/privacy.c` | What a private tab keeps and what it leaves alone (persistence boundaries) |
-| `src/session.c` | Session model: spaces, tabs, pins, closed tabs |
+| `src/session.c` | Session model: spaces, tabs, pins, closed tabs, split pane widths |
 | `src/hides.c` | Per-host hidden-element rules |
 | `src/importer.c` | Bookmarks HTML export parser |
 | `src/secrets.c` | Saved passwords in the system keyring (libsecret) |

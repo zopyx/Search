@@ -44,6 +44,8 @@ typedef struct {
     gboolean reader;
     int group;    // 0: not in a group
     int split_id; // 0: one page in the window, else a split group in its space
+    int split_pos; // pane position inside the split (used while restoring)
+    GtkWidget *pane; // wrapper inside the split view's paned tree, NULL when standalone
     char *last_prompt; // login form already offered to save, so it isn't asked twice
     gboolean is_private; // ephemeral session, nothing kept
     WebKitNetworkSession *network_session; // private tabs: own ephemeral session (owned)
@@ -64,8 +66,9 @@ typedef struct Group {
 typedef struct Split {
     Space *space;
     int id;
-    GtkWidget *box;    // GtkBox of WebKitWebViews side by side
-    GPtrArray *tabs;   // Tab* (not owned)
+    GtkWidget *paned; // root GtkPaned: pane | (pane | (pane | pane))
+    GPtrArray *tabs;  // Tab* (not owned), in pane order
+    double sizes[4];  // pane widths as fractions, 0 when not set
 } Split;
 
 struct Space {
@@ -225,12 +228,22 @@ static void on_space_right_click(GtkGestureClick *gesture, int n_press, double x
 static void rebuild_sidebar(App *app);
 static void split_tabs(App *app, Tab *a, Tab *b);
 static Split *split_find(Space *space, int id);
+static void split_rebuild(App *app, Split *s);
+static void split_clear_paned_tree(GtkWidget *paned);
+static void split_destroy_paned(App *app, Split *s);
+static void tab_clear_pane(Tab *tab);
+static void split_take_out_tab(App *app, Tab *tab);
+static void split_dissolve(App *app, Split *s);
 static void split_on_tab_closed(App *app, Tab *tab, Tab **replacement);
+static void split_update_focus(App *app);
+static void split_active_tab(App *app);
 static void on_view_focus_enter(GtkEventControllerFocus *controller, gpointer data);
 static gboolean on_content_drop(GtkDropTarget *target, const GValue *value, double x, double y, gpointer data);
 static void on_tab_menu_new_group(GtkButton *button, gpointer data);
 static void on_tab_menu_leave_group(GtkButton *button, gpointer data);
 static void on_tab_menu_split(GtkButton *button, gpointer data);
+static void on_tab_menu_remove_split(GtkButton *button, gpointer data);
+static void on_tab_menu_separate_split(GtkButton *button, gpointer data);
 static void on_group_right_click(GtkGestureClick *gesture, int n_press, double x, double y, gpointer data);
 static GtkWidget *group_header_new(Group *group);
 static void delete_space(App *app, Space *space);
@@ -330,6 +343,7 @@ static void mark_active(App *app) {
             else gtk_widget_remove_css_class(tab->row, "active");
         }
     }
+    split_update_focus(app);
     sync_window_title(app);
     update_private_indicator(app);
     menu_refresh(app);
@@ -490,7 +504,7 @@ static void activate_tab(App *app, Tab *tab) {
     if (tab->is_private) hide_fill_bar(app);
     Split *split = tab->split_id ? split_find(tab->space, tab->split_id) : NULL;
     if (split != NULL && g_ptr_array_find(split->tabs, tab, NULL)) {
-        gtk_stack_set_visible_child(GTK_STACK(app->stack), split->box);
+        gtk_stack_set_visible_child(GTK_STACK(app->stack), split->paned);
     } else {
         gtk_stack_set_visible_child(GTK_STACK(app->stack), tab->view);
     }
@@ -622,9 +636,10 @@ static void close_tab(App *app, Tab *tab) {
     if (app->active == tab) app->active = NULL;
     if (space->active == tab) space->active = NULL;
     g_ptr_array_remove(space->tabs, tab);
-    if (tab->split_id == 0) {
-        if (gtk_widget_get_parent(view) == app->stack) gtk_stack_remove(GTK_STACK(app->stack), view);
-    }
+    GtkWidget *view_parent = gtk_widget_get_parent(view);
+    if (view_parent == app->stack) gtk_stack_remove(GTK_STACK(app->stack), view);
+    else if (view_parent != NULL) gtk_widget_unparent(view);
+    if (tab->pane != NULL) tab_clear_pane(tab);
     if (gtk_widget_get_parent(row) == GTK_WIDGET(app->list)) gtk_list_box_remove(app->list, row);
     prune_empty_groups(space);
     g_free(tab->name);
@@ -650,6 +665,9 @@ static void close_tab(App *app, Tab *tab) {
             Tab *next = g_ptr_array_index(space->tabs, index < space->tabs->len ? index : space->tabs->len - 1);
             activate_tab(app, next);
         }
+    } else if (space == app->active_space && replacement != NULL && replacement == app->active &&
+               replacement->split_id == 0) {
+        activate_tab(app, replacement);
     }
     schedule_save(app);
 }
@@ -802,11 +820,11 @@ static void on_row_right_click(GtkGestureClick *gesture, int n_press, double x, 
     GtkWidget *pop = gtk_popover_new();
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(box, "popover-box");
+    GtkWidget *pin_btn = NULL;
     if (privacy_allow_pin(tab->is_private)) {
-        GtkWidget *pin_btn = gtk_button_new_with_label(pinned ? "Unpin Tab" : "Pin Tab");
+        pin_btn = gtk_button_new_with_label(pinned ? "Unpin Tab" : "Pin Tab");
         gtk_widget_set_focusable(pin_btn, FALSE);
         g_signal_connect(pin_btn, "clicked", G_CALLBACK(on_tab_menu_pin), tab);
-        gtk_box_append(GTK_BOX(box), pin_btn);
     }
     GtkWidget *dup_btn = gtk_button_new_with_label("Duplicate Tab");
     gtk_widget_set_focusable(dup_btn, FALSE);
@@ -814,17 +832,25 @@ static void on_row_right_click(GtkGestureClick *gesture, int n_press, double x, 
     GtkWidget *dup_priv_btn = gtk_button_new_with_label("Duplicate in Private Tab");
     gtk_widget_set_focusable(dup_priv_btn, FALSE);
     g_signal_connect(dup_priv_btn, "clicked", G_CALLBACK(on_tab_menu_duplicate_private), tab);
-    GtkWidget *split_btn = gtk_button_new_with_label("Open in Split View");
-    gtk_widget_set_focusable(split_btn, FALSE);
-    g_signal_connect(split_btn, "clicked", G_CALLBACK(on_tab_menu_split), tab);
-    gtk_box_append(GTK_BOX(box), dup_btn);
-    gtk_box_append(GTK_BOX(box), dup_priv_btn);
-    gtk_box_append(GTK_BOX(box), split_btn);
+    GtkWidget *split_btn = NULL;
+    GtkWidget *sep_btn = NULL;
+    if (tab->split_id != 0) {
+        split_btn = gtk_button_new_with_label("Remove from Split View");
+        gtk_widget_set_focusable(split_btn, FALSE);
+        g_signal_connect(split_btn, "clicked", G_CALLBACK(on_tab_menu_remove_split), tab);
+        sep_btn = gtk_button_new_with_label("Separate Split Tabs");
+        gtk_widget_set_focusable(sep_btn, FALSE);
+        g_signal_connect(sep_btn, "clicked", G_CALLBACK(on_tab_menu_separate_split), tab);
+    } else {
+        split_btn = gtk_button_new_with_label("Open in Split View");
+        gtk_widget_set_focusable(split_btn, FALSE);
+        g_signal_connect(split_btn, "clicked", G_CALLBACK(on_tab_menu_split), tab);
+    }
+    GtkWidget *group_btn = NULL;
     if (privacy_allow_group(tab->is_private)) {
-        GtkWidget *group_btn = gtk_button_new_with_label(tab->group ? "Remove from Group" : "New Group");
+        group_btn = gtk_button_new_with_label(tab->group ? "Remove from Group" : "New Group");
         gtk_widget_set_focusable(group_btn, FALSE);
         g_signal_connect(group_btn, "clicked", G_CALLBACK(tab->group ? on_tab_menu_leave_group : on_tab_menu_new_group), tab);
-        gtk_box_append(GTK_BOX(box), group_btn);
     }
     GtkWidget *mute_btn = gtk_button_new_with_label(muted ? "Unmute Tab" : "Mute Tab");
     gtk_widget_set_focusable(mute_btn, FALSE);
@@ -832,6 +858,12 @@ static void on_row_right_click(GtkGestureClick *gesture, int n_press, double x, 
     GtkWidget *close_btn = gtk_button_new_with_label("Close Tab");
     gtk_widget_set_focusable(close_btn, FALSE);
     g_signal_connect(close_btn, "clicked", G_CALLBACK(on_tab_menu_close), tab);
+    if (pin_btn != NULL) gtk_box_append(GTK_BOX(box), pin_btn);
+    gtk_box_append(GTK_BOX(box), dup_btn);
+    gtk_box_append(GTK_BOX(box), dup_priv_btn);
+    gtk_box_append(GTK_BOX(box), split_btn);
+    if (sep_btn != NULL) gtk_box_append(GTK_BOX(box), sep_btn);
+    if (group_btn != NULL) gtk_box_append(GTK_BOX(box), group_btn);
     gtk_box_append(GTK_BOX(box), mute_btn);
     gtk_box_append(GTK_BOX(box), close_btn);
     gtk_popover_set_child(GTK_POPOVER(pop), box);
@@ -1291,6 +1323,7 @@ static void free_space_tabs(App *app, Space *space) {
         GtkWidget *parent = gtk_widget_get_parent(view);
         if (parent == app->stack) gtk_stack_remove(GTK_STACK(app->stack), view);
         else if (parent && GTK_IS_BOX(parent)) gtk_box_remove(GTK_BOX(parent), view);
+        if (tab->pane != NULL) tab_clear_pane(tab);
         if (gtk_widget_get_parent(row) == GTK_WIDGET(app->list)) gtk_list_box_remove(app->list, row);
         g_free(tab->name);
         g_free(tab->pending_uri);
@@ -1305,10 +1338,19 @@ static void free_space_tabs(App *app, Space *space) {
 static void delete_space(App *app, Space *space) {
     if (app->spaces->len <= 1) return; // the last space stays
     gboolean was_active = space == app->active_space;
+    // Detach every split's pane wrappers before the tabs and paneds go away.
+    for (guint i = 0; i < space->splits->len; i++) {
+        Split *s = g_ptr_array_index(space->splits, i);
+        if (s->paned != NULL) {
+            split_clear_paned_tree(s->paned);
+            split_destroy_paned(app, s);
+        }
+    }
     free_space_tabs(app, space);
     for (guint i = 0; i < space->splits->len; i++) {
         Split *s = g_ptr_array_index(space->splits, i);
-        if (s->box && gtk_widget_get_parent(s->box) == app->stack) gtk_stack_remove(GTK_STACK(app->stack), s->box);
+        if (s->paned && gtk_widget_get_parent(s->paned) == app->stack)
+            gtk_stack_remove(GTK_STACK(app->stack), s->paned);
         g_ptr_array_unref(s->tabs);
         g_free(s);
     }
@@ -1687,101 +1729,298 @@ static Split *split_find(Space *space, int id) {
     return NULL;
 }
 
-static void move_view_to_box(App *app, Tab *tab, GtkWidget *box) {
-    GtkWidget *view = tab->view;
-    GtkWidget *parent = gtk_widget_get_parent(view);
-    if (parent == app->stack) gtk_stack_remove(GTK_STACK(app->stack), view);
-    else if (parent && GTK_IS_BOX(parent)) gtk_box_remove(GTK_BOX(parent), view);
-    gtk_box_append(GTK_BOX(box), view);
-    // A view the stack kept hidden (a tab opened in the background) must be
-    // shown again once it sits in the split's box.
-    gtk_widget_set_visible(view, TRUE);
-    gtk_widget_set_hexpand(view, TRUE);
-    gtk_widget_set_vexpand(view, TRUE);
-    // A restored tab loads when it first becomes visible, in a pane too.
-    if (tab->pending_uri) {
-        char *uri = g_steal_pointer(&tab->pending_uri);
-        webkit_web_view_load_uri(WEBKIT_WEB_VIEW(view), uri);
-        g_free(uri);
-    }
+static void split_clear_paned_tree(GtkWidget *paned) {
+    if (paned == NULL || !GTK_IS_PANED(paned)) return;
+    GtkWidget *start = gtk_paned_get_start_child(GTK_PANED(paned));
+    GtkWidget *end = gtk_paned_get_end_child(GTK_PANED(paned));
+    if (start && GTK_IS_PANED(start)) split_clear_paned_tree(start);
+    if (end && GTK_IS_PANED(end) && end != start) split_clear_paned_tree(end);
+    gtk_paned_set_start_child(GTK_PANED(paned), NULL);
+    gtk_paned_set_end_child(GTK_PANED(paned), NULL);
+}
+
+static void split_destroy_paned(App *app, Split *s) {
+    if (s == NULL || s->paned == NULL) return;
+    GtkWidget *parent = gtk_widget_get_parent(s->paned);
+    if (parent == app->stack) gtk_stack_remove(GTK_STACK(app->stack), s->paned);
+    else if (parent != NULL) gtk_widget_unparent(s->paned);
+    s->paned = NULL;
+}
+
+static GtkWidget *tab_pane_widget(Tab *tab) {
+    if (tab->pane != NULL) return tab->pane;
+    GtkWidget *pane = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    g_object_ref_sink(pane);
+    gtk_widget_add_css_class(pane, "split-pane");
+    gtk_widget_set_hexpand(pane, TRUE);
+    gtk_widget_set_vexpand(pane, TRUE);
+    tab->pane = pane;
+    return pane;
+}
+
+// The pane wrapper is detached from any paned tree first, then released.
+static void tab_clear_pane(Tab *tab) {
+    if (tab == NULL || tab->pane == NULL) return;
+    if (gtk_widget_get_parent(tab->view) == tab->pane) gtk_box_remove(GTK_BOX(tab->pane), tab->view);
+    if (gtk_widget_get_parent(tab->pane) != NULL) gtk_widget_unparent(tab->pane);
+    g_object_unref(tab->pane);
+    tab->pane = NULL;
 }
 
 static void move_view_to_stack(App *app, Tab *tab) {
     GtkWidget *view = tab->view;
     GtkWidget *parent = gtk_widget_get_parent(view);
-    if (parent && GTK_IS_BOX(parent)) gtk_box_remove(GTK_BOX(parent), view);
-    else if (parent == app->stack) gtk_stack_remove(GTK_STACK(app->stack), view);
+    if (parent == app->stack) gtk_stack_remove(GTK_STACK(app->stack), view);
+    else if (parent && GTK_IS_BOX(parent)) gtk_box_remove(GTK_BOX(parent), view);
+    else if (parent != NULL) gtk_widget_unparent(view);
     char *name = g_strdup_printf("tab-%u", ++app->tab_seq);
     gtk_stack_add_named(GTK_STACK(app->stack), view, name);
     g_free(name);
+}
+
+static gboolean split_apply_sizes_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data) {
+    (void)clock;
+    Split *s = data;
+    if (s == NULL || s->paned != widget) return G_SOURCE_REMOVE;
+    int total = gtk_widget_get_width(widget);
+    if (total <= 0) return G_SOURCE_CONTINUE;
+    guint n = s->tabs->len;
+    if (n < 2 || n > 4) return G_SOURCE_REMOVE;
+    double sum = 0.0;
+    for (guint i = 0; i < n; i++) sum += s->sizes[i];
+    if (sum < 0.5) {
+        for (guint i = 0; i < n; i++) s->sizes[i] = 1.0 / (double)n;
+    } else {
+        for (guint i = 0; i < n; i++) s->sizes[i] /= sum;
+    }
+    int usable = total - (int)(n - 1) * 6;
+    if (usable < 50) usable = total;
+    GtkWidget *paned = widget;
+    for (guint i = 0; i + 1 < n && paned != NULL; i++) {
+        if (!GTK_IS_PANED(paned)) break;
+        int pos = (int)(usable * s->sizes[i] + 0.5);
+        gtk_paned_set_position(GTK_PANED(paned), pos);
+        GtkWidget *end = gtk_paned_get_end_child(GTK_PANED(paned));
+        paned = (end != NULL && GTK_IS_PANED(end)) ? end : NULL;
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void on_split_position_changed(GtkPaned *paned, GParamSpec *spec, gpointer data) {
+    (void)paned;
+    (void)spec;
+    Split *s = data;
+    if (s != NULL && s->space != NULL && s->space->app != NULL) schedule_save(s->space->app);
+}
+
+static void split_rebuild(App *app, Split *s) {
+    guint n = s->tabs->len;
+    if (s->paned != NULL) {
+        split_clear_paned_tree(s->paned);
+        split_destroy_paned(app, s);
+    }
+    if (n < 2) return;
+    for (guint i = 0; i < n; i++) {
+        Tab *tab = g_ptr_array_index(s->tabs, i);
+        GtkWidget *pane = tab_pane_widget(tab);
+        GtkWidget *view = tab->view;
+        GtkWidget *parent = gtk_widget_get_parent(view);
+        if (parent == app->stack) gtk_stack_remove(GTK_STACK(app->stack), view);
+        else if (parent && GTK_IS_BOX(parent) && parent != pane) gtk_box_remove(GTK_BOX(parent), view);
+        if (gtk_widget_get_parent(view) != pane) gtk_box_append(GTK_BOX(pane), view);
+        gtk_widget_set_visible(pane, TRUE);
+        gtk_widget_set_visible(view, TRUE);
+        gtk_widget_set_hexpand(view, TRUE);
+        gtk_widget_set_vexpand(view, TRUE);
+        if (tab->pending_uri) {
+            char *uri = g_steal_pointer(&tab->pending_uri);
+            webkit_web_view_load_uri(WEBKIT_WEB_VIEW(view), uri);
+            g_free(uri);
+        }
+    }
+    // Build the nested paned tree bottom up: pane 0 | (pane 1 | ...)
+    GtkWidget *child = tab_pane_widget(g_ptr_array_index(s->tabs, n - 1));
+    for (gint i = (gint)n - 2; i >= 0; i--) {
+        GtkWidget *pane = tab_pane_widget(g_ptr_array_index(s->tabs, (guint)i));
+        GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+        gtk_widget_add_css_class(paned, "split-paned");
+        gtk_paned_set_wide_handle(GTK_PANED(paned), TRUE);
+        gtk_paned_set_resize_start_child(GTK_PANED(paned), TRUE);
+        gtk_paned_set_resize_end_child(GTK_PANED(paned), TRUE);
+        gtk_paned_set_start_child(GTK_PANED(paned), pane);
+        gtk_paned_set_end_child(GTK_PANED(paned), child);
+        g_signal_connect(paned, "notify::position", G_CALLBACK(on_split_position_changed), s);
+        child = paned;
+    }
+    s->paned = child;
+    gtk_widget_set_hexpand(s->paned, TRUE);
+    gtk_widget_set_vexpand(s->paned, TRUE);
+    char *name = g_strdup_printf("split-%d", s->id);
+    gtk_stack_add_named(GTK_STACK(app->stack), s->paned, name);
+    g_free(name);
+    gtk_widget_add_tick_callback(s->paned, split_apply_sizes_tick, s, NULL);
+}
+
+// Takes one tab out of its split and leaves it as a standalone tab.
+static void split_take_out_tab(App *app, Tab *tab) {
+    if (tab == NULL || tab->split_id == 0) return;
+    Space *space = tab->space;
+    Split *s = split_find(space, tab->split_id);
+    tab->split_id = 0;
+    if (s == NULL) {
+        move_view_to_stack(app, tab);
+        tab_clear_pane(tab);
+        return;
+    }
+    if (s->paned != NULL) {
+        split_clear_paned_tree(s->paned);
+        split_destroy_paned(app, s);
+    }
+    g_ptr_array_remove(s->tabs, tab);
+    move_view_to_stack(app, tab);
+    tab_clear_pane(tab);
+    if (s->tabs->len < 2) {
+        while (s->tabs->len > 0) {
+            Tab *last = g_ptr_array_index(s->tabs, s->tabs->len - 1);
+            last->split_id = 0;
+            move_view_to_stack(app, last);
+            tab_clear_pane(last);
+            g_ptr_array_remove_index(s->tabs, s->tabs->len - 1);
+        }
+        g_ptr_array_remove(space->splits, s);
+        g_ptr_array_unref(s->tabs);
+        g_free(s);
+    } else {
+        split_rebuild(app, s);
+    }
+}
+
+// Turns every pane of a split back into a standalone tab.
+static void split_dissolve(App *app, Split *s) {
+    if (s == NULL) return;
+    Space *space = s->space;
+    if (s->paned != NULL) {
+        split_clear_paned_tree(s->paned);
+        split_destroy_paned(app, s);
+    }
+    while (s->tabs->len > 0) {
+        Tab *tab = g_ptr_array_index(s->tabs, 0);
+        tab->split_id = 0;
+        move_view_to_stack(app, tab);
+        tab_clear_pane(tab);
+        g_ptr_array_remove_index(s->tabs, 0);
+    }
+    g_ptr_array_remove(space->splits, s);
+    g_ptr_array_unref(s->tabs);
+    g_free(s);
 }
 
 static void split_tabs(App *app, Tab *a, Tab *b) {
     if (!a || !b || a == b || a->space != b->space) return;
     if (a->is_private != b->is_private) return; // a private page stays with private ones
     Space *space = a->space;
-    Split *s = a->split_id ? split_find(space, a->split_id) : NULL;
-    if (s == NULL && b->split_id) {
-        s = split_find(space, b->split_id);
-        if (s != NULL) {
-            Tab *tmp = a;
-            a = b;
-            b = tmp;
-        }
+    Split *sa = a->split_id ? split_find(space, a->split_id) : NULL;
+    Split *sb = b->split_id ? split_find(space, b->split_id) : NULL;
+    if (sa == NULL && sb != NULL) {
+        Tab *tmp = a;
+        a = b;
+        b = tmp;
+        sa = sb;
     }
+    Split *s = sa;
     if (s != NULL) {
+        if (s->tabs->len >= 4) return;
+        if (b->split_id != 0 && b->split_id != s->id) split_take_out_tab(app, b);
         if (g_ptr_array_find(s->tabs, b, NULL)) return;
         if (s->tabs->len >= 4) return;
         b->split_id = s->id;
         g_ptr_array_add(s->tabs, b);
-        move_view_to_box(app, b, s->box);
+        for (int i = 0; i < 4; i++) s->sizes[i] = 0;
+        split_rebuild(app, s);
     } else {
         s = g_new0(Split, 1);
         s->space = space;
         s->id = ++space->next_split;
-        s->box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 1);
-        gtk_box_set_homogeneous(GTK_BOX(s->box), TRUE);
-        gtk_widget_add_css_class(s->box, "split-box");
-        gtk_widget_set_hexpand(s->box, TRUE);
-        gtk_widget_set_vexpand(s->box, TRUE);
-        char *name = g_strdup_printf("split-%d", s->id);
-        gtk_stack_add_named(GTK_STACK(app->stack), s->box, name);
-        g_free(name);
         s->tabs = g_ptr_array_new();
         g_ptr_array_add(space->splits, s);
         a->split_id = s->id;
         b->split_id = s->id;
         g_ptr_array_add(s->tabs, a);
         g_ptr_array_add(s->tabs, b);
-        move_view_to_box(app, a, s->box);
-        move_view_to_box(app, b, s->box);
+        split_rebuild(app, s);
     }
     if (app->active == a || app->active == b) {
-        gtk_stack_set_visible_child(GTK_STACK(app->stack), s->box);
-        mark_active(app);
+        gtk_stack_set_visible_child(GTK_STACK(app->stack), s->paned);
     }
+    mark_active(app);
+    split_update_focus(app);
+    if (app->active != NULL) gtk_widget_grab_focus(app->active->view);
     schedule_save(app);
+}
+
+// Ctrl+Alt+N / Tabs › Open in Split View: split the active tab with another
+// tab in its space, add a pane when already in a split, or open a fresh tab
+// beside it when the space has no other tab.
+static void split_active_tab(App *app) {
+    Tab *tab = app->active;
+    if (tab == NULL || tab->space == NULL) return;
+    Space *space = tab->space;
+    Split *s = tab->split_id ? split_find(space, tab->split_id) : NULL;
+    if (s != NULL && s->tabs->len >= 4) return;
+    Tab *other = NULL;
+    for (guint i = 0; i < space->tabs->len; i++) {
+        Tab *cand = g_ptr_array_index(space->tabs, i);
+        if (cand == tab || cand->split_id != 0) continue;
+        if (cand->is_private != tab->is_private) continue;
+        other = cand;
+        break;
+    }
+    if (other == NULL && s == NULL) {
+        for (guint i = 0; i < space->tabs->len; i++) {
+            Tab *cand = g_ptr_array_index(space->tabs, i);
+            if (cand != tab && cand->is_private == tab->is_private) {
+                other = cand;
+                break;
+            }
+        }
+    }
+    if (other == NULL) {
+        other = app_open_tab_ex(app, space, NULL, FALSE, NULL, tab->is_private, TRUE, NULL);
+    }
+    if (other != NULL) split_tabs(app, tab, other);
 }
 
 static void split_on_tab_closed(App *app, Tab *tab, Tab **replacement) {
     Space *space = tab->space;
     Split *s = split_find(space, tab->split_id);
     if (s == NULL) return;
+    guint index = 0;
+    g_ptr_array_find(s->tabs, tab, &index);
+    if (s->paned != NULL) {
+        split_clear_paned_tree(s->paned);
+        split_destroy_paned(app, s);
+    }
     g_ptr_array_remove(s->tabs, tab);
-    gtk_box_remove(GTK_BOX(s->box), tab->view);
+    if (tab->pane != NULL) {
+        if (gtk_widget_get_parent(tab->view) == tab->pane) gtk_box_remove(GTK_BOX(tab->pane), tab->view);
+        tab_clear_pane(tab);
+    }
     if (s->tabs->len < 2) {
         if (s->tabs->len == 1) {
             Tab *last = g_ptr_array_index(s->tabs, 0);
-            move_view_to_stack(app, last);
             last->split_id = 0;
+            move_view_to_stack(app, last);
+            tab_clear_pane(last);
+            g_ptr_array_remove(s->tabs, last);
             *replacement = last;
         }
-        gtk_stack_remove(GTK_STACK(app->stack), s->box);
         g_ptr_array_remove(space->splits, s);
         g_ptr_array_unref(s->tabs);
         g_free(s);
     } else {
-        *replacement = g_ptr_array_index(s->tabs, 0);
+        if (index >= s->tabs->len) index = s->tabs->len - 1;
+        *replacement = g_ptr_array_index(s->tabs, index);
+        split_rebuild(app, s);
     }
 }
 
@@ -1800,7 +2039,25 @@ static void on_tab_menu_split(GtkButton *button, gpointer data) {
             }
         }
     }
+    if (other == NULL) other = app_open_tab_ex(app, tab->space, NULL, FALSE, NULL, tab->is_private, TRUE, NULL);
     if (other) split_tabs(app, other, tab);
+}
+
+static void on_tab_menu_remove_split(GtkButton *button, gpointer data) {
+    Tab *tab = data;
+    popdown_from(GTK_WIDGET(button));
+    App *app = tab->app;
+    Tab *target = tab == app->active ? tab : app->active;
+    split_take_out_tab(app, tab);
+    if (target != NULL) activate_tab(app, target);
+    mark_active(app);
+    schedule_save(app);
+}
+
+static void on_tab_menu_separate_split(GtkButton *button, gpointer data) {
+    Tab *tab = data;
+    popdown_from(GTK_WIDGET(button));
+    separate_split(tab->app, tab);
 }
 
 static void on_view_focus_enter(GtkEventControllerFocus *controller, gpointer data) {
@@ -1812,6 +2069,23 @@ static void on_view_focus_enter(GtkEventControllerFocus *controller, gpointer da
         tab->space->active = tab;
         mark_active(app);
         schedule_save(app);
+    }
+}
+
+// The pane (and tab row) holding the active tab gets the focus outline.
+static void split_update_focus(App *app) {
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            gboolean focused = space == app->active_space && tab == space->active;
+            if (tab->pane != NULL) {
+                if (focused) gtk_widget_add_css_class(tab->pane, "focused");
+                else gtk_widget_remove_css_class(tab->pane, "focused");
+            }
+            if (focused) gtk_widget_add_css_class(tab->row, "focused");
+            else gtk_widget_remove_css_class(tab->row, "focused");
+        }
     }
 }
 
@@ -1837,8 +2111,23 @@ static gboolean on_content_drop(GtkDropTarget *target, const GValue *value, doub
             }
         }
     }
-    if (tab && app->active && tab != app->active && tab->space == app->active->space) {
-        split_tabs(app, app->active, tab);
+    if (tab == NULL) return FALSE;
+    Tab *host = (app->active && app->active->space == tab->space) ? app->active : NULL;
+    if (host == NULL) {
+        for (guint j = 0; j < tab->space->tabs->len; j++) {
+            Tab *cand = g_ptr_array_index(tab->space->tabs, j);
+            if (cand != tab) {
+                host = cand;
+                break;
+            }
+        }
+    }
+    if (host != NULL && host != tab) {
+        split_tabs(app, host, tab);
+        return TRUE;
+    } else if (host == tab && tab->split_id == 0) {
+        Tab *fresh = app_open_tab_ex(app, tab->space, NULL, FALSE, NULL, tab->is_private, TRUE, NULL);
+        if (fresh) split_tabs(app, tab, fresh);
         return TRUE;
     }
     return FALSE;
@@ -2969,9 +3258,41 @@ static void collect_session(App *app, Session *session) {
             if (!privacy_save_session_tab(tab->is_private, tab_url(tab))) continue;
             const char *url = tab_url(tab);
             session_space_add_tab(session, index, url, tab->name, tab->group);
-            if (tab->split_id > 0) session_tab_set_split(session, index, tab->split_id);
+            if (tab->split_id > 0) {
+                session_tab_set_split(session, index, tab->split_id);
+                Split *sp = split_find(space, tab->split_id);
+                int pos = 0;
+                if (sp != NULL) {
+                    for (guint k = 0; k < sp->tabs->len; k++) {
+                        if (g_ptr_array_index(sp->tabs, k) == tab) {
+                            pos = (int)k;
+                            break;
+                        }
+                    }
+                }
+                session_tab_set_split_pos(session, index, pos);
+            }
             if (tab == space->active) saved_active = saved_count;
             saved_count++;
+        }
+        for (guint j = 0; j < space->splits->len; j++) {
+            Split *sp = g_ptr_array_index(space->splits, j);
+            guint n = sp->tabs->len;
+            if (n < 2 || n > 4) continue;
+            double widths[4] = {0};
+            double total = 0.0;
+            for (guint k = 0; k < n; k++) {
+                Tab *pane_tab = g_ptr_array_index(sp->tabs, k);
+                double w = pane_tab->pane ? (double)gtk_widget_get_width(pane_tab->pane) : 0.0;
+                if (w <= 0.0) w = sp->sizes[k] > 0.0 ? sp->sizes[k] : 1.0;
+                widths[k] = w;
+                total += w;
+            }
+            double sizes[4] = {0};
+            if (total > 0.0) {
+                for (guint k = 0; k < n; k++) sizes[k] = widths[k] / total;
+            }
+            session_split_add(session, index, sp->id, n, sizes);
         }
         SessionSpace *s = g_ptr_array_index(session->spaces, index);
         s->active = saved_active;
@@ -3056,23 +3377,77 @@ static gboolean restore_session(App *app) {
             Tab *tab = app_open_tab_in(app, space, p->url, TRUE, p->title);
             tab->group = p->group;
             tab->split_id = p->split;
+            tab->split_pos = p->split_pos;
             if (p->split > max_split) max_split = p->split;
         }
         space->next_split = max_split;
-        // Put the panes of each restored split side by side again.
+        // Put the panes of each restored split side by side again, in the
+        // order they had, with the pane widths from the session file.
+        GArray *seen_ids = g_array_new(FALSE, FALSE, sizeof(int));
         for (guint j = 0; j < space->tabs->len; j++) {
-            Tab *tab = g_ptr_array_index(space->tabs, j);
-            if (tab->split_id <= 0) continue;
-            Tab *first = NULL;
-            for (guint k = 0; k < j; k++) {
-                Tab *prev = g_ptr_array_index(space->tabs, k);
-                if (prev->split_id == tab->split_id) {
-                    first = prev;
+            Tab *first = g_ptr_array_index(space->tabs, j);
+            if (first->split_id <= 0) continue;
+            int id = first->split_id;
+            gboolean seen = FALSE;
+            for (guint k = 0; k < seen_ids->len; k++) {
+                if (g_array_index(seen_ids, int, k) == id) {
+                    seen = TRUE;
                     break;
                 }
             }
-            if (first) split_tabs(app, first, tab);
+            if (seen) continue;
+            g_array_append_val(seen_ids, id);
+            SessionSplit *meta = NULL;
+            for (guint k = 0; k < ss->splits->len; k++) {
+                SessionSplit *cand = g_ptr_array_index(ss->splits, k);
+                if (cand->id == id) {
+                    meta = cand;
+                    break;
+                }
+            }
+            Tab *ordered[4] = {0};
+            for (guint k = 0; k < space->tabs->len; k++) {
+                Tab *tab = g_ptr_array_index(space->tabs, k);
+                if (tab->split_id != id) continue;
+                int pos = tab->split_pos;
+                if (pos >= 0 && pos < 4 && ordered[pos] == NULL) {
+                    ordered[pos] = tab;
+                } else {
+                    for (int q = 0; q < 4; q++) {
+                        if (ordered[q] == NULL) {
+                            ordered[q] = tab;
+                            break;
+                        }
+                    }
+                }
+            }
+            guint count = 0;
+            for (int k = 0; k < 4; k++) {
+                if (ordered[k] != NULL) count++;
+            }
+            if (count < 2) {
+                for (int k = 0; k < 4; k++) {
+                    if (ordered[k] != NULL) ordered[k]->split_id = 0;
+                }
+                continue;
+            }
+            Split *s = g_new0(Split, 1);
+            s->space = space;
+            s->id = id;
+            s->tabs = g_ptr_array_new();
+            g_ptr_array_add(space->splits, s);
+            for (int k = 0; k < 4; k++) {
+                if (ordered[k] != NULL) {
+                    ordered[k]->split_id = id;
+                    g_ptr_array_add(s->tabs, ordered[k]);
+                }
+            }
+            if (meta != NULL) {
+                for (int k = 0; k < 4; k++) s->sizes[k] = meta->sizes[k];
+            }
+            split_rebuild(app, s);
         }
+        g_array_free(seen_ids, TRUE);
         if (ss->active >= 0 && (guint)ss->active < space->tabs->len) {
             space->active = g_ptr_array_index(space->tabs, (guint)ss->active);
         }
@@ -3914,11 +4289,15 @@ static void focus_split_pane(App *app, gboolean left) {
     if (tab == NULL || tab->split_id == 0) return;
     Split *split = split_find(tab->space, tab->split_id);
     if (split == NULL || split->tabs->len < 2) return;
-    Tab *target = left ? g_ptr_array_index(split->tabs, 0)
-                       : g_ptr_array_index(split->tabs, split->tabs->len - 1);
-    if (target == tab) return;
+    guint index = 0;
+    if (!g_ptr_array_find(split->tabs, tab, &index)) return;
+    guint target_index = left ? (index == 0 ? index : index - 1)
+                              : (index + 1 < split->tabs->len ? index + 1 : index);
+    if (target_index == index) return;
+    Tab *target = g_ptr_array_index(split->tabs, target_index);
     activate_tab(app, target);
     if (target->view != NULL) gtk_widget_grab_focus(target->view);
+    split_update_focus(app);
 }
 
 static void close_focused_pane(App *app) {
@@ -4060,17 +4439,7 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
         app->settings->restore_session = state;
         settings_save(app->settings);
     } else if (strcmp(id, "split-view") == 0) {
-        if (tab != NULL && app->active_space != NULL && app->active_space->tabs->len >= 2) {
-            Tab *other = NULL;
-            for (guint i = 0; i < app->active_space->tabs->len; i++) {
-                Tab *cand = g_ptr_array_index(app->active_space->tabs, i);
-                if (cand != tab && cand->is_private == tab->is_private) {
-                    other = cand;
-                    break;
-                }
-            }
-            if (other != NULL) split_tabs(app, tab, other);
-        }
+        split_active_tab(app);
     } else if (strcmp(id, "separate-split") == 0) {
         if (tab != NULL) separate_split(app, tab);
     } else if (strcmp(id, "previous-tab") == 0) {
@@ -4225,21 +4594,9 @@ static void separate_split(App *app, Tab *tab) {
         tab->split_id = 0;
         return;
     }
-    if (g_ptr_array_find(s->tabs, tab, NULL)) g_ptr_array_remove(s->tabs, tab);
-    move_view_to_stack(app, tab);
-    tab->split_id = 0;
-    if (s->tabs->len < 2) {
-        if (s->tabs->len == 1) {
-            Tab *last = g_ptr_array_index(s->tabs, 0);
-            move_view_to_stack(app, last);
-            last->split_id = 0;
-        }
-        gtk_stack_remove(GTK_STACK(app->stack), s->box);
-        g_ptr_array_remove(space->splits, s);
-        g_ptr_array_unref(s->tabs);
-        g_free(s);
-    }
+    split_dissolve(app, s);
     activate_tab(app, tab);
+    split_update_focus(app);
     schedule_save(app);
 }
 
@@ -4739,6 +5096,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_widget_set_vexpand(app->content_overlay, TRUE);
     gtk_overlay_set_child(GTK_OVERLAY(app->content_overlay), app->stack);
     GtkDropTarget *content_drop = gtk_drop_target_new(G_TYPE_STRING, GDK_ACTION_MOVE);
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(content_drop), GTK_PHASE_CAPTURE);
     g_signal_connect(content_drop, "drop", G_CALLBACK(on_content_drop), app);
     gtk_widget_add_controller(app->content_overlay, GTK_EVENT_CONTROLLER(content_drop));
 

@@ -61,7 +61,7 @@ static const MenuItem menu_table[] = {
 
     // ── Tabs ────────────────────────────────────────────────────────────
     { MENU_TABS, "split-view", "Open in Split View", "<Control><Alt>n", MENU_ITEM_ACTION, NULL },
-    { MENU_TABS, "separate-split", "Separate Split Tabs", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_TABS, "separate-split", "Separate Split Tabs", "<Control><Alt><Shift>n", MENU_ITEM_ACTION, NULL },
     { MENU_TABS, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_TABS, "previous-tab", "Previous Tab", "<Control><Shift>bracketleft", MENU_ITEM_ACTION, NULL },
     { MENU_TABS, "next-tab", "Next Tab", "<Control><Shift>bracketright", MENU_ITEM_ACTION, NULL },
