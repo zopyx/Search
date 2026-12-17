@@ -1,4 +1,5 @@
 #include "address.h"
+#include "omnibox.h"
 
 #include <glib.h>
 #include <stdio.h>
@@ -57,6 +58,19 @@ int main(void) {
     // Searches quote everything a query string can't hold.
     check("a&b=c", "https://www.google.com/search?q=a%26b%3Dc");
     check("grüße", "https://www.google.com/search?q=gr%C3%BC%C3%9Fe");
+
+    // International domains are accepted typed in their own letters and sent
+    // as punycode; punycode written out stays as it is.
+    check("münchen.de", "https://xn--mnchen-3ya.de");
+    check("münchen.de:8080/x", "https://xn--mnchen-3ya.de:8080/x");
+    check("https://münchen.de/a?x=1", "https://xn--mnchen-3ya.de/a?x=1");
+    check("例え.jp", "https://xn--r8jz45g.jp");
+    check("https://xn--mnchen-3ya.de/", "https://xn--mnchen-3ya.de/");
+
+    // Keywords and commands are handled by the field before the address
+    // parser; on their own they still search as words.
+    check("@yt cats", "https://www.google.com/search?q=%40yt%20cats");
+    check("priv tab", "https://www.google.com/search?q=priv%20tab");
 
     // A custom engine's template.
     char *duck = address_url_from_text("a b", "https://duckduckgo.com/?q=%s");

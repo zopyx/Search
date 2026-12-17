@@ -184,6 +184,10 @@ row.tab-row:hover .tab-close, row.tab-row.active:hover .tab-close { opacity: 1; 
 .settings-row { margin-bottom: 12px; }
 .settings-row label.heading { font-size: 13px; font-weight: 600; }
 .settings-row label.hint { font-size: 11px; opacity: 0.65; }
+.keyword-row { padding: 4px 0; }
+.keyword-word { font-weight: 600; min-width: 64px; }
+.keyword-url { font-size: 11px; opacity: 0.65; }
+.keyword-remove { min-height: 26px; }
 
 /* Downloads in the panel */
 .download-progress { font-size: 11px; opacity: 0.65; }

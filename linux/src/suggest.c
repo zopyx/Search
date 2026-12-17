@@ -1,6 +1,7 @@
 #include "suggest.h"
 
 #include "address.h"
+#include "omnibox.h"
 
 #include <libsoup/soup.h>
 #include <string.h>
@@ -412,8 +413,17 @@ static int local_score(const char *typed_lower, const char *text, const char *ti
                (g_str_has_prefix(text_lower, typed_lower) ||
                 g_str_has_prefix(title_lower, typed_lower))) {
         score = 75;
-    } else {
+    } else if (typed_lower[0] == '\0') {
         score = 45;
+    } else {
+        // Exact words and words with a forgiven typo rank below prefix
+        // matches but above unrelated rows.
+        int fuzzy = fuzzy_match_score(typed_lower, text_lower);
+        int by_title = fuzzy_match_score(typed_lower, title_lower);
+        if (fuzzy < 0) fuzzy = by_title;
+        else if (by_title > fuzzy) fuzzy = by_title;
+        if (fuzzy < 0) score = 20;
+        else score = fuzzy > 0 ? 44 : 36;
     }
     g_free(text_lower);
     g_free(title_lower);

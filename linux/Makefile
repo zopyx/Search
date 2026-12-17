@@ -73,7 +73,7 @@ CFLAGS ?= -O2 -g
 ALL_CFLAGS := $(CFLAGS) $(WARN) $(INCLUDES) $(GLIB_CFLAGS)
 
 RESOURCES := $(BUILD)/resources.c
-CORE := src/address.c src/history.c src/settings.c src/bookmarks.c src/session.c src/hides.c src/importer.c src/devmode.c src/secrets.c src/password_tools.c src/internal.c src/zoom.c src/privacy.c src/downloads.c src/sites.c src/menu.c src/shortcuts.c src/filters.c src/adblock.c src/suggest.c src/translate.c src/main.c
+CORE := src/address.c src/omnibox.c src/history.c src/settings.c src/bookmarks.c src/session.c src/hides.c src/importer.c src/devmode.c src/secrets.c src/password_tools.c src/internal.c src/zoom.c src/privacy.c src/downloads.c src/sites.c src/menu.c src/shortcuts.c src/filters.c src/adblock.c src/suggest.c src/translate.c src/main.c
 OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE)) $(BUILD)/resources.o
 
 .PHONY: all test run clean
@@ -84,7 +84,7 @@ all: search.bin
 search.bin: $(OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $(OBJS) $(LIBS)
 
-$(BUILD)/%.o: src/%.c src/address.h src/history.h src/settings.h src/bookmarks.h src/session.h src/hides.h src/importer.h src/devmode.h src/secrets.h src/password_tools.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h src/sites.h src/filters.h src/adblock.h src/suggest.h src/translate.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/address.h src/omnibox.h src/history.h src/settings.h src/bookmarks.h src/session.h src/hides.h src/importer.h src/devmode.h src/secrets.h src/password_tools.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h src/sites.h src/filters.h src/adblock.h src/suggest.h src/translate.h | $(BUILD)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 
 $(RESOURCES): $(wildcard data/*) | $(BUILD)
@@ -98,11 +98,14 @@ $(BUILD):
 
 # The logic that decides where text goes, and the history behind the field's
 # suggestions. Plain glib, no GTK, so they run headless.
-$(BUILD)/test_address: tests/test_address.c src/address.c src/address.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_address.c src/address.c -lglib-2.0
+$(BUILD)/test_address: tests/test_address.c src/address.c src/address.h src/omnibox.c src/omnibox.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_address.c src/address.c src/omnibox.c -lglib-2.0
 
-$(BUILD)/test_history: tests/test_history.c src/history.c src/history.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_history.c src/history.c -lglib-2.0
+$(BUILD)/test_omnibox: tests/test_omnibox.c src/omnibox.c src/omnibox.h src/address.c src/address.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_omnibox.c src/omnibox.c src/address.c -lglib-2.0
+
+$(BUILD)/test_history: tests/test_history.c src/history.c src/history.h src/omnibox.c src/omnibox.h src/address.c src/address.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_history.c src/history.c src/omnibox.c src/address.c -lglib-2.0
 
 $(BUILD)/test_settings: tests/test_settings.c src/settings.c src/settings.h src/translate.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_settings.c src/settings.c src/translate.c -lglib-2.0
@@ -110,8 +113,8 @@ $(BUILD)/test_settings: tests/test_settings.c src/settings.c src/settings.h src/
 $(BUILD)/test_translate: tests/test_translate.c src/translate.c src/translate.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_translate.c src/translate.c -lglib-2.0
 
-$(BUILD)/test_bookmarks: tests/test_bookmarks.c src/bookmarks.c src/bookmarks.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_bookmarks.c src/bookmarks.c -lglib-2.0
+$(BUILD)/test_bookmarks: tests/test_bookmarks.c src/bookmarks.c src/bookmarks.h src/omnibox.c src/omnibox.h src/address.c src/address.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_bookmarks.c src/bookmarks.c src/omnibox.c src/address.c -lglib-2.0
 
 $(BUILD)/test_session: tests/test_session.c src/session.c src/session.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_session.c src/session.c -lglib-2.0 -lm
@@ -152,14 +155,15 @@ $(BUILD)/test_filters: tests/test_filters.c src/filters.c src/filters.h | $(BUIL
 $(BUILD)/test_adblock: tests/test_adblock.c src/adblock.c src/adblock.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_adblock.c src/adblock.c -lglib-2.0
 
-$(BUILD)/test_suggest: tests/test_suggest.c src/suggest.c src/suggest.h src/address.c src/address.h src/settings.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(SUGGEST_TEST_INCLUDES) $(GLIB_CFLAGS) -o $@ tests/test_suggest.c src/suggest.c src/address.c $(SUGGEST_TEST_LIBS)
+$(BUILD)/test_suggest: tests/test_suggest.c src/suggest.c src/suggest.h src/address.c src/address.h src/omnibox.c src/omnibox.h src/settings.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(SUGGEST_TEST_INCLUDES) $(GLIB_CFLAGS) -o $@ tests/test_suggest.c src/suggest.c src/address.c src/omnibox.c $(SUGGEST_TEST_LIBS)
 
-$(BUILD)/test_privacy: tests/test_privacy.c src/privacy.c src/privacy.h src/history.c src/history.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_privacy.c src/privacy.c src/history.c -lglib-2.0
+$(BUILD)/test_privacy: tests/test_privacy.c src/privacy.c src/privacy.h src/history.c src/history.h src/omnibox.c src/omnibox.h src/address.c src/address.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_privacy.c src/privacy.c src/history.c src/omnibox.c src/address.c -lglib-2.0
 
-test: $(BUILD)/test_address $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_hides $(BUILD)/test_sites $(BUILD)/test_importer $(BUILD)/test_password_tools $(BUILD)/test_devmode $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_downloads $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_filters $(BUILD)/test_adblock $(BUILD)/test_suggest $(BUILD)/test_translate $(BUILD)/test_privacy
+test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_hides $(BUILD)/test_sites $(BUILD)/test_importer $(BUILD)/test_password_tools $(BUILD)/test_devmode $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_downloads $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_filters $(BUILD)/test_adblock $(BUILD)/test_suggest $(BUILD)/test_translate $(BUILD)/test_privacy
 	$(BUILD)/test_address
+	$(BUILD)/test_omnibox
 	$(BUILD)/test_history
 	$(BUILD)/test_settings
 	$(BUILD)/test_bookmarks

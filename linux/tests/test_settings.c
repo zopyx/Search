@@ -26,6 +26,8 @@ int main(void) {
     EXPECT(s->bookmarks_bar == TRUE, "bookmarks bar shown by default");
     EXPECT(s->bookmarks_bar_icons == FALSE, "bookmarks bar titles by default");
     EXPECT(s->suggest == FALSE, "engine suggestions off by default");
+    EXPECT(s->clean_links == TRUE, "clean links on by default");
+    EXPECT(s->omnibox_commands == TRUE, "omnibox commands on by default");
     EXPECT(s->web_inspector == TRUE, "web inspector on by default");
     EXPECT(s->developer_local == TRUE, "developer mode on local sites by default");
     EXPECT(s->theme == THEME_SYSTEM, "system theme by default");
@@ -49,6 +51,8 @@ int main(void) {
     s->block_popups = FALSE;
     s->custom_filters = FALSE;
     s->suggest = TRUE;
+    s->clean_links = FALSE;
+    s->omnibox_commands = FALSE;
     s->web_inspector = FALSE;
     s->developer_local = FALSE;
     s->theme = THEME_DARK;
@@ -76,6 +80,8 @@ int main(void) {
     EXPECT(again->block_popups == FALSE, "popup blocker saved");
     EXPECT(again->custom_filters == FALSE, "custom filters saved");
     EXPECT(again->suggest == TRUE, "suggestions saved");
+    EXPECT(again->clean_links == FALSE, "clean links saved");
+    EXPECT(again->omnibox_commands == FALSE, "omnibox commands saved");
     EXPECT(again->web_inspector == FALSE, "web inspector saved");
     EXPECT(again->developer_local == FALSE, "developer mode local saved");
     EXPECT(again->theme == THEME_DARK, "theme saved");

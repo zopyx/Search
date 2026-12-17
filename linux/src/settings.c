@@ -70,6 +70,8 @@ Settings *settings_open(const char *path) {
     s->block_popups = TRUE;
     s->custom_filters = TRUE;
     s->suggest = FALSE;
+    s->clean_links = TRUE;
+    s->omnibox_commands = TRUE;
     s->web_inspector = TRUE;
     s->developer_local = TRUE;
     s->theme = THEME_SYSTEM;
@@ -157,6 +159,12 @@ Settings *settings_open(const char *path) {
         b = g_key_file_get_boolean(file, "general", "suggestions", &e);
         if (e) g_clear_error(&e);
         else s->suggest = b;
+        b = g_key_file_get_boolean(file, "general", "clean-links", &e);
+        if (e) g_clear_error(&e);
+        else s->clean_links = b;
+        b = g_key_file_get_boolean(file, "general", "omnibox-commands", &e);
+        if (e) g_clear_error(&e);
+        else s->omnibox_commands = b;
         b = g_key_file_get_boolean(file, "general", "web-inspector", &e);
         if (e) g_clear_error(&e);
         else s->web_inspector = b;
@@ -191,6 +199,8 @@ void settings_save(Settings *s) {
     g_key_file_set_boolean(file, "general", "block-popups", s->block_popups);
     g_key_file_set_boolean(file, "general", "custom-filters", s->custom_filters);
     g_key_file_set_boolean(file, "general", "suggestions", s->suggest);
+    g_key_file_set_boolean(file, "general", "clean-links", s->clean_links);
+    g_key_file_set_boolean(file, "general", "omnibox-commands", s->omnibox_commands);
     g_key_file_set_boolean(file, "general", "web-inspector", s->web_inspector);
     g_key_file_set_boolean(file, "general", "developer-local", s->developer_local);
     g_key_file_set_boolean(file, "general", "translate-enabled", s->translate_enabled);

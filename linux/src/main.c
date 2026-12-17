@@ -3,6 +3,7 @@
 // the engine the Mac app uses too (WebKit), on the libraries a Linux desktop
 // already has. See linux/README.md.
 #include "address.h"
+#include "omnibox.h"
 #include "history.h"
 #include "settings.h"
 #include "bookmarks.h"
@@ -190,6 +191,7 @@ struct App {
     History *history;
     Bookmarks *bookmarks;
     Settings *settings;
+    KeywordBook *keywords;
     Shortcuts *shortcuts;
     DevMode *devmode;
     GtkWidget *settings_window;
@@ -305,6 +307,7 @@ static void on_view_focus_enter(GtkEventControllerFocus *controller, gpointer da
 static gboolean on_content_drop(GtkDropTarget *target, const GValue *value, double x, double y, gpointer data);
 static void suggest_reset(App *app);
 static void refresh_suggestions(App *app, const char *text);
+static void menu_perform(App *app, const char *id, GVariant *value);
 static void on_tab_menu_new_group(GtkButton *button, gpointer data);
 static void on_tab_menu_leave_group(GtkButton *button, gpointer data);
 static void on_tab_menu_split(GtkButton *button, gpointer data);
@@ -1313,6 +1316,7 @@ typedef enum {
     LINK_MENU_PRIVATE_TAB,
     LINK_MENU_SPLIT,
     LINK_MENU_COPY,
+    LINK_MENU_COPY_CLEAN,
 } LinkMenuKind;
 
 typedef struct {
@@ -1334,16 +1338,27 @@ static void on_link_menu_activate(GSimpleAction *action, GVariant *parameter, gp
     LinkMenuCtx *ctx = g_object_get_data(G_OBJECT(action), "link-menu-ctx");
     if (ctx == NULL || ctx->tab == NULL || ctx->uri == NULL) return;
     Tab *tab = ctx->tab;
-    if (ctx->kind == LINK_MENU_NEW_TAB) {
-        open_link_tab(tab->app, tab, ctx->uri, FALSE, FALSE);
-    } else if (ctx->kind == LINK_MENU_PRIVATE_TAB) {
-        open_link_tab(tab->app, tab, ctx->uri, TRUE, FALSE);
-    } else if (ctx->kind == LINK_MENU_SPLIT) {
-        open_link_tab(tab->app, tab, ctx->uri, FALSE, TRUE);
-    } else if (ctx->kind == LINK_MENU_COPY) {
-        GdkClipboard *clipboard = gtk_widget_get_clipboard(tab->view);
-        if (clipboard != NULL) gdk_clipboard_set_text(clipboard, ctx->uri);
+    App *app = tab->app;
+    char *uri = NULL;
+    if (ctx->kind == LINK_MENU_COPY_CLEAN) {
+        uri = clean_link(ctx->uri);
+    } else if (app->settings->clean_links &&
+               (g_str_has_prefix(ctx->uri, "http://") || g_str_has_prefix(ctx->uri, "https://"))) {
+        uri = clean_link(ctx->uri);
+    } else {
+        uri = g_strdup(ctx->uri);
     }
+    if (ctx->kind == LINK_MENU_NEW_TAB) {
+        open_link_tab(app, tab, uri, FALSE, FALSE);
+    } else if (ctx->kind == LINK_MENU_PRIVATE_TAB) {
+        open_link_tab(app, tab, uri, TRUE, FALSE);
+    } else if (ctx->kind == LINK_MENU_SPLIT) {
+        open_link_tab(app, tab, uri, FALSE, TRUE);
+    } else if (ctx->kind == LINK_MENU_COPY || ctx->kind == LINK_MENU_COPY_CLEAN) {
+        GdkClipboard *clipboard = gtk_widget_get_clipboard(tab->view);
+        if (clipboard != NULL) gdk_clipboard_set_text(clipboard, uri);
+    }
+    g_free(uri);
 }
 
 static void context_menu_append_link_item(WebKitContextMenu *menu, const char *action_name,
@@ -1423,6 +1438,8 @@ static gboolean on_context_menu(WebKitWebView *view, WebKitContextMenu *menu,
                                       LINK_MENU_SPLIT);
         context_menu_append_link_item(menu, "search-link-copy", "Copy Link Address", tab, uri,
                                       LINK_MENU_COPY);
+        context_menu_append_link_item(menu, "search-link-copy-clean", "Copy Clean Link", tab, uri,
+                                      LINK_MENU_COPY_CLEAN);
         if (inspector) context_menu_append_inspect(menu);
         return FALSE;
     }
@@ -2463,6 +2480,31 @@ static void refill_completion(App *app, const char *text) {
         g_free(trimmed);
         return;
     }
+    // An e-mail address with a slipped domain gets a corrected row at the
+    // top; picking it puts the corrected address in the field.
+    if (strchr(trimmed, '@') != NULL && strchr(trimmed, ' ') == NULL) {
+        char *fixed = email_typo_suggest(trimmed);
+        if (fixed != NULL) {
+            GtkTreeIter iter;
+            gtk_list_store_append(app->completion_model, &iter);
+            gtk_list_store_set(app->completion_model, &iter, 0, fixed, 1,
+                               "Did you mean \xe2\x80\xa6?", -1);
+            g_free(fixed);
+        }
+    }
+    // Commands offered while typing; selecting one puts its title in the
+    // field, which Return then runs.
+    if (app->settings->omnibox_commands) {
+        GPtrArray *ids = omnibox_command_suggest(trimmed, 4);
+        for (guint i = 0; i < ids->len; i++) {
+            const OmniCommand *cmd = omnibox_command_find(g_ptr_array_index(ids, i));
+            if (cmd == NULL) continue;
+            GtkTreeIter iter;
+            gtk_list_store_append(app->completion_model, &iter);
+            gtk_list_store_set(app->completion_model, &iter, 0, cmd->title, 1, "Command", -1);
+        }
+        g_ptr_array_unref(ids);
+    }
     GPtrArray *history = suggest_rows_new();
     GPtrArray *rows = history_suggest(app->history, trimmed, SUGGESTIONS);
     for (guint i = 0; i < rows->len; i++) {
@@ -2485,9 +2527,11 @@ static void refill_completion(App *app, const char *text) {
     GPtrArray *merged = suggest_merge(trimmed, history, marks, engine, SUGGESTIONS);
     for (guint i = 0; i < merged->len; i++) {
         SuggestRow *row = g_ptr_array_index(merged, i);
+        char *shown = idn_display_url(row->text);
         GtkTreeIter iter;
         gtk_list_store_append(app->completion_model, &iter);
-        gtk_list_store_set(app->completion_model, &iter, 0, row->text, 1, row->title, -1);
+        gtk_list_store_set(app->completion_model, &iter, 0, shown ? shown : row->text, 1, row->title, -1);
+        g_free(shown);
     }
     g_ptr_array_unref(merged);
     g_ptr_array_unref(history);
@@ -2553,10 +2597,19 @@ static void ask_engine_suggestions(App *app, const char *text) {
     g_free(trimmed);
 }
 
+static gboolean complete_popup_idle(gpointer data) {
+    App *app = data;
+    if (entry_shown(app) && app->completion != NULL) gtk_entry_completion_complete(app->completion);
+    return G_SOURCE_REMOVE;
+}
+
 static void refresh_suggestions(App *app, const char *text) {
     suggest_reset(app);
     refill_completion(app, text);
     ask_engine_suggestions(app, text);
+    // GtkEntryCompletion only opens its popup cleanly after the changed
+    // signal has been handled.
+    g_idle_add(complete_popup_idle, app);
 }
 
 static void on_entry_changed(GtkEditable *editable, gpointer data) {
@@ -2568,8 +2621,26 @@ static void on_entry_changed(GtkEditable *editable, gpointer data) {
 static void on_entry_activate(GtkEntry *entry, gpointer data) {
     App *app = data;
     const char *text = gtk_editable_get_text(GTK_EDITABLE(entry));
-    char *url = address_url_from_text(text, settings_engine_template(app->settings->engine));
+    if (app->settings->omnibox_commands) {
+        const char *cmd = omnibox_command_match(text);
+        if (cmd != NULL) {
+            char *action = g_strdup(cmd);
+            hide_entry(app);
+            menu_perform(app, action, NULL);
+            menu_refresh(app);
+            g_free(action);
+            return;
+        }
+    }
+    char *keyword_url = keyword_expand(text, app->keywords, NULL);
+    char *url = keyword_url ? keyword_url
+                            : address_url_from_text(text, settings_engine_template(app->settings->engine));
     if (url == NULL) return;
+    if (app->settings->clean_links && (g_str_has_prefix(url, "http://") || g_str_has_prefix(url, "https://"))) {
+        char *clean = clean_link(url);
+        g_free(url);
+        url = clean;
+    }
     if (app->active) {
         hide_entry(app);
         webkit_web_view_load_uri(WEBKIT_WEB_VIEW(app->active->view), url);
@@ -5548,6 +5619,12 @@ typedef struct {
     GtkWidget *clear_site_data;
     GtkWidget *clear_downloads;
     GtkWidget *clear_range;
+
+    // Omnibox page
+    GtkWidget *keywords_box;
+    GtkWidget *keyword_word;
+    GtkWidget *keyword_template;
+    GtkWidget *keyword_status;
 } SettingsUi;
 
 struct PasswordsUi {
@@ -6386,6 +6463,168 @@ static GtkWidget *build_general_page(App *app) {
                                       "Right-click the page for Translate to \xe2\x80\xa6; the page text, including "
                                       "title and alt/placeholder labels, is sent to the translation service.",
                                       translate_switch));
+
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
+// ── Settings › Omnibox ──────────────────────────────────────────────────────
+
+static void on_clean_links_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->clean_links = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+}
+
+static void on_omnibox_commands_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->omnibox_commands = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    refresh_suggestions(app, gtk_editable_get_text(GTK_EDITABLE(app->entry)));
+}
+
+static void on_keyword_remove_clicked(GtkButton *button, gpointer data);
+
+static void keywords_refresh(SettingsUi *ui) {
+    if (ui == NULL || ui->keywords_box == NULL) return;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(ui->keywords_box)) != NULL) {
+        gtk_box_remove(GTK_BOX(ui->keywords_box), child);
+    }
+    guint count = keyword_book_count(ui->app->keywords);
+    if (count == 0) {
+        GtkWidget *empty = gtk_label_new("No keywords yet. Add one above, then type @word words in the address field.");
+        gtk_label_set_xalign(GTK_LABEL(empty), 0.0f);
+        gtk_label_set_wrap(GTK_LABEL(empty), TRUE);
+        gtk_widget_add_css_class(empty, "hint");
+        gtk_box_append(GTK_BOX(ui->keywords_box), empty);
+        return;
+    }
+    for (guint i = 0; i < count; i++) {
+        const Keyword *k = keyword_book_get(ui->app->keywords, i);
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_widget_add_css_class(row, "keyword-row");
+        char *word = g_strdup_printf("@%s", k->word);
+        GtkWidget *wl = gtk_label_new(word);
+        g_free(word);
+        gtk_widget_add_css_class(wl, "keyword-word");
+        gtk_label_set_xalign(GTK_LABEL(wl), 0.0f);
+        GtkWidget *tl = gtk_label_new(k->template);
+        gtk_widget_add_css_class(tl, "keyword-url");
+        gtk_label_set_xalign(GTK_LABEL(tl), 0.0f);
+        gtk_label_set_ellipsize(GTK_LABEL(tl), PANGO_ELLIPSIZE_END);
+        gtk_widget_set_hexpand(tl, TRUE);
+        GtkWidget *remove = gtk_button_new_with_label("Remove");
+        gtk_widget_add_css_class(remove, "keyword-remove");
+        g_object_set_data_full(G_OBJECT(remove), "keyword-word", g_strdup(k->word), g_free);
+        g_signal_connect(remove, "clicked", G_CALLBACK(on_keyword_remove_clicked), ui);
+        gtk_box_append(GTK_BOX(row), wl);
+        gtk_box_append(GTK_BOX(row), tl);
+        gtk_box_append(GTK_BOX(row), remove);
+        gtk_box_append(GTK_BOX(ui->keywords_box), row);
+    }
+}
+
+static void keyword_add_from_ui(SettingsUi *ui) {
+    if (ui == NULL) return;
+    const char *word = gtk_editable_get_text(GTK_EDITABLE(ui->keyword_word));
+    const char *template = gtk_editable_get_text(GTK_EDITABLE(ui->keyword_template));
+    const char *problem = keyword_book_problem(ui->app->keywords, word, template);
+    if (problem != NULL) {
+        gtk_label_set_text(GTK_LABEL(ui->keyword_status), problem);
+        return;
+    }
+    char *w = g_strstrip(g_strdup(word));
+    if (keyword_book_add(ui->app->keywords, w, template)) {
+        char *msg = g_strdup_printf("Added @%s.", w);
+        gtk_label_set_text(GTK_LABEL(ui->keyword_status), msg);
+        g_free(msg);
+        gtk_editable_set_text(GTK_EDITABLE(ui->keyword_word), "");
+        gtk_editable_set_text(GTK_EDITABLE(ui->keyword_template), "");
+        keywords_refresh(ui);
+    }
+    g_free(w);
+}
+
+static void on_keyword_add_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    keyword_add_from_ui(data);
+}
+
+static void on_keyword_remove_clicked(GtkButton *button, gpointer data) {
+    SettingsUi *ui = data;
+    const char *word = g_object_get_data(G_OBJECT(button), "keyword-word");
+    if (word != NULL && keyword_book_remove(ui->app->keywords, word)) {
+        char *msg = g_strdup_printf("Removed @%s.", word);
+        gtk_label_set_text(GTK_LABEL(ui->keyword_status), msg);
+        g_free(msg);
+        keywords_refresh(ui);
+    }
+}
+
+static GtkWidget *build_omnibox_page(SettingsUi *ui) {
+    App *app = ui->app;
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
+
+    GtkWidget *commands = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(commands), app->settings->omnibox_commands);
+    g_signal_connect(commands, "notify::active", G_CALLBACK(on_omnibox_commands_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Address bar commands",
+        "Words typed whole run app commands: priv tab, hide el, settings, history, "
+        "downloads, bookmarks, site settings and more. See the README for the full list.",
+        commands));
+
+    GtkWidget *clean = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(clean), app->settings->clean_links);
+    g_signal_connect(clean, "notify::active", G_CALLBACK(on_clean_links_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Clean links",
+        "Remove tracking parameters (utm_*, fbclid, gclid, ...) when opening a link or "
+        "copying an address. Signed links are left untouched; Copy Clean Link always cleans.",
+        clean));
+
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Keywords",
+        "Type @name words in the address field to search a site, e.g. @yt cats. "
+        "The address needs http or https and one %s where the words go. Saved in "
+        "~/.config/search-linux/keywords.ini.",
+        NULL));
+
+    GtkWidget *addbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    ui->keyword_word = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(ui->keyword_word), "yt");
+    gtk_editable_set_width_chars(GTK_EDITABLE(ui->keyword_word), 10);
+    g_signal_connect(ui->keyword_word, "activate", G_CALLBACK(on_keyword_add_clicked), ui);
+    ui->keyword_template = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(ui->keyword_template),
+                                   "https://www.youtube.com/results?search_query=%s");
+    gtk_widget_set_hexpand(ui->keyword_template, TRUE);
+    g_signal_connect(ui->keyword_template, "activate", G_CALLBACK(on_keyword_add_clicked), ui);
+    GtkWidget *add = gtk_button_new_with_label("Add Keyword");
+    g_signal_connect(add, "clicked", G_CALLBACK(on_keyword_add_clicked), ui);
+    gtk_box_append(GTK_BOX(addbar), ui->keyword_word);
+    gtk_box_append(GTK_BOX(addbar), ui->keyword_template);
+    gtk_box_append(GTK_BOX(addbar), add);
+    gtk_box_append(GTK_BOX(box), addbar);
+
+    ui->keyword_status = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(ui->keyword_status), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(ui->keyword_status), TRUE);
+    gtk_widget_set_margin_top(ui->keyword_status, 6);
+    gtk_widget_add_css_class(ui->keyword_status, "hint");
+    gtk_box_append(GTK_BOX(box), ui->keyword_status);
+
+    ui->keywords_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_margin_top(ui->keywords_box, 8);
+    gtk_box_append(GTK_BOX(box), ui->keywords_box);
+    keywords_refresh(ui);
 
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
     return scroll;
@@ -7475,6 +7714,7 @@ static void open_settings(App *app) {
     gtk_box_append(GTK_BOX(outer), switcher);
 
     gtk_stack_add_titled(GTK_STACK(stack), build_general_page(app), "general", "General");
+    gtk_stack_add_titled(GTK_STACK(stack), build_omnibox_page(ui), "omnibox", "Omnibox");
     gtk_stack_add_titled(GTK_STACK(stack), build_bookmarks_page(app), "bookmarks", "Bookmarks");
     gtk_stack_add_titled(GTK_STACK(stack), build_privacy_page(ui), "privacy", "Privacy");
     gtk_stack_add_titled(GTK_STACK(stack), build_adblock_page(app), "adblock", "Ad Blocking");
@@ -9738,7 +9978,8 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
     } else if (strcmp(id, "reload-origin") == 0) {
         if (tab != NULL) webkit_web_view_reload_bypass_cache(WEBKIT_WEB_VIEW(tab->view));
     } else if (strcmp(id, "reader") == 0) {
-        if (tab != NULL && is_web_uri(tab_url(tab)) && tab->reader != state) toggle_reader(app);
+        gboolean want = value == NULL ? !(tab != NULL && tab->reader) : state;
+        if (tab != NULL && is_web_uri(tab_url(tab)) && tab->reader != want) toggle_reader(app);
     } else if (strcmp(id, "hide-elements") == 0) {
         start_hide_picker(app);
     } else if (strcmp(id, "web-inspector") == 0) {
@@ -9762,11 +10003,15 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
     } else if (strcmp(id, "developer-mode") == 0) {
         const char *uri = tab ? tab_url(tab) : NULL;
         if (uri != NULL && is_web_uri(uri) && app->devmode != NULL) {
-            devmode_set(app->devmode, uri, state, app->settings->developer_local);
+            gboolean want = value == NULL
+                                ? !devmode_is_on(app->devmode, uri, app->settings->developer_local)
+                                : state;
+            devmode_set(app->devmode, uri, want, app->settings->developer_local);
             devmode_save(app->devmode);
         }
     } else if (strcmp(id, "full-screen") == 0) {
-        if (state) gtk_window_fullscreen(GTK_WINDOW(app->window));
+        gboolean want = value == NULL ? !gtk_window_is_fullscreen(GTK_WINDOW(app->window)) : state;
+        if (want) gtk_window_fullscreen(GTK_WINDOW(app->window));
         else gtk_window_unfullscreen(GTK_WINDOW(app->window));
     } else if (strcmp(id, "block-ads") == 0) {
         app->settings->block_ads = state;
@@ -9791,7 +10036,25 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
         if (tab != NULL) {
             const char *url = tab_url(tab);
             GdkClipboard *clipboard = gtk_widget_get_clipboard(app->window);
-            if (url != NULL && clipboard != NULL) gdk_clipboard_set_text(clipboard, url);
+            if (url != NULL && clipboard != NULL) {
+                if (app->settings->clean_links) {
+                    char *clean = clean_link(url);
+                    gdk_clipboard_set_text(clipboard, clean);
+                    g_free(clean);
+                } else {
+                    gdk_clipboard_set_text(clipboard, url);
+                }
+            }
+        }
+    } else if (strcmp(id, "copy-clean-link") == 0) {
+        if (tab != NULL) {
+            const char *url = tab_url(tab);
+            GdkClipboard *clipboard = gtk_widget_get_clipboard(app->window);
+            if (url != NULL && clipboard != NULL) {
+                char *clean = clean_link(url);
+                gdk_clipboard_set_text(clipboard, clean);
+                g_free(clean);
+            }
         }
     } else if (strcmp(id, "paste-and-go") == 0) {
         paste_and_go(app);
@@ -9814,7 +10077,7 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
             if (have != state) toggle_bookmark(app);
         }
     } else if (strcmp(id, "show-bookmarks") == 0) {
-        menu_set_panel(app, PANEL_BOOKMARKS, state);
+        menu_set_panel(app, PANEL_BOOKMARKS, value == NULL ? TRUE : state);
     } else if (strcmp(id, "bookmarks-bar") == 0) {
         app->settings->bookmarks_bar = state;
         settings_save(app->settings);
@@ -9824,9 +10087,9 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
     } else if (strcmp(id, "forward") == 0) {
         if (tab != NULL) webkit_web_view_go_forward(WEBKIT_WEB_VIEW(tab->view));
     } else if (strcmp(id, "show-history") == 0) {
-        menu_set_panel(app, PANEL_HISTORY, state);
+        menu_set_panel(app, PANEL_HISTORY, value == NULL ? TRUE : state);
     } else if (strcmp(id, "show-downloads") == 0) {
-        menu_set_panel(app, PANEL_DOWNLOADS, state);
+        menu_set_panel(app, PANEL_DOWNLOADS, value == NULL ? TRUE : state);
     } else if (strcmp(id, "minimize") == 0) {
         gtk_window_minimize(GTK_WINDOW(app->window));
     } else if (strcmp(id, "zoom-window") == 0) {
@@ -10292,6 +10555,9 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     g_free(path);
     path = config_path("settings.ini");
     app->settings = settings_open(path);
+    g_free(path);
+    path = config_path("keywords.ini");
+    app->keywords = keyword_book_open(path);
     g_free(path);
     app->suggest = suggest_client_new();
     const char *testing = g_getenv("SEARCH_TESTING");
