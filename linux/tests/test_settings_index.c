@@ -89,6 +89,22 @@ int main(void) {
     EXPECT(results_contain(hits, "keyboard.shortcuts"), "search shortcut");
     g_ptr_array_unref(hits);
 
+    hits = settings_index_search("glass");
+    EXPECT(results_contain(hits, "appearance.glass"), "search glass");
+    g_ptr_array_unref(hits);
+
+    hits = settings_index_search("scrollbar");
+    EXPECT(results_contain(hits, "appearance.scrollbars"), "search scrollbar");
+    g_ptr_array_unref(hits);
+
+    hits = settings_index_search("reduce motion");
+    EXPECT(results_contain(hits, "appearance.reduce-motion"), "search reduce motion");
+    g_ptr_array_unref(hits);
+
+    hits = settings_index_search("fullscreen");
+    EXPECT(results_contain(hits, "layout.fullscreen-hide-sidebar"), "search fullscreen sidebar");
+    g_ptr_array_unref(hits);
+
     hits = settings_index_search("zzzznotathing");
     EXPECT(hits->len == 0, "search no results");
     g_ptr_array_unref(hits);

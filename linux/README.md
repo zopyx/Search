@@ -132,6 +132,47 @@ so the frame is rebuilt in GTK.
   light/dark choice. All choices live in `settings.ini` (`theme`,
   `newtab-background`, `newtab-color`, `newtab-gradient`, `newtab-mural`,
   `newtab-image`, `darken-light-pages`).
+- **Window and surface polish** (Settings › Appearance and Sidebar & Tabs):
+  * **Full screen** (`F11`, or View › Full Screen; the key follows the
+    shortcut table and is editable in Keyboard & Mouse): entering full screen
+    hides the address field if it is open, and the optional
+    **Hide sidebar in full screen** switch (on by default) hides the sidebar or
+    top tab strip so the page gets the whole screen; the floating ☰ button
+    stays available. `Esc` leaves full screen (after closing an open
+    switcher/find/address field/panel), and CSS drops the window's inner
+    border. `settings.ini`: `fullscreen-hide-sidebar`.
+  * **Reduce motion** (off): sets every `GtkRevealer` transition duration to
+    0 and adds a CSS class that turns off transitions/animations, so panels,
+    bars, the address field and the menu appear at once. `reduce-motion`.
+  * **Scrollbars**: *System default*, *Auto-hide overlay* (thin translucent
+    `::-webkit-scrollbar` thumb on WebKit pages, faint until `scroll.js` marks
+    the page as scrolling and fades back after 900 ms; GTK lists get a thin
+    translucent slider style) or *Hidden* (page scrollbars removed, scrolling
+    by wheel/keyboard/AutoScroll still works). `scrollbar-style` =
+    `system`, `overlay`, `hidden`.
+  * **Translucent glass surfaces** (off): tints the window chrome with GTK CSS
+    alpha (`rgba` backgrounds on `.root`, sidebar, top tab strip, page area
+    and panel) for a glass-like look. It is only applied when the display is
+    composited (Mutter, KWin, Xfwm4 with compositing, …; `gdk_display_is_composited`);
+    without a compositor the window stays opaque. GTK cannot blur what is
+    behind the window, so there is no backdrop blur, colour clearness slider
+    or grain — the page itself is not blurred. `glass`.
+  * **Screenshot** (File › Take Screenshot, `Ctrl+Shift+P`): takes WebKit's
+    visible-page snapshot (`webkit_web_view_get_snapshot`,
+    `WEBKIT_SNAPSHOT_REGION_VISIBLE`) and writes `screenshot-YYYYMMDD-HHMMSS.png`
+    into the Downloads folder (`g_get_user_special_dir(DOWNLOAD)`, falling back
+    to `~/Downloads` if no XDG user directory is configured). The file is
+    added to the downloads panel as a finished row with **Open**, **Show** and
+    remove buttons, and a desktop notification says where it went. It is the
+    visible viewport, not a full-document capture.
+  * **Pointer lock**: WebKitGTK has `WebKitPointerLockPermissionRequest`.
+    A page's `requestPointerLock()` from its own user gesture is allowed only
+    for the active tab; background tabs are denied. No allow/deny dialog is
+    shown because it would outlive the page's transient activation (WebKit
+    then fires `pointerlockerror` when the dialog is answered), matching the
+    Mac app's front-tab grant. An injected script reports
+    `pointerlockchange` back so `Esc` is passed to the page first to release
+    the pointer instead of running Search's own Escape actions.
 - **History** and **bookmarks** in `~/.local/share/search-linux/history.jsonl`
   and `~/.config/search-linux/bookmarks.ini`; the field completes from both;
   `Ctrl+D` toggles a bookmark for the page.
@@ -390,8 +431,10 @@ so the frame is rebuilt in GTK.
   background page (plain, colour/swatches, CSS gradients, CSS murals, local
   PNG/JPEG picker copied into `~/.config/search-linux/backgrounds/`) plus
   **Darken pages that stay light** (off by default; CSS filter, WebKitGTK
-  limits above); *Sidebar & Tabs* — layout (sidebar left / tabs across the
-  top), compact sidebar to icons only, configurable sidebar buttons (New
+  limits above), **Reduce motion**, **Scrollbars** (system/overlay/hidden) and
+  **Translucent glass surfaces** (needs a compositing display); *Sidebar & Tabs* — layout (sidebar left / tabs across the
+  top), compact sidebar to icons only, **Hide sidebar in full screen**,
+  configurable sidebar buttons (New
   tab, Bookmarks, Downloads, Profile), and tab title contrast/density;
   *Omnibox* — address bar commands toggle, Clean links toggle, and the
   keyword book (add word + search address with `%s`, list and Remove; saved
@@ -634,8 +677,9 @@ Settings › Keyboard & Mouse › Shortcuts (stored in
 | `Ctrl+Alt+N` | Split / add the active tab to a split view |
 | `Ctrl+Alt+Shift+N` | Separate Split Tabs (dissolve the split view) |
 | `Ctrl+P` | Print |
+| `Ctrl+Shift+P` | Take Screenshot (PNG in Downloads, listed in the downloads panel) |
 | `F10` / `Alt` | Open the main menu |
-| `F11` | Full screen |
+| `F11` | Full screen (Esc leaves when in full screen) |
 | `Ctrl+,` | Settings |
 | `Ctrl+Q` | Quit |
 
@@ -658,6 +702,7 @@ make               # ./search.bin, started by ./search
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
 ./tests/ui_sidebar_xvfb.sh     # sidebar/tabs layout UI test (display :66)
 ./tests/ui_themes_xvfb.sh      # optional Xvfb UI test (new-tab backgrounds/darken, display :65)
+./tests/ui_polish_xvfb.sh      # optional Xvfb UI test (fullscreen, screenshot, pointer lock, settings, display :56)
 ./search           # start it
 ```
 
@@ -709,6 +754,17 @@ cached image background, and compares a light test page with the darken
 setting on and off. `UI_SHOT_DIR=…` copies the screenshots and
 `KEEP_UI_WORK=1` keeps the temporary profile and app log.
 
+`tests/ui_polish_xvfb.sh` runs on `Xvfb :56` with `xfwm4 --compositor=on` as
+window manager (so full screen and the ARGB glass surface behave like a
+desktop), driven with `/tmp/xdo/usr/bin/xdotool`, ImageMagick and tesseract.
+It checks the 32-bit composited window, Ctrl+Shift+P writing a valid PNG to
+Downloads and listing it in the downloads panel, F11 full screen hiding the
+sidebar and Esc restoring it and the 1200×800 window, pointer lock granted on
+a page click and released by Esc, and Settings search finding **Reduce
+motion**, **Scrollbars** and **Translucent glass surfaces**. Set
+`EVIDENCE_DIR=…`, `SEARCH_POLISH_UI_KEEP=1` or `SEARCH_POLISH_UI_DISPLAY`
+to keep evidence, keep the profile or change the display.
+
 `setup-dev.sh` needs no root: it fetches the `-dev` packages with
 `apt-get download` and unpacks them under `linux/.sysroot` (about 155 MB),
 because a desktop usually has the GTK/WebKit runtime but not the headers.
@@ -742,7 +798,7 @@ WebKit libraries to the helpers.
 | `src/downloads.c` | Download rows: state, speed, duplicates, unique paths |
 | `src/suggest.c` | Search-engine suggestions: endpoints, privacy filter, parsing, ranking, async libsoup client |
 | `src/bookmarks.c` | Bookmarks key file, folders, ordering, sort, HTML/INI export |
-| `src/settings.c` | Settings key file, defaults, export/import transfer, search engines (`Engine.swift`) |
+| `src/settings.c` | Settings key file, defaults, export/import transfer, search engines (`Engine.swift`); scrollbar/motion/glass keys and page scrollbar CSS |
 | `src/settings_index.c` | Settings page map, page descriptions and search index |
 | `src/settings_transfer.c` | Export/import `settings.ini` + `shortcuts.ini` as one transfer file |
 | `src/filters.c` | Custom filter list, Adblock-subset parser and WebKit rule compiler |
@@ -774,13 +830,13 @@ WebKit libraries to the helpers.
 | `data/outline.js` | Heading extraction and jump-to-heading for the Outline panel |
 | `data/find.js` | Find match scroll-marker rail (amber matches, red current match) |
 | `data/autoscroll.js` | Smooth AutoScroll loop and middle-click toggle |
-| `data/scroll.js` | Per-tab scroll offset reporting and restore helper |
+| `data/scroll.js` | Per-tab scroll offset reporting, restore helper and `search-scrolling` marker for overlay scrollbars |
 | `data/adblock-base.txt` | Built-in ABP filter list: ad/tracker hosts, cosmetic slots |
 | `data/adblock-media.txt` | Built-in ABP list: YouTube and SoundCloud rules |
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_settings_index.c`, `test_settings_transfer.c`, `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_settings_index.c`, `test_settings_transfer.c`, `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
 
 ## Still to port
 
@@ -796,6 +852,12 @@ WebKit libraries to the helpers.
   bar are not ported; the Developer Mode setting and per-site state are.
 - Space swipe/wheel gestures and window restore with saved geometry for
   multiple windows (only the owning window's session is restored).
+- Liquid Glass extras (backdrop blur, clearness/grain sliders and glass style
+  presets); the Linux glass option is GTK CSS alpha only and needs a
+  compositor. Screenshots taken by other desktop tools are not watched into
+  Downloads (the Mac `Screenshots.swift` folder watcher); Search's own
+  Ctrl+Shift+P snapshot is saved there and listed. Pointer lock has no saved
+  per-site permission rule — only the active tab is granted.
 - Picture-in-picture; theme wallpapers; separate sticker packs (the bundled
   CSS murals cover the new-tab background presets).
 - Settings and spaces as internal pages (Settings is a dialog, spaces are

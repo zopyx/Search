@@ -20,7 +20,22 @@
     timer = setTimeout(post, 50);
   }
 
+  // Mark the root while the page is being scrolled so the overlay
+  // scrollbar thumb fades back out shortly after scrolling stops.
+  var scrollMark = 0;
+  function markScrolling() {
+    var root = document.documentElement;
+    if (!root) return;
+    root.classList.add('search-scrolling');
+    if (scrollMark) clearTimeout(scrollMark);
+    scrollMark = setTimeout(function () {
+      scrollMark = 0;
+      root.classList.remove('search-scrolling');
+    }, 900);
+  }
+
   window.addEventListener('scroll', schedule, { passive: true });
+  window.addEventListener('scroll', markScrolling, { passive: true });
   window.addEventListener('resize', schedule);
   window.addEventListener('pagehide', post);
 

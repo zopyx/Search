@@ -22,6 +22,7 @@ static const MenuItem menu_table[] = {
     { MENU_FILE, "close-window", "Close Window", "<Control><Shift>w", MENU_ITEM_ACTION, NULL },
     { MENU_FILE, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_FILE, "print", "Print…", "<Control>p", MENU_ITEM_ACTION, NULL },
+    { MENU_FILE, "take-screenshot", "Take Screenshot", "<Control><Shift>p", MENU_ITEM_ACTION, NULL },
 
     // ── Edit ────────────────────────────────────────────────────────────
     { MENU_EDIT, "undo", "Undo", "<Control>z", MENU_ITEM_ACTION, NULL },
@@ -215,6 +216,7 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
         strcmp(a, "reader") == 0 || strcmp(a, "page-outline") == 0 || strcmp(a, "auto-scroll") == 0 ||
         strcmp(a, "hide-elements") == 0 || strcmp(a, "site-settings") == 0)
         return is_web(ctx);
+    if (strcmp(a, "take-screenshot") == 0) return ctx->has_tab;
     // A private tab writes no bookmark and changes no saved hide rules.
     if (strcmp(a, "bookmark-this-page") == 0 || strcmp(a, "hidden-on-site") == 0)
         return is_web(ctx) && !ctx->private_tab;

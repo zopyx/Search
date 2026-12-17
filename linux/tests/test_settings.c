@@ -62,6 +62,10 @@ int main(void) {
     EXPECT(s->reader_font_size == 19, "default reader font 19");
     EXPECT(s->reader_line_width == 680, "default reader width 680");
     EXPECT(s->reader_theme == READER_THEME_AUTO, "default reader theme auto");
+    EXPECT(s->fullscreen_hide_sidebar == TRUE, "hide sidebar in fullscreen by default");
+    EXPECT(s->reduce_motion == FALSE, "motion enabled by default");
+    EXPECT(s->scrollbars == SCROLLBARS_SYSTEM, "system scrollbars by default");
+    EXPECT(s->glass == FALSE, "glass off by default");
 
     s->engine = ENGINE_DUCKDUCKGO;
     s->block_ads = FALSE;
@@ -112,6 +116,10 @@ int main(void) {
     s->reader_font_size = 24;
     s->reader_line_width = 860;
     s->reader_theme = READER_THEME_SEPIA;
+    s->fullscreen_hide_sidebar = FALSE;
+    s->reduce_motion = TRUE;
+    s->scrollbars = SCROLLBARS_OVERLAY;
+    s->glass = TRUE;
     settings_save(s);
     settings_free(s);
 
@@ -161,6 +169,10 @@ int main(void) {
     EXPECT(again->reader_font_size == 24, "reader font saved");
     EXPECT(again->reader_line_width == 860, "reader width saved");
     EXPECT(again->reader_theme == READER_THEME_SEPIA, "reader theme saved");
+    EXPECT(again->fullscreen_hide_sidebar == FALSE, "fullscreen sidebar option saved");
+    EXPECT(again->reduce_motion == TRUE, "reduce motion saved");
+    EXPECT(again->scrollbars == SCROLLBARS_OVERLAY, "scrollbar style saved");
+    EXPECT(again->glass == TRUE, "glass setting saved");
     settings_free(again);
 
     // A partial settings file keeps the defaults for the missing keys and
@@ -182,6 +194,10 @@ int main(void) {
     EXPECT(partial->darken_light_pages == TRUE, "partial file reads darken toggle");
     EXPECT(g_strcmp0(partial->newtab_mural, "stars") == 0, "partial file keeps mural default");
     EXPECT(partial->reader_font_size == 19, "partial file keeps reader defaults");
+    EXPECT(partial->fullscreen_hide_sidebar == TRUE, "partial file keeps fullscreen sidebar default");
+    EXPECT(partial->reduce_motion == FALSE, "partial file keeps motion default");
+    EXPECT(partial->scrollbars == SCROLLBARS_SYSTEM, "partial file keeps scrollbar default");
+    EXPECT(partial->glass == FALSE, "partial file keeps glass default");
     settings_free(partial);
 
     // Unknown layout and malformed values fall back to the defaults.
@@ -192,6 +208,43 @@ int main(void) {
     settings_free(unknown);
     EXPECT(strcmp(settings_layout_name(LAYOUT_TOP_TABS), "top") == 0, "layout name top");
     EXPECT(settings_layout_from_name("top") == LAYOUT_TOP_TABS, "layout from name top");
+
+    // Scrollbar style names round-trip, unknown names fall back to system,
+    // and the generated page CSS matches the chosen style.
+    EXPECT(strcmp(settings_scrollbar_style_name(SCROLLBARS_OVERLAY), "overlay") == 0,
+           "scrollbar name overlay");
+    EXPECT(strcmp(settings_scrollbar_style_name(SCROLLBARS_HIDDEN), "hidden") == 0,
+           "scrollbar name hidden");
+    EXPECT(settings_scrollbar_style_from_name("overlay") == SCROLLBARS_OVERLAY,
+           "scrollbar from overlay");
+    EXPECT(settings_scrollbar_style_from_name("hidden") == SCROLLBARS_HIDDEN,
+           "scrollbar from hidden");
+    EXPECT(settings_scrollbar_style_from_name("bogus") == SCROLLBARS_SYSTEM,
+           "unknown scrollbar style falls back to system");
+    EXPECT(settings_scrollbars_css(SCROLLBARS_SYSTEM) == NULL, "system scrollbars need no CSS");
+    const char *overlay_css = settings_scrollbars_css(SCROLLBARS_OVERLAY);
+    EXPECT(overlay_css != NULL && strstr(overlay_css, "::-webkit-scrollbar") != NULL &&
+               strstr(overlay_css, "search-scrolling") != NULL &&
+               strstr(overlay_css, "transition") != NULL,
+           "overlay scrollbar CSS");
+    const char *hidden_css = settings_scrollbars_css(SCROLLBARS_HIDDEN);
+    EXPECT(hidden_css != NULL && strstr(hidden_css, "display: none") != NULL &&
+               strstr(hidden_css, "scrollbar-width") != NULL,
+           "hidden scrollbar CSS");
+    g_file_set_contents(path,
+                        "[general]\nscrollbar-style=hidden\nreduce-motion=true\n"
+                        "fullscreen-hide-sidebar=false\nglass=true\n",
+                        -1, NULL);
+    Settings *surface = settings_open(path);
+    EXPECT(surface->scrollbars == SCROLLBARS_HIDDEN, "hidden scrollbar style read");
+    EXPECT(surface->reduce_motion == TRUE, "reduce motion read");
+    EXPECT(surface->fullscreen_hide_sidebar == FALSE, "fullscreen sidebar option read");
+    EXPECT(surface->glass == TRUE, "glass setting read");
+    settings_free(surface);
+    g_file_set_contents(path, "[general]\nscrollbar-style=bogus\n", -1, NULL);
+    Settings *bad_scroll = settings_open(path);
+    EXPECT(bad_scroll->scrollbars == SCROLLBARS_SYSTEM, "unknown scrollbar style ignored");
+    settings_free(bad_scroll);
 
     // Reader options outside their ranges are clamped, and names round-trip.
     GKeyFile *rk = g_key_file_new();
@@ -311,6 +364,10 @@ int main(void) {
     reset->suggest = TRUE;
     reset->ask_where_to_save = TRUE;
     reset->web_inspector = FALSE;
+    reset->fullscreen_hide_sidebar = FALSE;
+    reset->reduce_motion = TRUE;
+    reset->scrollbars = SCROLLBARS_OVERLAY;
+    reset->glass = TRUE;
     g_free(reset->proxy);
     reset->proxy = g_strdup("http://host:3128");
     g_free(reset->translate_target);
@@ -325,6 +382,10 @@ int main(void) {
     EXPECT(reset->suggest == FALSE, "reset restores suggestions");
     EXPECT(reset->ask_where_to_save == FALSE, "reset restores download dialog");
     EXPECT(reset->web_inspector == TRUE, "reset restores web inspector");
+    EXPECT(reset->fullscreen_hide_sidebar == TRUE, "reset restores fullscreen sidebar option");
+    EXPECT(reset->reduce_motion == FALSE, "reset restores motion");
+    EXPECT(reset->scrollbars == SCROLLBARS_SYSTEM, "reset restores scrollbar style");
+    EXPECT(reset->glass == FALSE, "reset restores glass");
     EXPECT(g_strcmp0(reset->proxy, "") == 0, "reset clears proxy");
     EXPECT(g_strcmp0(reset->translate_target, "en") == 0, "reset restores translate target");
     settings_free(reset);

@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Polish Test Page</title>
+<style>
+  html, body { margin: 0; }
+  body { font-family: sans-serif; background: #f4f7fb; }
+  .hero { height: 300px; background: linear-gradient(120deg, #0090ff, #8e4ec6); color: white;
+          padding: 32px; font-size: 42px; font-weight: 700; }
+  .tall { height: 2600px; padding: 24px; background: repeating-linear-gradient(180deg, #ffffff 0 180px, #e8eef7 180px 360px); }
+</style>
+</head>
+<body onclick="if (document.documentElement.requestPointerLock) document.documentElement.requestPointerLock();">
+  <div class="hero">Polish Test Page</div>
+  <div class="tall">
+    <p id="lockstate">Pointer locked: no</p>
+    <button id="lock">Lock pointer</button>
+    <p>Long page content for overlay scrollbar checks.</p>
+  </div>
+  <script>
+    document.addEventListener('pointerlockchange', function () {
+      document.getElementById('lockstate').textContent =
+        'Pointer locked: ' + (document.pointerLockElement ? 'yes' : 'no');
+    });
+    document.addEventListener('pointerlockerror', function () {
+      document.getElementById('lockstate').textContent = 'Pointer error';
+    });
+  </script>
+</body>
+</html>

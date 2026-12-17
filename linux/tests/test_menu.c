@@ -143,8 +143,10 @@ int main(void) {
     EXPECT(!menu_item_enabled(menu_item_find("javascript-console"), &ctx), "console needs a tab");
     EXPECT(!menu_item_enabled(menu_item_find("inspect-element"), &ctx), "inspect element needs a tab");
     EXPECT(!menu_item_enabled(menu_item_find("developer-mode"), &ctx), "developer mode needs a web page");
+    EXPECT(!menu_item_enabled(menu_item_find("take-screenshot"), &ctx), "screenshot needs a tab");
     ctx.has_tab = TRUE;
-    EXPECT(!menu_item_enabled(menu_item_find("web-inspector"), &ctx), "inspector needs the setting on");
+    EXPECT(menu_item_enabled(menu_item_find("take-screenshot"), &ctx), "screenshot with a tab");
+    EXPECT(menu_item_enabled(menu_item_find("web-inspector"), &ctx) == FALSE, "inspector needs the setting on");
     ctx.inspector_available = TRUE;
     EXPECT(menu_item_enabled(menu_item_find("web-inspector"), &ctx), "inspector on a tab");
     EXPECT(menu_item_enabled(menu_item_find("javascript-console"), &ctx), "console on a tab");

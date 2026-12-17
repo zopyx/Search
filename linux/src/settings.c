@@ -73,6 +73,49 @@ WindowLayout settings_layout_from_name(const char *name) {
     return LAYOUT_SIDEBAR;
 }
 
+const char *settings_scrollbar_style_name(ScrollbarStyle style) {
+    switch (style) {
+    case SCROLLBARS_OVERLAY: return "overlay";
+    case SCROLLBARS_HIDDEN: return "hidden";
+    case SCROLLBARS_SYSTEM: break;
+    }
+    return "system";
+}
+
+ScrollbarStyle settings_scrollbar_style_from_name(const char *name) {
+    if (g_strcmp0(name, "overlay") == 0) return SCROLLBARS_OVERLAY;
+    if (g_strcmp0(name, "hidden") == 0) return SCROLLBARS_HIDDEN;
+    return SCROLLBARS_SYSTEM;
+}
+
+// Pages get these through a user style sheet; scroll.js toggles
+// html.search-scrolling for a short while on each scroll so the thumb
+// stays faint until the page is actually scrolled.
+const char *settings_scrollbars_css(ScrollbarStyle style) {
+    if (style == SCROLLBARS_OVERLAY) {
+        return
+            "::-webkit-scrollbar { width: 10px; height: 10px; }\n"
+            "::-webkit-scrollbar-track { background: transparent; }\n"
+            "::-webkit-scrollbar-corner { background: transparent; }\n"
+            "::-webkit-scrollbar-thumb {\n"
+            "  background-color: rgba(128,128,128,0.16);\n"
+            "  border-radius: 999px; border: 2px solid transparent;\n"
+            "  background-clip: content-box;\n"
+            "  transition: background-color 0.35s ease;\n"
+            "}\n"
+            "html.search-scrolling::-webkit-scrollbar-thumb,\n"
+            "::-webkit-scrollbar-thumb:hover {\n"
+            "  background-color: rgba(128,128,128,0.65);\n"
+            "}\n";
+    }
+    if (style == SCROLLBARS_HIDDEN) {
+        return
+            "html { scrollbar-width: none; }\n"
+            "::-webkit-scrollbar { width: 0; height: 0; display: none !important; }\n";
+    }
+    return NULL;
+}
+
 const char *settings_newtab_bg_name(NewTabBackground bg) {
     switch (bg) {
     case NEWTAB_BG_PLAIN: return "plain";
@@ -261,6 +304,7 @@ static void settings_defaults(Settings *s) {
     s->sidebar_show_bookmarks = TRUE;
     s->sidebar_show_downloads = TRUE;
     s->sidebar_show_profile = TRUE;
+    s->fullscreen_hide_sidebar = TRUE;
     s->high_contrast_tabs = FALSE;
     s->roomy_tabs = FALSE;
     s->bookmarks_bar = TRUE;
@@ -273,6 +317,9 @@ static void settings_defaults(Settings *s) {
     s->web_inspector = TRUE;
     s->developer_local = TRUE;
     s->theme = THEME_SYSTEM;
+    s->reduce_motion = FALSE;
+    s->scrollbars = SCROLLBARS_SYSTEM;
+    s->glass = FALSE;
     s->newtab_bg = NEWTAB_BG_PLAIN;
     g_free(s->newtab_color);
     s->newtab_color = g_strdup(SETTINGS_DEFAULT_NEWTAB_COLOR);
@@ -342,6 +389,11 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
         s->layout = settings_layout_from_name(layout);
         g_free(layout);
     }
+    char *scrollbars = g_key_file_get_string(file, "general", "scrollbar-style", NULL);
+    if (scrollbars) {
+        s->scrollbars = settings_scrollbar_style_from_name(scrollbars);
+        g_free(scrollbars);
+    }
     char *newtab_bg = g_key_file_get_string(file, "general", "newtab-background", NULL);
     if (newtab_bg) {
         s->newtab_bg = settings_newtab_bg_from_name(newtab_bg);
@@ -395,6 +447,8 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
     s->sidebar_show_bookmarks = read_bool(file, "sidebar-bookmarks", s->sidebar_show_bookmarks);
     s->sidebar_show_downloads = read_bool(file, "sidebar-downloads", s->sidebar_show_downloads);
     s->sidebar_show_profile = read_bool(file, "sidebar-profile", s->sidebar_show_profile);
+    s->fullscreen_hide_sidebar =
+        read_bool(file, "fullscreen-hide-sidebar", s->fullscreen_hide_sidebar);
     s->high_contrast_tabs = read_bool(file, "high-contrast-tabs", s->high_contrast_tabs);
     s->roomy_tabs = read_bool(file, "roomy-tabs", s->roomy_tabs);
     s->bookmarks_bar = read_bool(file, "bookmarks-bar", s->bookmarks_bar);
@@ -416,6 +470,8 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
     s->developer_local = read_bool(file, "developer-local", s->developer_local);
     s->translate_enabled = read_bool(file, "translate-enabled", s->translate_enabled);
     s->darken_light_pages = read_bool(file, "darken-light-pages", s->darken_light_pages);
+    s->reduce_motion = read_bool(file, "reduce-motion", s->reduce_motion);
+    s->glass = read_bool(file, "glass", s->glass);
     s->tab_sleep_enabled = read_bool(file, "tab-sleep-enabled", s->tab_sleep_enabled);
     GError *e = NULL;
     gint minutes = g_key_file_get_integer(file, "general", "tab-sleep-minutes", &e);
@@ -478,6 +534,11 @@ static void settings_fill_file(const Settings *s, GKeyFile *file) {
     g_key_file_set_boolean(file, "general", "restore-session", s->restore_session);
     g_key_file_set_boolean(file, "general", "sidebar", s->sidebar);
     g_key_file_set_string(file, "general", "layout", settings_layout_name(s->layout));
+    g_key_file_set_string(file, "general", "scrollbar-style",
+                          settings_scrollbar_style_name(s->scrollbars));
+    g_key_file_set_boolean(file, "general", "fullscreen-hide-sidebar", s->fullscreen_hide_sidebar);
+    g_key_file_set_boolean(file, "general", "reduce-motion", s->reduce_motion);
+    g_key_file_set_boolean(file, "general", "glass", s->glass);
     g_key_file_set_boolean(file, "general", "sidebar-icons-only", s->sidebar_icons_only);
     g_key_file_set_boolean(file, "general", "sidebar-newtab", s->sidebar_show_newtab);
     g_key_file_set_boolean(file, "general", "sidebar-bookmarks", s->sidebar_show_bookmarks);
