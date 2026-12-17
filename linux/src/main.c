@@ -5,6 +5,8 @@
 #include "address.h"
 #include "history.h"
 #include "settings.h"
+#include "settings_index.h"
+#include "settings_transfer.h"
 #include "bookmarks.h"
 #include "session.h"
 #include "hides.h"
@@ -194,6 +196,7 @@ struct App {
     DevMode *devmode;
     GtkWidget *settings_window;
     gpointer settings_ui; // SettingsUi, NULL while the dialog is closed
+    char *settings_notice; // shown on the Advanced page after import/reset
 
     WebKitUserContentFilter *custom_filter;
     WebKitUserContentFilterStore *filter_store;
@@ -347,6 +350,10 @@ static void recompile_custom_filters(App *app);
 static void set_privacy_status(App *app, const char *text);
 static void show_blocked_popup_bar(App *app);
 static void popup_page_refresh_rules(App *app);
+static void apply_filters_all(App *app);
+static void open_settings_on(App *app, const char *page_id);
+static GtkWidget *settings_label_row(const char *heading, const char *hint, GtkWidget *control);
+static void on_adblock_switch(GObject *sw, GParamSpec *spec, gpointer data);
 
 typedef void (*BmPromptCb)(App *app, const char *text, const char *key);
 static void open_bookmark_prompt(App *app, const char *title, const char *hint, const char *initial,
@@ -5078,10 +5085,17 @@ static void adblock_page_refresh(App *app) {
         gtk_box_remove(GTK_BOX(box), child);
 
     GtkWidget *note = adblock_section_label(
-        "Filter lists in Adblock Plus syntax are compiled into a WebKit content-rule list. "
-        "The master switch is in General.",
+        "Filter lists in Adblock Plus syntax are compiled into a WebKit content-rule list.",
         "hint");
     gtk_box_append(GTK_BOX(box), note);
+
+    GtkWidget *master = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(master), app->settings->block_ads);
+    g_signal_connect(master, "notify::active", G_CALLBACK(on_adblock_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Block trackers and ads",
+        "Master switch for the compiled filter lists; per-site exceptions and lists are below.",
+        master));
 
     // Per-site quick action: what to do when a page breaks.
     GtkWidget *site_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
@@ -5531,12 +5545,21 @@ typedef struct PasswordsUi PasswordsUi;
 typedef struct {
     App *app;
     GtkWidget *window;
+    GtkWidget *stack;
+    GtkListBox *page_list;
+    GHashTable *page_rows; // page id -> GtkListBoxRow*
+    GtkWidget *search_entry;
+    GtkWidget *search_count;
+    GtkWidget *search_results;
+    const char *current_page;
+    gboolean switching; // set while selecting a page programmatically
     GtkWidget *space_drop;
     GtkWidget *peek_drop;
     GtkWidget *sites_box; // rows in Settings › Site permissions
     GArray *rows; // ShortcutRow
     gboolean updating; // set while refresh() fills the widgets back in
     PasswordsUi *passwords;
+    GtkWidget *advanced_status;
 
     // Privacy page
     GtkWidget *privacy_status;
@@ -5577,6 +5600,7 @@ static void settings_ui_free(gpointer data) {
     SettingsUi *ui = data;
     if (ui == NULL) return;
     passwords_ui_free(ui->passwords);
+    if (ui->page_rows != NULL) g_hash_table_unref(ui->page_rows);
     if (ui->rows != NULL) g_array_free(ui->rows, TRUE);
     g_free(ui);
 }
@@ -6272,6 +6296,37 @@ static GtkWidget *build_privacy_page(SettingsUi *ui) {
     return scroll;
 }
 
+static void on_sidebar_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->sidebar = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    menu_apply_sidebar(app);
+    menu_refresh(app);
+}
+
+static void apply_all_settings(App *app) {
+    apply_theme(app);
+    apply_block_ads(app);
+    apply_developer_extras(app);
+    apply_filters_all(app);
+    apply_proxy(app);
+    menu_apply_sidebar(app);
+    render_bookmarks_bar(app);
+    update_downloads_button(app);
+    shortcuts_apply_accels(app);
+    apply_peek_modifier(app);
+    menu_refresh(app);
+    if (app->entry != NULL)
+        refresh_suggestions(app, gtk_editable_get_text(GTK_EDITABLE(app->entry)));
+}
+
+static void settings_set_transfer_status(App *app, const char *text) {
+    SettingsUi *ui = app ? app->settings_ui : NULL;
+    if (ui != NULL && ui->advanced_status != NULL && GTK_IS_LABEL(ui->advanced_status))
+        gtk_label_set_text(GTK_LABEL(ui->advanced_status), text ? text : "");
+}
+
 static GtkWidget *build_general_page(App *app) {
     GtkWidget *scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -6284,33 +6339,95 @@ static GtkWidget *build_general_page(App *app) {
     GtkWidget *engine = gtk_drop_down_new_from_strings(engine_names);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(engine), (guint)app->settings->engine);
     g_signal_connect(engine, "notify::selected", G_CALLBACK(on_engine_changed), app);
-    gtk_box_append(GTK_BOX(box), settings_label_row("Search engine", "Where words typed in the field go.", engine));
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Search engine", "Where words typed in the field go.", engine));
+
+    GtkWidget *suggest = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(suggest), app->settings->suggest);
+    g_signal_connect(suggest, "notify::active", G_CALLBACK(on_suggest_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Suggestions from the search engine",
+        "Send what you type to the search engine for live suggestions. Off by default, never in private tabs.",
+        suggest));
+
+    GtkWidget *translate_switch = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(translate_switch), app->settings->translate_enabled);
+    g_signal_connect(translate_switch, "notify::active", G_CALLBACK(on_translate_enabled_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Enable page translation",
+                                      "Right-click the page for Translate to …; the page text, including "
+                                      "title and alt/placeholder labels, is sent to the translation service.",
+                                      translate_switch));
+
+    gsize lang_count = 0;
+    const TranslateLanguage *langs = translate_languages(&lang_count);
+    const char **lang_names = g_new0(const char *, lang_count + 1);
+    guint selected_lang = 0;
+    for (gsize i = 0; i < lang_count; i++) {
+        lang_names[i] = langs[i].name;
+        if (g_strcmp0(langs[i].code, app->settings->translate_target) == 0) selected_lang = (guint)i;
+    }
+    GtkWidget *translate_target = gtk_drop_down_new_from_strings(lang_names);
+    g_free(lang_names);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(translate_target), selected_lang);
+    g_signal_connect(translate_target, "notify::selected", G_CALLBACK(on_translate_target_changed), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Translate to",
+                                      "Target language in the page context menu's Translate to … submenu.",
+                                      translate_target));
+
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
+static GtkWidget *build_appearance_page(App *app) {
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
 
     static const char *theme_names[] = {"System", "Light", "Dark", NULL};
     GtkWidget *theme = gtk_drop_down_new_from_strings(theme_names);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(theme), (guint)app->settings->theme);
     g_signal_connect(theme, "notify::selected", G_CALLBACK(on_theme_changed), app);
-    gtk_box_append(GTK_BOX(box), settings_label_row("Appearance", "Follow the desktop, or pick light or dark.", theme));
-
-    GtkWidget *proxy = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(proxy), "http://host:3128");
-    gtk_editable_set_text(GTK_EDITABLE(proxy), app->settings->proxy ? app->settings->proxy : "");
-    g_signal_connect(proxy, "changed", G_CALLBACK(on_proxy_changed), app);
-    g_signal_connect(proxy, "activate", G_CALLBACK(on_proxy_activate), app);
     gtk_box_append(GTK_BOX(box),
-                   settings_label_row("Proxy", "Empty follows the desktop's own. Enter applies a new address.", proxy));
+                   settings_label_row("Theme", "Follow the desktop, or pick light or dark.", theme));
 
-    GtkWidget *ads = gtk_switch_new();
-    gtk_switch_set_active(GTK_SWITCH(ads), app->settings->block_ads);
-    g_signal_connect(ads, "notify::active", G_CALLBACK(on_adblock_switch), app);
+    GtkWidget *sidebar = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(sidebar), app->settings->sidebar);
+    g_signal_connect(sidebar, "notify::active", G_CALLBACK(on_sidebar_switch), app);
     gtk_box_append(GTK_BOX(box),
-                   settings_label_row("Block trackers and ads", "Compiled filter lists; per-site exceptions and lists are in Ad Blocking.", ads));
+                   settings_label_row("Show sidebar", "Keep the column of tabs visible on the left.", sidebar));
+
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
+static GtkWidget *build_tabs_page(App *app) {
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
 
     GtkWidget *restore = gtk_switch_new();
     gtk_switch_set_active(GTK_SWITCH(restore), app->settings->restore_session);
     g_signal_connect(restore, "notify::active", G_CALLBACK(on_restore_switch), app);
     gtk_box_append(GTK_BOX(box),
-                   settings_label_row("Restore tabs and spaces", "Bring back the last run's tabs when Search starts.", restore));
+                   settings_label_row("Restore tabs and spaces",
+                                      "Bring back the last run's tabs when Search starts.", restore));
+
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
+static GtkWidget *build_downloads_page(App *app) {
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
 
     GtkWidget *warn_dup = gtk_switch_new();
     gtk_switch_set_active(GTK_SWITCH(warn_dup), app->settings->warn_download_duplicates);
@@ -6340,34 +6457,209 @@ static GtkWidget *build_general_page(App *app) {
                    settings_label_row("Always show downloads button",
                                       "Keep the Downloads button in the sidebar even with an empty list.", always_dl));
 
-    GtkWidget *suggest = gtk_switch_new();
-    gtk_switch_set_active(GTK_SWITCH(suggest), app->settings->suggest);
-    g_signal_connect(suggest, "notify::active", G_CALLBACK(on_suggest_switch), app);
-    gtk_box_append(GTK_BOX(box), settings_label_row(
-        "Suggestions from the search engine",
-        "Send what you type to the search engine for live suggestions. Off by default, never in private tabs.",
-        suggest));
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
 
-    gsize lang_count = 0;
-    const TranslateLanguage *langs = translate_languages(&lang_count);
-    const char **lang_names = g_new0(const char *, lang_count + 1);
-    guint selected_lang = 0;
-    for (gsize i = 0; i < lang_count; i++) {
-        lang_names[i] = langs[i].name;
-        if (g_strcmp0(langs[i].code, app->settings->translate_target) == 0) selected_lang = (guint)i;
+// ── settings transfer: export, import and reset ─────────────────────────────
+
+static gboolean reopen_settings_advanced_idle(gpointer data) {
+    open_settings_on((App *)data, "advanced");
+    return G_SOURCE_REMOVE;
+}
+
+typedef struct {
+    App *app;
+    GtkWidget *window;
+} SettingsResetCtx;
+
+static void settings_reset_ctx_free(gpointer data) { g_free(data); }
+
+static void on_settings_reset_cancel(GtkButton *button, gpointer data) {
+    (void)button;
+    SettingsResetCtx *ctx = data;
+    gtk_window_destroy(GTK_WINDOW(ctx->window));
+}
+
+static void on_settings_reset_confirm(GtkButton *button, gpointer data) {
+    (void)button;
+    SettingsResetCtx *ctx = data;
+    App *app = ctx->app;
+    GtkWidget *dlg = ctx->window;
+    settings_reset_defaults(app->settings);
+    settings_save(app->settings);
+    shortcuts_reset_all(app->shortcuts);
+    shortcuts_save(app->shortcuts);
+    apply_all_settings(app);
+    g_free(app->settings_notice);
+    app->settings_notice = g_strdup("All settings and shortcuts were reset to their defaults.");
+    gtk_window_destroy(GTK_WINDOW(dlg));
+    if (app->settings_window != NULL) gtk_window_destroy(GTK_WINDOW(app->settings_window));
+    g_idle_add(reopen_settings_advanced_idle, app);
+}
+
+static void on_settings_reset_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    SettingsUi *ui = data;
+    App *app = ui->app;
+    GtkWidget *dlg = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(dlg), "Reset Settings");
+    gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(ui->window));
+    gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 460, -1);
+    gtk_window_set_resizable(GTK_WINDOW(dlg), FALSE);
+
+    SettingsResetCtx *ctx = g_new0(SettingsResetCtx, 1);
+    ctx->app = app;
+    ctx->window = dlg;
+    g_object_set_data_full(G_OBJECT(dlg), "settings-reset-ctx", ctx, settings_reset_ctx_free);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(box, "settings-box");
+    GtkWidget *heading = gtk_label_new("Reset all settings?");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "heading");
+    gtk_box_append(GTK_BOX(box), heading);
+    GtkWidget *details = gtk_label_new(
+        "Every setting and keyboard shortcut goes back to its default. "
+        "Bookmarks, history, passwords, site permissions and custom filter rules are not changed.");
+    gtk_label_set_xalign(GTK_LABEL(details), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(details), TRUE);
+    gtk_box_append(GTK_BOX(box), details);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    GtkWidget *confirm = gtk_button_new_with_label("Reset to Defaults");
+    gtk_widget_add_css_class(confirm, "destructive-action");
+    g_signal_connect(cancel, "clicked", G_CALLBACK(on_settings_reset_cancel), ctx);
+    g_signal_connect(confirm, "clicked", G_CALLBACK(on_settings_reset_confirm), ctx);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), confirm);
+    gtk_box_append(GTK_BOX(box), buttons);
+    gtk_window_set_child(GTK_WINDOW(dlg), box);
+    gtk_window_present(GTK_WINDOW(dlg));
+}
+
+static void on_settings_transfer_export_file(GObject *source, GAsyncResult *res, gpointer data) {
+    App *app = data;
+    GError *error = NULL;
+    GFile *file = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(source), res, &error);
+    if (error != NULL) {
+        if (!g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED))
+            g_warning("search: settings export dialog failed: %s", error->message);
+        g_error_free(error);
+        return;
     }
-    GtkWidget *translate_target = gtk_drop_down_new_from_strings(lang_names);
-    g_free(lang_names);
-    gtk_drop_down_set_selected(GTK_DROP_DOWN(translate_target), selected_lang);
-    g_signal_connect(translate_target, "notify::selected", G_CALLBACK(on_translate_target_changed), app);
+    if (file == NULL) return;
+    char *path = g_file_get_path(file);
+    g_object_unref(file);
+    if (path == NULL) return;
+    gsize len = 0;
+    char *payload = settings_transfer_build(app->settings, app->shortcuts, &len);
+    GError *werr = NULL;
+    gboolean ok = payload != NULL && g_file_set_contents(path, payload, (gssize)len, &werr);
+    if (!ok) {
+        char *msg = g_strdup_printf("Could not export settings: %s",
+                                    werr ? werr->message : "unknown error");
+        settings_set_transfer_status(app, msg);
+        g_free(msg);
+        if (werr != NULL) g_error_free(werr);
+    } else {
+        char *msg = g_strdup_printf("Settings exported to %s", path);
+        settings_set_transfer_status(app, msg);
+        g_free(msg);
+    }
+    g_free(payload);
+    g_free(path);
+}
+
+static void on_settings_export_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Export Settings");
+    gtk_file_dialog_set_initial_name(dialog, "search-settings.ini");
+    gtk_file_dialog_save(dialog, GTK_WINDOW(app->settings_window), NULL, on_settings_transfer_export_file, app);
+    g_object_unref(dialog);
+}
+
+static void on_settings_transfer_import_file(GObject *source, GAsyncResult *res, gpointer data) {
+    App *app = data;
+    GError *error = NULL;
+    GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), res, &error);
+    if (error != NULL) {
+        if (!g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED))
+            g_warning("search: settings import dialog failed: %s", error->message);
+        g_error_free(error);
+        return;
+    }
+    if (file == NULL) return;
+    char *path = g_file_get_path(file);
+    g_object_unref(file);
+    if (path == NULL) return;
+    char *contents = NULL;
+    gsize len = 0;
+    GError *rerr = NULL;
+    if (!g_file_get_contents(path, &contents, &len, &rerr)) {
+        char *msg = g_strdup_printf("Could not read %s: %s", path,
+                                    rerr ? rerr->message : "unknown error");
+        settings_set_transfer_status(app, msg);
+        g_free(msg);
+        if (rerr != NULL) g_error_free(rerr);
+        g_free(path);
+        return;
+    }
+    GError *ierr = NULL;
+    if (!settings_transfer_import(app->settings, app->shortcuts, contents, len, &ierr)) {
+        char *msg = g_strdup_printf("Could not import settings: %s",
+                                    ierr ? ierr->message : "unknown error");
+        settings_set_transfer_status(app, msg);
+        g_free(msg);
+        if (ierr != NULL) g_error_free(ierr);
+        g_free(contents);
+        g_free(path);
+        return;
+    }
+    g_free(contents);
+    settings_save(app->settings);
+    shortcuts_save(app->shortcuts);
+    apply_all_settings(app);
+    g_free(app->settings_notice);
+    app->settings_notice = g_strdup_printf("Imported settings from %s.", path);
+    if (app->settings_window != NULL) gtk_window_destroy(GTK_WINDOW(app->settings_window));
+    g_idle_add(reopen_settings_advanced_idle, app);
+    g_free(path);
+}
+
+static void on_settings_import_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Import Settings");
+    gtk_file_dialog_open(dialog, GTK_WINDOW(app->settings_window), NULL, on_settings_transfer_import_file, app);
+    g_object_unref(dialog);
+}
+
+static GtkWidget *build_advanced_page(SettingsUi *ui) {
+    App *app = ui->app;
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
+
+    GtkWidget *proxy = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(proxy), "http://host:3128");
+    gtk_editable_set_text(GTK_EDITABLE(proxy), app->settings->proxy ? app->settings->proxy : "");
+    g_signal_connect(proxy, "changed", G_CALLBACK(on_proxy_changed), app);
+    g_signal_connect(proxy, "activate", G_CALLBACK(on_proxy_activate), app);
     gtk_box_append(GTK_BOX(box),
-                   settings_label_row("Translate to",
-                                      "Target language in the page context menu's Translate to \xe2\x80\xa6 submenu.",
-                                      translate_target));
+                   settings_label_row("Proxy", "Empty follows the desktop's own. Enter applies a new address.", proxy));
 
     GtkWidget *translate_endpoint = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(translate_endpoint), TRANSLATE_DEFAULT_ENDPOINT);
-    gtk_editable_set_width_chars(GTK_EDITABLE(translate_endpoint), 46);
+    gtk_editable_set_width_chars(GTK_EDITABLE(translate_endpoint), 42);
     gtk_widget_set_hexpand(translate_endpoint, TRUE);
     gtk_editable_set_text(GTK_EDITABLE(translate_endpoint),
                           app->settings->translate_endpoint ? app->settings->translate_endpoint : "");
@@ -6378,14 +6670,36 @@ static GtkWidget *build_general_page(App *app) {
                                       "The text of translated pages is sent to this service.",
                                       translate_endpoint));
 
-    GtkWidget *translate_switch = gtk_switch_new();
-    gtk_switch_set_active(GTK_SWITCH(translate_switch), app->settings->translate_enabled);
-    g_signal_connect(translate_switch, "notify::active", G_CALLBACK(on_translate_enabled_switch), app);
+    GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *export_btn = gtk_button_new_with_label("Export Settings…");
+    g_signal_connect(export_btn, "clicked", G_CALLBACK(on_settings_export_clicked), app);
+    GtkWidget *import_btn = gtk_button_new_with_label("Import Settings…");
+    g_signal_connect(import_btn, "clicked", G_CALLBACK(on_settings_import_clicked), app);
+    gtk_box_append(GTK_BOX(actions), export_btn);
+    gtk_box_append(GTK_BOX(actions), import_btn);
     gtk_box_append(GTK_BOX(box),
-                   settings_label_row("Enable page translation",
-                                      "Right-click the page for Translate to \xe2\x80\xa6; the page text, including "
-                                      "title and alt/placeholder labels, is sent to the translation service.",
-                                      translate_switch));
+                   settings_label_row("Settings transfer",
+                                      "Export or import settings.ini and shortcuts.ini as one file. "
+                                      "Importing replaces the current settings and shortcuts.",
+                                      actions));
+
+    GtkWidget *reset_btn = gtk_button_new_with_label("Reset All Settings…");
+    gtk_widget_add_css_class(reset_btn, "destructive-action");
+    g_signal_connect(reset_btn, "clicked", G_CALLBACK(on_settings_reset_clicked), ui);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Reset all settings",
+                                      "Put every setting and shortcut back to its default. "
+                                      "A confirmation shows what will change before anything is reset.",
+                                      reset_btn));
+
+    ui->advanced_status = gtk_label_new(
+        app->settings_notice ? app->settings_notice
+                             : "Changing a setting saves it at once in ~/.config/search-linux/settings.ini.");
+    g_clear_pointer(&app->settings_notice, g_free);
+    gtk_label_set_xalign(GTK_LABEL(ui->advanced_status), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(ui->advanced_status), TRUE);
+    gtk_widget_add_css_class(ui->advanced_status, "hint");
+    gtk_box_append(GTK_BOX(box), ui->advanced_status);
 
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
     return scroll;
@@ -7444,58 +7758,291 @@ static GtkWidget *build_passwords_page(SettingsUi *ui) {
     return box;
 }
 
-static void open_settings(App *app) {
-    if (app->settings_window) {
-        gtk_window_present(GTK_WINDOW(app->settings_window));
+static void settings_clear_box(GtkWidget *box) {
+    if (box == NULL) return;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(box)) != NULL)
+        gtk_box_remove(GTK_BOX(box), child);
+}
+
+static GtkWidget *settings_page_shell(const char *page_id, GtkWidget *content) {
+    const SettingsPageInfo *info = settings_index_page(page_id);
+    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    GtkWidget *header = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_add_css_class(header, "settings-page-header");
+    GtkWidget *title = gtk_label_new(info ? info->title : page_id);
+    gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+    gtk_widget_add_css_class(title, "settings-page-title");
+    GtkWidget *desc = gtk_label_new(info ? info->description : "");
+    gtk_label_set_xalign(GTK_LABEL(desc), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(desc), TRUE);
+    gtk_widget_add_css_class(desc, "settings-page-desc");
+    gtk_box_append(GTK_BOX(header), title);
+    gtk_box_append(GTK_BOX(header), desc);
+    gtk_box_append(GTK_BOX(page), header);
+    gtk_widget_set_vexpand(content, TRUE);
+    gtk_box_append(GTK_BOX(page), content);
+    return page;
+}
+
+static GtkWidget *settings_sidebar_row_new(const SettingsPageInfo *info) {
+    GtkWidget *row = gtk_list_box_row_new();
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+    gtk_widget_add_css_class(box, "settings-page-row");
+    GtkWidget *title = gtk_label_new(info->title);
+    gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+    gtk_widget_add_css_class(title, "settings-sidebar-title");
+    GtkWidget *desc = gtk_label_new(info->description);
+    gtk_label_set_xalign(GTK_LABEL(desc), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(desc), PANGO_ELLIPSIZE_END);
+    gtk_label_set_max_width_chars(GTK_LABEL(desc), 24);
+    gtk_widget_add_css_class(desc, "settings-sidebar-desc");
+    gtk_widget_set_tooltip_text(box, info->description);
+    gtk_box_append(GTK_BOX(box), title);
+    gtk_box_append(GTK_BOX(box), desc);
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+    g_object_set_data(G_OBJECT(row), "settings-page-id", (gpointer)info->id);
+    return row;
+}
+
+static void settings_show_page(SettingsUi *ui, const char *page_id) {
+    if (ui == NULL) return;
+    const SettingsPageInfo *info = settings_index_page(page_id);
+    if (info == NULL) info = settings_index_page("general");
+    if (info == NULL) return;
+    ui->current_page = info->id;
+    GtkListBoxRow *row = g_hash_table_lookup(ui->page_rows, info->id);
+    if (row != NULL) {
+        ui->switching = TRUE;
+        gtk_list_box_select_row(ui->page_list, row);
+        ui->switching = FALSE;
+    }
+    if (ui->stack != NULL)
+        gtk_stack_set_visible_child_name(GTK_STACK(ui->stack), info->id);
+}
+
+static void on_settings_page_selected(GtkListBox *list, GtkListBoxRow *row, gpointer data) {
+    (void)list;
+    SettingsUi *ui = data;
+    if (ui->switching || row == NULL) return;
+    const char *page_id = g_object_get_data(G_OBJECT(row), "settings-page-id");
+    if (page_id == NULL) return;
+    ui->current_page = page_id;
+    const char *query = ui->search_entry ? gtk_editable_get_text(GTK_EDITABLE(ui->search_entry)) : "";
+    if (query != NULL && query[0] != '\0') {
+        gtk_editable_set_text(GTK_EDITABLE(ui->search_entry), "");
+    } else if (ui->stack != NULL) {
+        gtk_stack_set_visible_child_name(GTK_STACK(ui->stack), page_id);
+    }
+}
+
+static void on_settings_result_clicked(GtkButton *button, gpointer data) {
+    SettingsUi *ui = data;
+    const char *entry_id = g_object_get_data(G_OBJECT(button), "settings-entry-id");
+    const SettingsEntry *entry = settings_index_entry(entry_id);
+    if (entry == NULL) return;
+    settings_show_page(ui, entry->page);
+    if (ui->search_entry != NULL)
+        gtk_editable_set_text(GTK_EDITABLE(ui->search_entry), "");
+}
+
+static void on_settings_search_changed(GtkEditable *editable, gpointer data) {
+    SettingsUi *ui = data;
+    const char *query = gtk_editable_get_text(editable);
+    gboolean empty = TRUE;
+    if (query != NULL) {
+        for (const char *p = query; *p != '\0'; p++) {
+            if (!g_ascii_isspace(*p)) {
+                empty = FALSE;
+                break;
+            }
+        }
+    }
+    if (empty) {
+        settings_clear_box(ui->search_results);
+        if (ui->search_count != NULL) gtk_label_set_text(GTK_LABEL(ui->search_count), "");
+        if (ui->stack != NULL)
+            gtk_stack_set_visible_child_name(GTK_STACK(ui->stack),
+                                             ui->current_page ? ui->current_page : "general");
         return;
     }
+    settings_clear_box(ui->search_results);
+    GPtrArray *hits = settings_index_search(query);
+    if (ui->search_count != NULL) {
+        char *count = NULL;
+        if (hits->len == 0) {
+            count = g_strdup_printf("No settings match “%s”.", query);
+        } else {
+            count = g_strdup_printf("%u %s match “%s”.", hits->len,
+                                    hits->len == 1 ? "setting" : "settings", query);
+        }
+        gtk_label_set_text(GTK_LABEL(ui->search_count), count);
+        g_free(count);
+    }
+    for (guint i = 0; i < hits->len; i++) {
+        const SettingsEntry *entry = g_ptr_array_index(hits, i);
+        GtkWidget *btn = gtk_button_new();
+        gtk_widget_add_css_class(btn, "settings-search-result");
+        GtkWidget *inner = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        GtkWidget *title = gtk_label_new(entry->title);
+        gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+        gtk_widget_set_hexpand(title, TRUE);
+        gtk_widget_add_css_class(title, "settings-search-title");
+        const SettingsPageInfo *page = settings_index_page(entry->page);
+        GtkWidget *page_label = gtk_label_new(page ? page->title : entry->page);
+        gtk_widget_add_css_class(page_label, "settings-search-page");
+        gtk_box_append(GTK_BOX(top), title);
+        gtk_box_append(GTK_BOX(top), page_label);
+        GtkWidget *desc = gtk_label_new(entry->description);
+        gtk_label_set_xalign(GTK_LABEL(desc), 0.0f);
+        gtk_label_set_wrap(GTK_LABEL(desc), TRUE);
+        gtk_widget_add_css_class(desc, "hint");
+        gtk_box_append(GTK_BOX(inner), top);
+        gtk_box_append(GTK_BOX(inner), desc);
+        gtk_button_set_child(GTK_BUTTON(btn), inner);
+        g_object_set_data(G_OBJECT(btn), "settings-entry-id", (gpointer)entry->id);
+        g_signal_connect(btn, "clicked", G_CALLBACK(on_settings_result_clicked), ui);
+        gtk_box_append(GTK_BOX(ui->search_results), btn);
+    }
+    g_ptr_array_unref(hits);
+    if (ui->stack != NULL)
+        gtk_stack_set_visible_child_name(GTK_STACK(ui->stack), "search-results");
+}
+
+static GtkWidget *build_search_results_page(SettingsUi *ui) {
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_add_css_class(box, "settings-box");
+    GtkWidget *heading = gtk_label_new("Search");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "settings-page-title");
+    gtk_box_append(GTK_BOX(box), heading);
+    ui->search_count = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(ui->search_count), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(ui->search_count), TRUE);
+    gtk_widget_add_css_class(ui->search_count, "settings-page-desc");
+    gtk_box_append(GTK_BOX(box), ui->search_count);
+    ui->search_results = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_set_margin_top(ui->search_results, 8);
+    gtk_box_append(GTK_BOX(box), ui->search_results);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
+static GtkWidget *settings_page_content(SettingsUi *ui, const char *id) {
+    App *app = ui->app;
+    if (g_strcmp0(id, "general") == 0) return build_general_page(app);
+    if (g_strcmp0(id, "appearance") == 0) return build_appearance_page(app);
+    if (g_strcmp0(id, "tabs") == 0) return build_tabs_page(app);
+    if (g_strcmp0(id, "downloads") == 0) return build_downloads_page(app);
+    if (g_strcmp0(id, "privacy") == 0) return build_privacy_page(ui);
+    if (g_strcmp0(id, "passwords") == 0) return build_passwords_page(ui);
+    if (g_strcmp0(id, "adblock") == 0) return build_adblock_page(app);
+    if (g_strcmp0(id, "sites") == 0) return build_sites_page(ui);
+    if (g_strcmp0(id, "bookmarks") == 0) return build_bookmarks_page(app);
+    if (g_strcmp0(id, "keyboard") == 0) return build_keyboard_page(ui);
+    if (g_strcmp0(id, "developer") == 0) return build_developer_page(app);
+    if (g_strcmp0(id, "advanced") == 0) return build_advanced_page(ui);
+    return gtk_label_new("");
+}
+
+static void open_settings_on(App *app, const char *page_id) {
+    if (app->settings_window) {
+        gtk_window_present(GTK_WINDOW(app->settings_window));
+        SettingsUi *existing = app->settings_ui;
+        if (existing != NULL && page_id != NULL) settings_show_page(existing, page_id);
+        return;
+    }
+    const char *start = page_id != NULL && settings_index_page(page_id) != NULL ? page_id : "general";
     GtkWidget *dlg = gtk_window_new();
     app->settings_window = dlg;
     gtk_window_set_title(GTK_WINDOW(dlg), "Settings");
     gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(app->window));
     gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
-    gtk_window_set_default_size(GTK_WINDOW(dlg), 700, 700);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 960, 720);
+    gtk_widget_add_css_class(dlg, "settings-window");
+    gtk_widget_add_css_class(dlg, gtk_widget_has_css_class(app->window, "dark") ? "dark" : "light");
     g_signal_connect(dlg, "destroy", G_CALLBACK(on_settings_closed), app);
 
     SettingsUi *ui = g_new0(SettingsUi, 1);
     ui->app = app;
     ui->window = dlg;
+    ui->current_page = start;
     ui->rows = g_array_new(FALSE, FALSE, sizeof(ShortcutRow));
+    ui->page_rows = g_hash_table_new(g_str_hash, g_str_equal);
     app->settings_ui = ui;
     g_object_set_data_full(G_OBJECT(dlg), "settings-ui", ui, settings_ui_free);
 
     GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    GtkWidget *switcher = gtk_stack_switcher_new();
-    GtkWidget *stack = gtk_stack_new();
-    gtk_widget_set_vexpand(stack, TRUE);
-    gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(switcher), GTK_STACK(stack));
-    gtk_widget_set_halign(switcher, GTK_ALIGN_CENTER);
-    gtk_widget_set_margin_top(switcher, 8);
-    gtk_widget_set_margin_bottom(switcher, 4);
-    gtk_box_append(GTK_BOX(outer), switcher);
+    GtkWidget *body = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_vexpand(body, TRUE);
 
-    gtk_stack_add_titled(GTK_STACK(stack), build_general_page(app), "general", "General");
-    gtk_stack_add_titled(GTK_STACK(stack), build_bookmarks_page(app), "bookmarks", "Bookmarks");
-    gtk_stack_add_titled(GTK_STACK(stack), build_privacy_page(ui), "privacy", "Privacy");
-    gtk_stack_add_titled(GTK_STACK(stack), build_adblock_page(app), "adblock", "Ad Blocking");
-    gtk_stack_add_titled(GTK_STACK(stack), build_keyboard_page(ui), "keyboard", "Keyboard & Mouse");
-    gtk_stack_add_titled(GTK_STACK(stack), build_sites_page(ui), "sites", "Site permissions");
-    gtk_stack_add_titled(GTK_STACK(stack), build_passwords_page(ui), "passwords", "Passwords");
-    gtk_stack_add_titled(GTK_STACK(stack), build_developer_page(app), "developer", "Developer");
-    gtk_box_append(GTK_BOX(outer), stack);
+    GtkWidget *sidebar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_add_css_class(sidebar, "settings-sidebar");
+    gtk_widget_set_size_request(sidebar, 240, -1);
 
+    ui->search_entry = gtk_search_entry_new();
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(ui->search_entry), "Search settings");
+    gtk_widget_add_css_class(ui->search_entry, "settings-search");
+    g_signal_connect(ui->search_entry, "changed", G_CALLBACK(on_settings_search_changed), ui);
+    gtk_box_append(GTK_BOX(sidebar), ui->search_entry);
+
+    ui->page_list = GTK_LIST_BOX(gtk_list_box_new());
+    gtk_widget_add_css_class(GTK_WIDGET(ui->page_list), "settings-page-list");
+    gtk_list_box_set_selection_mode(ui->page_list, GTK_SELECTION_BROWSE);
+    g_signal_connect(ui->page_list, "row-selected", G_CALLBACK(on_settings_page_selected), ui);
+    gsize page_count = 0;
+    const SettingsPageInfo *pages = settings_index_pages(&page_count);
+    for (gsize i = 0; i < page_count; i++) {
+        GtkWidget *row = settings_sidebar_row_new(&pages[i]);
+        gtk_list_box_append(ui->page_list, row);
+        g_hash_table_insert(ui->page_rows, (gpointer)pages[i].id, row);
+    }
+    GtkWidget *page_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(page_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(page_scroll, TRUE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(page_scroll), GTK_WIDGET(ui->page_list));
+    gtk_box_append(GTK_BOX(sidebar), page_scroll);
+
+    ui->stack = gtk_stack_new();
+    gtk_widget_set_vexpand(ui->stack, TRUE);
+    gtk_widget_set_hexpand(ui->stack, TRUE);
+    for (gsize i = 0; i < page_count; i++) {
+        GtkWidget *content = settings_page_content(ui, pages[i].id);
+        GtkWidget *page = settings_page_shell(pages[i].id, content);
+        gtk_stack_add_named(GTK_STACK(ui->stack), page, pages[i].id);
+    }
+    gtk_stack_add_named(GTK_STACK(ui->stack), build_search_results_page(ui), "search-results");
+
+    gtk_box_append(GTK_BOX(body), sidebar);
+    gtk_box_append(GTK_BOX(body), ui->stack);
+    gtk_box_append(GTK_BOX(outer), body);
+
+    GtkWidget *footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(footer, "settings-footer");
+    GtkWidget *hint = gtk_label_new("Changes are saved as soon as you change them.");
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+    gtk_widget_set_hexpand(hint, TRUE);
+    gtk_widget_add_css_class(hint, "hint");
     GtkWidget *close = gtk_button_new_with_label("Close");
-    gtk_widget_set_halign(close, GTK_ALIGN_END);
-    gtk_widget_set_margin_top(close, 8);
-    gtk_widget_set_margin_bottom(close, 12);
-    gtk_widget_set_margin_end(close, 12);
     g_signal_connect(close, "clicked", G_CALLBACK(on_settings_close_clicked), app);
-    gtk_box_append(GTK_BOX(outer), close);
+    gtk_box_append(GTK_BOX(footer), hint);
+    gtk_box_append(GTK_BOX(footer), close);
+    gtk_box_append(GTK_BOX(outer), footer);
 
     gtk_window_set_child(GTK_WINDOW(dlg), outer);
     settings_ui_refresh(ui);
     settings_sites_refresh(ui);
+    settings_show_page(ui, start);
     gtk_window_present(GTK_WINDOW(dlg));
+    gtk_widget_grab_focus(ui->search_entry);
+}
+
+static void open_settings(App *app) {
+    open_settings_on(app, "general");
 }
 
 // ── session: save and restore ───────────────────────────────────────────────
@@ -10226,6 +10773,11 @@ static void apply_theme(App *app) {
     gtk_widget_remove_css_class(app->window, "light");
     gtk_widget_remove_css_class(app->window, "dark");
     gtk_widget_add_css_class(app->window, dark ? "dark" : "light");
+    if (app->settings_window != NULL) {
+        gtk_widget_remove_css_class(app->settings_window, "light");
+        gtk_widget_remove_css_class(app->settings_window, "dark");
+        gtk_widget_add_css_class(app->settings_window, dark ? "dark" : "light");
+    }
     menu_refresh(app);
 }
 

@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include <glib/gstdio.h>
+#include <gio/gio.h>
 
 // ── key names ───────────────────────────────────────────────────────────────
 
@@ -488,6 +489,43 @@ const ShortcutSpec *shortcuts_lookup(const Shortcuts *shortcuts, KeyCombo combo)
     return NULL;
 }
 
+static void shortcuts_apply_file(Shortcuts *shortcuts, GKeyFile *file) {
+    char *peek = g_key_file_get_string(file, "general", "peek-modifier", NULL);
+    if (peek != NULL) {
+        shortcuts->peek = shortcuts_peek_modifier_from_name(peek);
+        g_free(peek);
+    }
+    GError *e = NULL;
+    gboolean on_ctrl = g_key_file_get_boolean(file, "general", "space-numbers-on-ctrl", &e);
+    if (e != NULL) g_error_free(e);
+    else shortcuts->space_numbers_ctrl = on_ctrl;
+
+    gsize n = 0;
+    char **keys = g_key_file_get_keys(file, "shortcuts", &n, NULL);
+    for (gsize i = 0; keys != NULL && i < n; i++) {
+        const ShortcutSpec *spec = shortcuts_spec_find(keys[i]);
+        if (spec == NULL) continue; // an action that no longer exists
+        char *value = g_key_file_get_string(file, "shortcuts", keys[i], NULL);
+        if (value == NULL) continue;
+        g_strstrip(value);
+        KeyCombo combo = {0};
+        if (value[0] == '\0' || g_ascii_strcasecmp(value, "none") == 0) {
+            // Cleared on purpose: only kept when the default is not empty anyway.
+            KeyCombo base = shortcuts_default_combo(shortcuts, spec);
+            if (!keycombo_empty(base)) {
+                KeyCombo *stored = g_new0(KeyCombo, 1);
+                g_hash_table_insert(shortcuts->overrides, g_strdup(spec->id), stored);
+            }
+        } else if (keycombo_parse(value, &combo) && keycombo_usable(combo)) {
+            KeyCombo *stored = g_new0(KeyCombo, 1);
+            *stored = combo;
+            g_hash_table_insert(shortcuts->overrides, g_strdup(spec->id), stored);
+        }
+        g_free(value);
+    }
+    g_strfreev(keys);
+}
+
 Shortcuts *shortcuts_open(const char *path) {
     Shortcuts *shortcuts = g_new0(Shortcuts, 1);
     shortcuts->path = g_strdup(path);
@@ -498,40 +536,7 @@ Shortcuts *shortcuts_open(const char *path) {
     GKeyFile *file = g_key_file_new();
     GError *error = NULL;
     if (path != NULL && g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, &error)) {
-        char *peek = g_key_file_get_string(file, "general", "peek-modifier", NULL);
-        if (peek != NULL) {
-            shortcuts->peek = shortcuts_peek_modifier_from_name(peek);
-            g_free(peek);
-        }
-        GError *e = NULL;
-        gboolean on_ctrl = g_key_file_get_boolean(file, "general", "space-numbers-on-ctrl", &e);
-        if (e != NULL) g_error_free(e);
-        else shortcuts->space_numbers_ctrl = on_ctrl;
-
-        gsize n = 0;
-        char **keys = g_key_file_get_keys(file, "shortcuts", &n, NULL);
-        for (gsize i = 0; keys != NULL && i < n; i++) {
-            const ShortcutSpec *spec = shortcuts_spec_find(keys[i]);
-            if (spec == NULL) continue; // an action that no longer exists
-            char *value = g_key_file_get_string(file, "shortcuts", keys[i], NULL);
-            if (value == NULL) continue;
-            g_strstrip(value);
-            KeyCombo combo = {0};
-            if (value[0] == '\0' || g_ascii_strcasecmp(value, "none") == 0) {
-                // Cleared on purpose: only kept when the default is not empty anyway.
-                KeyCombo base = shortcuts_default_combo(shortcuts, spec);
-                if (!keycombo_empty(base)) {
-                    KeyCombo *stored = g_new0(KeyCombo, 1);
-                    g_hash_table_insert(shortcuts->overrides, g_strdup(spec->id), stored);
-                }
-            } else if (keycombo_parse(value, &combo) && keycombo_usable(combo)) {
-                KeyCombo *stored = g_new0(KeyCombo, 1);
-                *stored = combo;
-                g_hash_table_insert(shortcuts->overrides, g_strdup(spec->id), stored);
-            }
-            g_free(value);
-        }
-        g_strfreev(keys);
+        shortcuts_apply_file(shortcuts, file);
     }
     if (error != NULL) g_error_free(error);
     g_key_file_free(file);
@@ -545,10 +550,8 @@ void shortcuts_free(Shortcuts *shortcuts) {
     g_free(shortcuts);
 }
 
-void shortcuts_save(Shortcuts *shortcuts) {
-    if (shortcuts == NULL || shortcuts->path == NULL) return;
+static void shortcuts_fill_file(const Shortcuts *shortcuts, GKeyFile *file) {
     ensure_specs();
-    GKeyFile *file = g_key_file_new();
     g_key_file_set_string(file, "general", "peek-modifier", shortcuts_peek_modifier_name(shortcuts->peek));
     g_key_file_set_boolean(file, "general", "space-numbers-on-ctrl", shortcuts->space_numbers_ctrl);
 
@@ -566,6 +569,49 @@ void shortcuts_save(Shortcuts *shortcuts) {
             g_free(text);
         }
     }
+}
+
+char *shortcuts_export_data(const Shortcuts *shortcuts, gsize *length) {
+    if (shortcuts == NULL) return NULL;
+    GKeyFile *file = g_key_file_new();
+    shortcuts_fill_file(shortcuts, file);
+    gsize len = 0;
+    char *data = g_key_file_to_data(file, &len, NULL);
+    g_key_file_free(file);
+    if (length != NULL) *length = len;
+    return data;
+}
+
+gboolean shortcuts_import_data(Shortcuts *shortcuts, const char *data, gsize length,
+                               GError **error) {
+    if (shortcuts == NULL) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "No shortcuts to import into.");
+        return FALSE;
+    }
+    GKeyFile *file = g_key_file_new();
+    if (!g_key_file_load_from_data(file, data, length, G_KEY_FILE_NONE, error)) {
+        g_key_file_free(file);
+        return FALSE;
+    }
+    if (!g_key_file_has_group(file, "general") && !g_key_file_has_group(file, "shortcuts")) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "Not a Search shortcuts file.");
+        g_key_file_free(file);
+        return FALSE;
+    }
+    g_hash_table_remove_all(shortcuts->overrides);
+    shortcuts->peek = PEEK_SHIFT;
+    shortcuts->space_numbers_ctrl = FALSE;
+    shortcuts_apply_file(shortcuts, file);
+    g_key_file_free(file);
+    return TRUE;
+}
+
+void shortcuts_save(Shortcuts *shortcuts) {
+    if (shortcuts == NULL || shortcuts->path == NULL) return;
+    GKeyFile *file = g_key_file_new();
+    shortcuts_fill_file(shortcuts, file);
     gsize len = 0;
     char *data = g_key_file_to_data(file, &len, NULL);
     char *dir = g_path_get_dirname(shortcuts->path);

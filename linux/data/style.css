@@ -185,6 +185,42 @@ row.tab-row:hover .tab-close, row.tab-row.active:hover .tab-close { opacity: 1; 
 .settings-row label.heading { font-size: 13px; font-weight: 600; }
 .settings-row label.hint { font-size: 11px; opacity: 0.65; }
 
+/* Settings sidebar, search and page headers */
+.settings-window { background-color: #ffffff; color: #171717; }
+.settings-window.dark { background-color: #1c1c1c; color: #ededed; }
+.settings-sidebar { padding: 12px 0; }
+.settings-sidebar { background-color: #fafafa; border-right: 1px solid #e8e8e8; }
+.dark .settings-sidebar { background-color: #181818; border-right: 1px solid #333333; }
+.dark .settings-sidebar-title { color: #ededed; }
+.dark .settings-row label.heading { color: #ededed; }
+.dark .settings-page-title, .dark .settings-search-title { color: #ededed; }
+.settings-search { margin: 0 10px 8px 10px; min-height: 32px; }
+.dark .settings-search { background-color: #262626; color: #ededed; border-color: #333333; }
+.settings-page-list { background-color: transparent; }
+.settings-page-list row { padding: 0; margin: 2px 8px; border-radius: 7px; }
+.settings-page-row { padding: 6px 8px; }
+.settings-page-list row:hover { background-color: #f0f0f0; }
+.dark .settings-page-list row:hover { background-color: #262626; }
+.settings-page-list row:selected { background-color: #e7e7e7; }
+.dark .settings-page-list row:selected { background-color: #303030; }
+.settings-sidebar-title { font-size: 13px; font-weight: 600; }
+.settings-sidebar-desc { font-size: 11px; opacity: 0.62; }
+.settings-page-header { padding: 16px 16px 0; }
+.settings-page-title { font-size: 17px; font-weight: 700; }
+.settings-page-desc { font-size: 12px; opacity: 0.65; }
+.settings-footer { padding: 10px 14px; border-top: 1px solid #e8e8e8; }
+.dark .settings-footer { border-top: 1px solid #333333; }
+.settings-footer label.hint { font-size: 11px; opacity: 0.65; }
+.settings-search-result {
+  padding: 8px 10px; border-radius: 8px; border-width: 1px; border-style: solid;
+  box-shadow: none; background-color: #ffffff; border-color: #e8e8e8;
+}
+.settings-search-result:hover { background-color: #f6f6f6; }
+.dark .settings-search-result { background-color: #262626; border-color: #333333; }
+.dark .settings-search-result:hover { background-color: #303030; }
+.settings-search-title { font-size: 13px; font-weight: 600; }
+.settings-search-page { font-size: 11px; opacity: 0.65; }
+
 /* Downloads in the panel */
 .download-progress { font-size: 11px; opacity: 0.65; }
 .panel-actions { padding: 0 14px 8px; }
