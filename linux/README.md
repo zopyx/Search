@@ -60,6 +60,33 @@ so the frame is rebuilt in GTK.
   extra resource file); its title activates the tab and its **Play/Pause** and
   **Mute/Unmute** buttons talk back to the page's media elements over
   JavaScript. Hidden while the sidebar is folded to icons or hidden.
+- **Picture-in-Picture** (`Ctrl+Shift+P`, View › **Float Video (Picture in
+  Picture)**): lifts the active tab's `<video>` (or its `<audio>` when there is
+  no video) into a small floating GTK 4 window that stays above other windows
+  (on X11 via `_NET_WM_STATE_ABOVE`; on Wayland the transient parent keeps it
+  with the browser). `data/pip.js` detects the active media and reports title,
+  host, playing/muted, time, duration and the video's rect over the
+  `searchpip` message handler; while the window is open it also streams about
+  8 fps of the video as base64 RGBA canvas frames. The window shows the live
+  frames with **Play/Pause**, **Mute/Unmute**, a seek slider with time,
+  **Back to Tab** and **Close**; audio-only media shows a ♪ placeholder with
+  the same controls, and a YouTube ad with a Skip Ad button adds **Skip Ad**.
+  A cross-origin video taints the canvas, so the window then falls back to
+  cropping a WebKit snapshot of the video's rect, and to a control-only
+  placeholder ("controls still work") when even that snapshot is blank. The
+  page never leaves its tab, so the playback position is kept. So that the
+  video frames can be read into a canvas, Search starts WebKitGTK with its CPU
+  video sink (`WEBKIT_GST_DISABLE_GL_SINK=1`); set `SEARCH_GL_VIDEO_SINK=1` to
+  keep the GL sink and use the snapshot/control fallbacks instead.
+- **Media keys / MPRIS**: `org.mpris.MediaPlayer2.search` on the session bus
+  (GDBus, no extra dependency) exposes PlaybackStatus, Metadata, Position,
+  Volume, CanSeek and forwards Play, Pause, PlayPause, Stop, Next, Previous,
+  Seek, SetPosition and OpenUri to the playing tab's page script, so desktop
+  shells' media keys and media widgets control the playing tab. Skipped when
+  there is no session bus (headless runs).
+- **Video fullscreen**: an HTML5 `requestFullscreen()` on a video (or its
+  native fullscreen button) fullscreens the window, hides the sidebar and
+  bars, and restores them when the page leaves fullscreen (Escape).
 - **Spaces**: chips at the top of the column, each its own set of tabs. `+`
   adds one, right-click a chip to rename or delete it. Every space keeps its
   tabs across restarts.
@@ -636,15 +663,16 @@ Settings › Keyboard & Mouse › Shortcuts (stored in
 | `Ctrl+P` | Print |
 | `F10` / `Alt` | Open the main menu |
 | `F11` | Full screen |
+| `Ctrl+Shift+P` | Float Video (Picture in Picture) |
 | `Ctrl+,` | Settings |
 | `Ctrl+Q` | Quit |
 
 The Edit entries (`Ctrl+Z/X/C/V/A`, `Ctrl+Shift+Z`, `Ctrl+Alt+Shift+V` for
 paste-and-match-style) stand aside while the caret is in a text field, as in
-the Mac app. The Mac's `⇧⌘P` (float video) and `⌘D` duplicate-tab have no
-Linux counterpart yet — floating video is still to port, the password manager
-is in Settings › Passwords, and Duplicate Tab here is `Ctrl+Shift+D` because
-`Ctrl+D` bookmarks the page.
+the Mac app. The Mac's `⇧⌘P` (float video) is `Ctrl+Shift+P` here. `⌘D`
+duplicate-tab has no Linux equivalent key — Duplicate Tab is `Ctrl+Shift+D`
+because `Ctrl+D` bookmarks the page; the password manager is in Settings ›
+Passwords.
 
 ## Building
 
@@ -658,6 +686,7 @@ make               # ./search.bin, started by ./search
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
 ./tests/ui_sidebar_xvfb.sh     # sidebar/tabs layout UI test (display :66)
 ./tests/ui_themes_xvfb.sh      # optional Xvfb UI test (new-tab backgrounds/darken, display :65)
+./tests/ui_pip_xvfb.sh         # Picture-in-Picture, MPRIS and video fullscreen UI test (display :61)
 ./search           # start it
 ```
 
@@ -691,6 +720,17 @@ context menu with `/tmp/xdo/usr/bin/xdotool` and checks the translated page,
 status bar, **Show Original** and the failure message; it never uses the
 external network. tesseract, ImageMagick and python3 are used for the
 checks.
+
+`tests/ui_pip_xvfb.sh` runs under `Xvfb :61` (`UI_DISPLAY` overrides) inside a
+private `dbus-run-session` so `org.mpris.MediaPlayer2.search` can be queried.
+It serves `tests/pip_test_page.html` and `tests/pip_test_audio.html` through
+`tests/range_server.py` (WebKitGTK needs HTTP Range for video), clicks the page
+to start playback, opens the float with `Ctrl+Shift+P`, and checks the X11
+`_NET_WM_STATE_ABOVE` property, live frame colour and motion, OCR'd title and
+buttons, Pause/Play, Mute/Unmute, the seek slider, MPRIS
+PlaybackStatus/Metadata/Position/SetPosition/PlayPause, Back to Tab, Close,
+HTML5 video fullscreen (sidebar hidden and restored with Escape) and the
+audio-only float. Set `EVIDENCE_DIR=…` to keep the screenshots and app log.
 
 `tests/ui_sidebar_xvfb.sh` runs under `Xvfb :66` (`UI_DISPLAY` overrides) with
 local test pages (one with an `<audio>` element) and checks the sidebar
@@ -735,6 +775,8 @@ WebKit libraries to the helpers.
 | `src/archive.c` | ZIP/TAR(.gz) listing and safe extraction (path safety, CRC, symlink refusal) |
 | `src/textfile.c` | Local text decoding and encoding detection / binary sniff |
 | `src/docview.c` | HTML pages for Markdown preview/editor, text viewer, archive list, errors |
+| `src/pip.c` | Picture-in-Picture helpers: media command JS (locale-safe numbers), RGBA frame decoding, snapshot crop/blank checks, host rules, MPRIS helpers |
+| `data/pip.js` | Page-side active media detection, `searchpip` state/frame bridge, play/pause/mute/seek, YouTube skip-ad and next/previous |
 | `src/menu.c` | The main menu table: entries, keys, enable/tick rules, `GMenuModel` |
 | `src/address.c` | Typed text → URL or search (`Address.swift`, `Engine.swift`), IDN hosts to punycode |
 | `src/omnibox.c` | Keywords, fuzzy matching, e-mail typo correction, Clean Link, IDN display, address bar commands |
@@ -780,7 +822,7 @@ WebKit libraries to the helpers.
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_settings_index.c`, `test_settings_transfer.c`, `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_settings_index.c`, `test_settings_transfer.c`, `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
 
 ## Still to port
 
@@ -796,8 +838,15 @@ WebKit libraries to the helpers.
   bar are not ported; the Developer Mode setting and per-site state are.
 - Space swipe/wheel gestures and window restore with saved geometry for
   multiple windows (only the owning window's session is restored).
-- Picture-in-picture; theme wallpapers; separate sticker packs (the bundled
-  CSS murals cover the new-tab background presets).
+- macOS system Picture-in-Picture / Meet PiP: replaced by the float window
+  above (the Mac's own float and a page's native video panel are the same
+  feature here). On Wayland there is no always-on-top protocol, so the float
+  stays with the browser window via its transient parent; YouTube skip-ad is
+  offered when the page exposes its Skip Ad button, and SoundCloud audio ads
+  are blocked by `data/adblock-media.txt` (the existing YouTube/SoundCloud
+  network and cosmetic rules cover the ad requests and slots). Theme
+  wallpapers; separate sticker packs (the bundled CSS murals cover the
+  new-tab background presets).
 - Settings and spaces as internal pages (Settings is a dialog, spaces are
   chips in the column).
 - Extensions (WebKitGTK has no extension model like Safari's), iCloud sync,

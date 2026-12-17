@@ -65,6 +65,7 @@ static const MenuItem menu_table[] = {
     { MENU_VIEW, "developer-mode", "Developer Mode", "<Control><Alt><Shift>i", MENU_ITEM_CHECK, NULL },
     { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_VIEW, "full-screen", "Full Screen", "F11", MENU_ITEM_CHECK, NULL },
+    { MENU_VIEW, "float-video", "Float Video (Picture in Picture)", "<Control><Shift>p", MENU_ITEM_CHECK, NULL },
     { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_VIEW, "block-ads", "Block Trackers and Ads", NULL, MENU_ITEM_CHECK, NULL },
     { MENU_VIEW, "restore-session", "Restore Tabs and Spaces", NULL, MENU_ITEM_CHECK, NULL },
@@ -227,6 +228,7 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
         strcmp(a, "reload") == 0)
         return ctx->has_tab;
     if (strcmp(a, "reload-origin") == 0) return is_web(ctx);
+    if (strcmp(a, "float-video") == 0) return is_web(ctx) && (ctx->has_media || ctx->floating);
     if (strcmp(a, "split-view") == 0) return ctx->tab_count >= 2;
     if (strcmp(a, "separate-split") == 0) return ctx->in_split;
     if (strcmp(a, "focus-left-pane") == 0 || strcmp(a, "focus-right-pane") == 0 ||
@@ -251,6 +253,7 @@ gboolean menu_item_checked(const MenuItem *item, const MenuContext *ctx) {
     if (strcmp(a, "block-ads") == 0) return ctx->block_ads;
     if (strcmp(a, "restore-session") == 0) return ctx->restore_session;
     if (strcmp(a, "full-screen") == 0) return ctx->full_screen;
+    if (strcmp(a, "float-video") == 0) return ctx->floating;
     if (strcmp(a, "reader") == 0) return ctx->reader;
     if (strcmp(a, "auto-scroll") == 0) return ctx->autoscroll;
     if (strcmp(a, "page-outline") == 0) return ctx->panel_outline;

@@ -35,11 +35,13 @@
 #include "archive.h"
 #include "textfile.h"
 #include "docview.h"
+#include "pip.h"
 
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
 #include <libsoup/soup.h>
 #include <glib/gstdio.h>
+#include <gmodule.h>
 
 #include <math.h>
 #include <stdio.h>
@@ -137,6 +139,25 @@ typedef struct {
     gboolean media_playing;
     gboolean media_muted;
     char *media_title;
+    // Detailed media state from data/pip.js (floating window and MPRIS).
+    gboolean pip_playing;
+    gboolean pip_muted;
+    gboolean pip_has_video;
+    gboolean pip_ad;
+    gboolean pip_youtube;
+    gboolean pip_soundcloud;
+    gboolean pip_canvas;       // page lets a canvas read the video (not tainted)
+    gboolean pip_state_valid;
+    double pip_time;
+    double pip_duration;
+    double pip_volume;
+    double pip_rect_x;
+    double pip_rect_y;
+    double pip_rect_w;
+    double pip_rect_h;
+    double pip_vw;
+    double pip_vh;
+    char *pip_host;            // host of the reported media page (owned)
     enum DocMode doc_mode; // built-in document view active in this tab, if any
     char *doc_path;        // local file being viewed/edited/extracted
     char *doc_uri;         // source URI (base URL for the document page)
@@ -223,6 +244,41 @@ struct App {
     GtkWidget *bookmarks_button;  // configurable sidebar buttons
     GtkWidget *media_panel;       // "What's playing" at the sidebar foot
     GtkWidget *media_rows;
+
+    // Picture-in-Picture: the floating media window and its controls.
+    GtkWidget *pip_window;
+    GtkWidget *pip_picture;
+    GtkWidget *pip_placeholder;
+    GtkWidget *pip_title;
+    GtkWidget *pip_host;
+    GtkWidget *pip_time;
+    GtkWidget *pip_scale;
+    GtkWidget *pip_play;
+    GtkWidget *pip_mute;
+    GtkWidget *pip_skip;
+    GtkWidget *pip_back;
+    GtkWidget *pip_close;
+    Tab *pip_tab;              // tab the floating window belongs to
+    guint pip_gen;             // bumps to discard frames of a closed window
+    guint pip_snapshot_source;
+    gboolean pip_snapshot_pending;
+    gboolean pip_scale_updating;
+    gboolean pip_had_frame;
+    gboolean pip_preview_failed;
+    gint64 pip_last_frame_us;
+    char *pip_js;              // data/pip.js
+
+    // HTML5 video fullscreen (webkit fullscreen request from the page).
+    gboolean video_fullscreen;
+    gboolean video_fs_sidebar;
+    gboolean video_fs_top_strip;
+    gboolean video_fs_bookmarks;
+
+    // MPRIS (org.mpris.MediaPlayer2.search), exposed for media keys.
+    gboolean mpris_ready;
+    guint mpris_bus_id;
+    guint mpris_player_reg;
+    guint mpris_root_reg;
     GtkWidget *top_strip;         // layout: tabs across the top
     GtkWidget *top_tabs_box;
     GtkWidget *back_button;
@@ -509,6 +565,16 @@ static void rebuild_top_tabs(App *app);
 static void update_top_nav(App *app);
 static void rebuild_media_panel(App *app);
 static void on_media_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
+static void on_pip_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
+static void pip_open(App *app, Tab *tab);
+static void pip_close(App *app, gboolean return_to_tab);
+static void pip_toggle(App *app);
+static void pip_refresh_ui(App *app);
+static void pip_send_command(Tab *tab, PipCommand cmd, double value, gboolean has_value);
+static void mpris_setup(App *app);
+static void mpris_update(App *app);
+static gboolean on_video_enter_fullscreen(WebKitWebView *view, gpointer data);
+static gboolean on_video_leave_fullscreen(WebKitWebView *view, gpointer data);
 static void open_shortcuts(App *app);
 static void separate_split(App *app, Tab *tab);
 static void cycle_tab(App *app, int delta);
@@ -1030,6 +1096,13 @@ static void on_view_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpo
         const char *started = webkit_web_view_get_uri(view);
         if (started != NULL && started[0] != '\0')
             tab->newtab = g_strcmp0(started, "search://newtab") == 0;
+        if (app->pip_tab == tab) pip_close(app, FALSE);
+        tab->pip_state_valid = FALSE;
+        tab->pip_playing = FALSE;
+        tab->pip_ad = FALSE;
+        tab->pip_canvas = FALSE;
+        tab->pip_has_video = FALSE;
+        g_clear_pointer(&tab->pip_host, g_free);
         tab->reader = FALSE;
         tab->autoscroll = FALSE;
         tab->scroll_x = 0;
@@ -1147,6 +1220,7 @@ static void close_tab(App *app, Tab *tab) {
     if (privacy_push_closed_tab(tab->is_private, tab_url(tab))) push_closed(app, tab_url(tab), tab->name);
     Tab *replacement = NULL;
     if (tab->split_id != 0) split_on_tab_closed(app, tab, &replacement);
+    if (app->pip_tab == tab) pip_close(app, FALSE);
 
     tab_free_memory_state(tab);
     if (app->tabstates != NULL && tab->state_id) tabstate_remove(app->tabstates, (int)tab->state_id);
@@ -1183,6 +1257,7 @@ static void close_tab(App *app, Tab *tab) {
     g_free(tab->adblock_host);
     g_free(tab->translate_target);
     g_free(tab->media_title);
+    g_free(tab->pip_host);
     g_free(tab->doc_path);
     g_free(tab->doc_uri);
     g_free(tab);
@@ -1589,6 +1664,13 @@ static void install_content_scripts(App *app, Tab *tab) {
                                WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
     webkit_user_content_manager_add_script(manager, media_script);
     webkit_user_script_unref(media_script);
+    if (app->pip_js != NULL) {
+        WebKitUserScript *pip_script =
+            webkit_user_script_new(app->pip_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                   WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
+        webkit_user_content_manager_add_script(manager, pip_script);
+        webkit_user_script_unref(pip_script);
+    }
     if (app->login_js != NULL && privacy_offer_passwords(tab->is_private)) {
         WebKitUserScript *login_script =
             webkit_user_script_new(app->login_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
@@ -1757,6 +1839,8 @@ static void tab_setup_view(App *app, Tab *tab, gboolean is_private, WebKitNetwor
     g_signal_connect(tab->view, "permission-request", G_CALLBACK(on_permission_request), tab);
     g_signal_connect(tab->view, "context-menu", G_CALLBACK(on_context_menu), tab);
     g_signal_connect(tab->view, "decide-policy", G_CALLBACK(on_view_decide_policy), tab);
+    g_signal_connect(tab->view, "enter-fullscreen", G_CALLBACK(on_video_enter_fullscreen), tab);
+    g_signal_connect(tab->view, "leave-fullscreen", G_CALLBACK(on_video_leave_fullscreen), tab);
     GtkEventController *focus = gtk_event_controller_focus_new();
     g_signal_connect(focus, "enter", G_CALLBACK(on_view_focus_enter), tab);
     gtk_widget_add_controller(tab->view, focus);
@@ -1771,6 +1855,8 @@ static void tab_setup_view(App *app, Tab *tab, gboolean is_private, WebKitNetwor
     webkit_user_content_manager_register_script_message_handler(manager, "searchautofill", NULL);
     g_signal_connect(manager, "script-message-received::searchmedia", G_CALLBACK(on_media_message), tab);
     webkit_user_content_manager_register_script_message_handler(manager, "searchmedia", NULL);
+    g_signal_connect(manager, "script-message-received::searchpip", G_CALLBACK(on_pip_message), tab);
+    webkit_user_content_manager_register_script_message_handler(manager, "searchpip", NULL);
     g_signal_connect(manager, "script-message-received::searchscroll", G_CALLBACK(on_scroll_message), tab);
     webkit_user_content_manager_register_script_message_handler(manager, "searchscroll", NULL);
     g_signal_connect(manager, "script-message-received::searchautoscroll",
@@ -3016,6 +3102,7 @@ static void free_space_tabs(App *app, Space *space) {
         if (tab->network_session != NULL) g_object_unref(tab->network_session);
         g_free(tab->adblock_host);
         g_free(tab->translate_target);
+        g_free(tab->pip_host);
         g_free(tab);
         if (view != NULL) g_object_unref(view);
         g_object_unref(row);
@@ -14378,6 +14465,8 @@ static void menu_fill_context(App *app, MenuContext *ctx) {
     ctx->developer_mode = app->devmode != NULL &&
                           devmode_is_on(app->devmode, uri, app->settings->developer_local);
     ctx->full_screen = gtk_window_is_fullscreen(GTK_WINDOW(app->window));
+    ctx->has_media = tab != NULL && (tab->media_active || tab->pip_state_valid);
+    ctx->floating = app->pip_window != NULL && app->pip_tab == tab;
     gboolean panel = gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer));
     ctx->panel_bookmarks = panel && app->panel_mode == PANEL_BOOKMARKS;
     ctx->panel_history = panel && app->panel_mode == PANEL_HISTORY;
@@ -14528,6 +14617,1011 @@ static void rebuild_media_panel(App *app) {
         }
     }
     gtk_widget_set_visible(app->media_panel, any && !app->settings->sidebar_icons_only);
+}
+
+// ── Picture in Picture: floating media window, page bridge, MPRIS ─────────
+//
+// The page's data/pip.js reports the active media and, while the window is
+// open, sends ~8 fps of the video as RGBA canvas frames over "searchpip".
+// Frames are shown in a small always-on-top GTK window. When a cross-origin
+// video taints the canvas, the app falls back to cropping a WebKit snapshot
+// of the video's rect (and to a control-only view when that snapshot is
+// blank). Audio-only media gets the same window with title, play/pause,
+// mute and seek. The web view never leaves its tab, so playback position is
+// kept by construction.
+
+static double jsc_double_prop(JSCValue *obj, const char *name, double fallback) {
+    JSCValue *v = jsc_value_object_get_property(obj, name);
+    if (v == NULL) return fallback;
+    double d = fallback;
+    if (jsc_value_is_number(v)) d = jsc_value_to_double(v);
+    g_object_unref(v);
+    return d;
+}
+
+static gboolean pip_tab_has_media(Tab *tab) {
+    return tab != NULL && (tab->media_active || tab->pip_state_valid);
+}
+
+static gboolean pip_tab_playing(Tab *tab) {
+    if (tab == NULL) return FALSE;
+    return tab->pip_state_valid ? tab->pip_playing : tab->media_playing;
+}
+
+// Best-effort always-on-top on X11. GTK 4 dropped gtk_window_set_keep_above;
+// on X11 the _NET_WM_STATE_ABOVE atom is set directly and announced to the
+// window manager with a ClientMessage. Wayland has no protocol for it, where
+// the transient parent still keeps the float with the browser window.
+static void pip_x11_above(GtkWidget *win) {
+    if (win == NULL || !GTK_IS_NATIVE(win)) return;
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(win));
+    if (surface == NULL) return;
+    GdkDisplay *display = gdk_surface_get_display(surface);
+    if (display == NULL) return;
+    GType x11_type = g_type_from_name("GdkX11Display");
+    if (x11_type == 0 || !g_type_is_a(G_OBJECT_TYPE(display), x11_type)) return;
+
+    static gpointer (*get_xid)(gpointer) = NULL;
+    static gboolean looked_up = FALSE;
+    if (!looked_up) {
+        looked_up = TRUE;
+        GModule *self = g_module_open(NULL, G_MODULE_BIND_LAZY);
+        if (self != NULL) {
+            union { gpointer fn; gpointer(*typed)(gpointer); } u;
+            if (g_module_symbol(self, "gdk_x11_surface_get_xid", &u.fn)) get_xid = u.typed;
+        }
+    }
+    if (get_xid == NULL) return;
+    unsigned long xid = (unsigned long)get_xid(surface);
+    if (xid == 0) return;
+
+    GModule *xlib = g_module_open("libX11.so.6", G_MODULE_BIND_LAZY);
+    if (xlib == NULL) return;
+    void *(*open_display)(const char *) = NULL;
+    unsigned long (*intern_atom)(void *, const char *, int) = NULL;
+    int (*change_property)(void *, unsigned long, unsigned long, unsigned long, int, int,
+                           const unsigned char *, int) = NULL;
+    int (*send_event)(void *, unsigned long, int, long, void *) = NULL;
+    unsigned long (*root_window)(void *) = NULL;
+    int (*flush)(void *) = NULL;
+    int (*close_display)(void *) = NULL;
+    gboolean ok = g_module_symbol(xlib, "XOpenDisplay", (gpointer *)&open_display) &&
+                  g_module_symbol(xlib, "XInternAtom", (gpointer *)&intern_atom) &&
+                  g_module_symbol(xlib, "XChangeProperty", (gpointer *)&change_property) &&
+                  g_module_symbol(xlib, "XSendEvent", (gpointer *)&send_event) &&
+                  g_module_symbol(xlib, "XDefaultRootWindow", (gpointer *)&root_window) &&
+                  g_module_symbol(xlib, "XFlush", (gpointer *)&flush) &&
+                  g_module_symbol(xlib, "XCloseDisplay", (gpointer *)&close_display);
+    if (!ok) return;
+    void *dpy = open_display(NULL);
+    if (dpy == NULL) return;
+    unsigned long state_atom = intern_atom(dpy, "_NET_WM_STATE", 0);
+    unsigned long above_atom = intern_atom(dpy, "_NET_WM_STATE_ABOVE", 0);
+    if (state_atom != 0 && above_atom != 0) {
+        // ClientMessage: _NET_WM_STATE_ADD for this window.
+        struct {
+            int type;
+            unsigned long serial;
+            int send_event;
+            void *display;
+            unsigned long window;
+            unsigned long message_type;
+            int format;
+            long data[5];
+        } ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = 33; // ClientMessage
+        ev.display = dpy;
+        ev.window = xid;
+        ev.message_type = state_atom;
+        ev.format = 32;
+        ev.data[0] = 1; // _NET_WM_STATE_ADD
+        ev.data[1] = (long)above_atom;
+        ev.data[2] = 0;
+        ev.data[3] = 1; // source indication: normal app
+        unsigned long root = root_window(dpy);
+        send_event(dpy, root, 0, 0x180000L, &ev);
+        // Also set the property itself, so a window manager without EWMH
+        // (and tools like xprop) see the state.
+        change_property(dpy, xid, state_atom, 4 /* XA_ATOM */, 32, 0,
+                        (const unsigned char *)&above_atom, 1);
+    }
+    flush(dpy);
+    close_display(dpy);
+}
+
+static void on_pip_window_map(GtkWidget *widget, gpointer data) {
+    (void)data;
+    pip_x11_above(widget);
+}
+
+static void pip_close(App *app, gboolean return_to_tab);
+
+static void pip_send_command(Tab *tab, PipCommand cmd, double value, gboolean has_value) {
+    if (tab == NULL || tab->view == NULL || !WEBKIT_IS_WEB_VIEW(tab->view)) return;
+    char *js = pip_js_command(cmd, value, has_value);
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), js, -1, NULL, NULL, NULL, NULL, NULL);
+    g_free(js);
+}
+
+static void pip_refresh_ui(App *app) {
+    if (app == NULL || app->pip_window == NULL || app->pip_tab == NULL) return;
+    Tab *tab = app->pip_tab;
+    if (tab->view == NULL) {
+        pip_close(app, FALSE);
+        return;
+    }
+    const char *title = tab->media_title && tab->media_title[0] ? tab->media_title
+                        : (tab->name && tab->name[0] ? tab->name : "Media");
+    if (app->pip_title != NULL) gtk_label_set_text(GTK_LABEL(app->pip_title), title);
+    if (app->pip_host != NULL) {
+        const char *host = tab->pip_host != NULL ? tab->pip_host : "";
+        gtk_label_set_text(GTK_LABEL(app->pip_host), host);
+    }
+    if (app->pip_play != NULL)
+        gtk_button_set_label(GTK_BUTTON(app->pip_play), pip_tab_playing(tab) ? "Pause" : "Play");
+    if (app->pip_mute != NULL)
+        gtk_button_set_label(GTK_BUTTON(app->pip_mute),
+                             (tab->pip_state_valid ? tab->pip_muted : tab->media_muted) ? "Unmute" : "Mute");
+    if (app->pip_skip != NULL)
+        gtk_widget_set_visible(app->pip_skip, tab->pip_ad && pip_host_supports_skip_ad(tab->pip_host));
+    if (app->pip_time != NULL) {
+        char *prog = pip_format_progress(tab->pip_time, tab->pip_duration > 0 ? tab->pip_duration : -1);
+        gtk_label_set_text(GTK_LABEL(app->pip_time), prog);
+        g_free(prog);
+    }
+    if (app->pip_scale != NULL) {
+        app->pip_scale_updating = TRUE;
+        double dur = tab->pip_duration;
+        if (dur > 0) {
+            gtk_range_set_range(GTK_RANGE(app->pip_scale), 0, dur);
+            double t = tab->pip_time;
+            if (t < 0) t = 0;
+            if (t > dur) t = dur;
+            gtk_range_set_value(GTK_RANGE(app->pip_scale), t);
+        } else {
+            gtk_range_set_range(GTK_RANGE(app->pip_scale), 0, 1);
+            gtk_range_set_value(GTK_RANGE(app->pip_scale), 0);
+        }
+        gtk_widget_set_sensitive(app->pip_scale, dur > 0);
+        app->pip_scale_updating = FALSE;
+    }
+    if (app->pip_placeholder != NULL && app->pip_picture != NULL) {
+        if (!tab->pip_has_video) {
+            gtk_label_set_text(GTK_LABEL(app->pip_placeholder),
+                               pip_tab_playing(tab) ? "\xe2\x99\xaa Audio playing" : "\xe2\x99\xaa Audio paused");
+            gtk_widget_set_visible(app->pip_placeholder, TRUE);
+            gtk_widget_set_visible(app->pip_picture, FALSE);
+        } else if (!app->pip_had_frame) {
+            gtk_label_set_text(GTK_LABEL(app->pip_placeholder),
+                               app->pip_preview_failed ? "Video preview unavailable \xe2\x80\x94 controls still work"
+                                                       : "Starting video\xe2\x80\xa6");
+            gtk_widget_set_visible(app->pip_placeholder, TRUE);
+            gtk_widget_set_visible(app->pip_picture, FALSE);
+        } else {
+            gtk_widget_set_visible(app->pip_placeholder, FALSE);
+            gtk_widget_set_visible(app->pip_picture, TRUE);
+        }
+    }
+}
+
+static void pip_show_frame(App *app, Tab *tab, const guint8 *rgba, int w, int h) {
+    if (app == NULL || tab == NULL || app->pip_window == NULL || app->pip_tab != tab) return;
+    if (rgba == NULL || w <= 0 || h <= 0) return;
+    GBytes *bytes = g_bytes_new(rgba, (gsize)w * (gsize)h * 4);
+    GdkTexture *tex = gdk_memory_texture_new(w, h, GDK_MEMORY_R8G8B8A8, bytes, (gsize)w * 4);
+    g_bytes_unref(bytes);
+    if (tex == NULL) return;
+    gtk_picture_set_paintable(GTK_PICTURE(app->pip_picture), GDK_PAINTABLE(tex));
+    g_object_unref(tex);
+    app->pip_had_frame = TRUE;
+    app->pip_preview_failed = FALSE;
+    app->pip_last_frame_us = g_get_monotonic_time();
+    gtk_widget_set_visible(app->pip_picture, TRUE);
+    gtk_widget_set_visible(app->pip_placeholder, FALSE);
+}
+
+typedef struct {
+    App *app;
+    guint gen;
+    guint state_id;
+} PipFrameCtx;
+
+static void on_pip_snapshot_ready(GObject *source_object, GAsyncResult *res, gpointer data) {
+    PipFrameCtx *ctx = data;
+    App *app = ctx->app;
+    GError *error = NULL;
+    GdkTexture *texture = webkit_web_view_get_snapshot_finish(WEBKIT_WEB_VIEW(source_object), res, &error);
+    if (error != NULL) g_error_free(error);
+    app->pip_snapshot_pending = FALSE;
+    Tab *tab = find_tab_by_state(app, ctx->state_id);
+    if (texture != NULL && tab != NULL && app->pip_tab == tab && app->pip_window != NULL &&
+        app->pip_gen == ctx->gen) {
+        int tw = gdk_texture_get_width(texture);
+        int th = gdk_texture_get_height(texture);
+        int cx = 0, cy = 0, cw = 0, ch = 0;
+        if (tw > 0 && th > 0 &&
+            pip_crop_rect(tab->pip_rect_x, tab->pip_rect_y, tab->pip_rect_w, tab->pip_rect_h,
+                          tab->pip_vw, tab->pip_vh, tw, th, &cx, &cy, &cw, &ch)) {
+            GdkTextureDownloader *dl = gdk_texture_downloader_new(texture);
+            gdk_texture_downloader_set_format(dl, GDK_MEMORY_R8G8B8A8);
+            gsize stride = 0;
+            GBytes *bytes = gdk_texture_downloader_download_bytes(dl, &stride);
+            gdk_texture_downloader_free(dl);
+            if (bytes != NULL) {
+                gsize n = 0;
+                const guint8 *raw = g_bytes_get_data(bytes, &n);
+                if (raw != NULL && stride >= (gsize)tw * 4 && (gsize)th * stride <= n) {
+                    guint8 *tight = NULL;
+                    const guint8 *src = raw;
+                    if (stride != (gsize)tw * 4) {
+                        tight = g_malloc((gsize)tw * 4 * (gsize)th);
+                        for (int row = 0; row < th; row++)
+                            memcpy(tight + (gsize)row * (gsize)tw * 4, raw + (gsize)row * stride,
+                                   (gsize)tw * 4);
+                        src = tight;
+                    }
+                    guint8 *crop = pip_crop_rgba(src, tw, th, cx, cy, cw, ch);
+                    if (crop != NULL && g_getenv("SEARCH_PIP_DEBUG") != NULL) {
+                        int mn = 255, mx = 0;
+                        for (int i = 0; i < cw * ch; i++) {
+                            for (int c = 0; c < 3; c++) {
+                                int v = crop[i * 4 + c];
+                                if (v < mn) mn = v;
+                                if (v > mx) mx = v;
+                            }
+                        }
+                        g_printerr("search: pip snapshot %dx%d from %dx%d range=%d dark=%d flat=%d\n",
+                                   cw, ch, tw, th, mx - mn, pip_rgba_is_dark(crop, cw, ch),
+                                   pip_rgba_is_flat(crop, cw, ch));
+                    }
+                    if (crop != NULL &&
+                        (pip_rgba_is_dark(crop, cw, ch) || pip_rgba_is_flat(crop, cw, ch) ||
+                         pip_rgba_is_blank(crop, cw, ch))) {
+                        g_free(crop);
+                        crop = NULL;
+                    }
+                    if (crop != NULL) {
+                        pip_show_frame(app, tab, crop, cw, ch);
+                        g_free(crop);
+                    } else if (!app->pip_had_frame) {
+                        app->pip_preview_failed = TRUE;
+                        pip_refresh_ui(app);
+                    }
+                    g_free(tight);
+                }
+                g_bytes_unref(bytes);
+            }
+        }
+    }
+    if (texture != NULL) g_object_unref(texture);
+    g_free(ctx);
+}
+
+static gboolean pip_snapshot_tick(gpointer data) {
+    App *app = data;
+    if (app->pip_window == NULL || app->pip_tab == NULL) {
+        app->pip_snapshot_source = 0;
+        return G_SOURCE_REMOVE;
+    }
+    Tab *tab = app->pip_tab;
+    if (tab->view == NULL || !WEBKIT_IS_WEB_VIEW(tab->view) || !tab->pip_has_video) return G_SOURCE_CONTINUE;
+    gint64 now = g_get_monotonic_time();
+    gboolean canvas_live = tab->pip_canvas && app->pip_had_frame &&
+                           (now - app->pip_last_frame_us) < 1500000;
+    if (!canvas_live && !app->pip_snapshot_pending &&
+        tab->pip_rect_w > 0 && tab->pip_rect_h > 0 && tab->pip_vw > 0 && tab->pip_vh > 0) {
+        app->pip_snapshot_pending = TRUE;
+        PipFrameCtx *ctx = g_new0(PipFrameCtx, 1);
+        ctx->app = app;
+        ctx->gen = app->pip_gen;
+        ctx->state_id = tab->state_id;
+        webkit_web_view_get_snapshot(WEBKIT_WEB_VIEW(tab->view), WEBKIT_SNAPSHOT_REGION_VISIBLE,
+                                     WEBKIT_SNAPSHOT_OPTIONS_NONE, NULL, on_pip_snapshot_ready, ctx);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void on_pip_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
+    (void)manager;
+    Tab *tab = data;
+    if (tab == NULL || tab->app == NULL || value == NULL || !jsc_value_is_object(value)) return;
+    App *app = tab->app;
+    char *type = jsc_string_prop(value, "type");
+    if (g_strcmp0(type, "frame") == 0) {
+        char *err = jsc_string_prop(value, "error");
+        if (err != NULL && err[0] != '\0') {
+            tab->pip_canvas = FALSE;
+            g_free(err);
+        } else {
+            g_free(err);
+            char *b64 = jsc_string_prop(value, "rgba");
+            int w = (int)jsc_double_prop(value, "w", 0);
+            int h = (int)jsc_double_prop(value, "h", 0);
+            gsize len = 0;
+            guint8 *rgba = pip_decode_rgba_frame(b64, w, h, &len);
+            if (rgba != NULL) {
+                if (g_getenv("SEARCH_PIP_DEBUG") != NULL) {
+                    int mn = 255, mx = 0;
+                    for (int i = 0; i < w * h; i++) {
+                        for (int c = 0; c < 3; c++) {
+                            int v = rgba[i * 4 + c];
+                            if (v < mn) mn = v;
+                            if (v > mx) mx = v;
+                        }
+                    }
+                    g_printerr("search: pip canvas %dx%d range=%d dark=%d flat=%d\n", w, h, mx - mn,
+                               pip_rgba_is_dark(rgba, w, h), pip_rgba_is_flat(rgba, w, h));
+                }
+                if (pip_rgba_is_dark(rgba, w, h)) {
+                    // The decoder has not painted (or WebKit's video sink
+                    // cannot be read back into a canvas): let the snapshot
+                    // crop take over instead of showing a black frame.
+                    tab->pip_canvas = FALSE;
+                } else if (pip_rgba_is_flat(rgba, w, h)) {
+                    // A blank single-colour frame: wait for the next one and
+                    // let the snapshot crop try in the meantime.
+                    tab->pip_canvas = FALSE;
+                } else {
+                    tab->pip_canvas = TRUE;
+                    if (app->pip_tab == tab && app->pip_window != NULL)
+                        pip_show_frame(app, tab, rgba, w, h);
+                }
+                g_free(rgba);
+            } else {
+                tab->pip_canvas = FALSE;
+            }
+            g_free(b64);
+        }
+        g_free(type);
+        return;
+    }
+    if (g_strcmp0(type, "state") != 0) {
+        g_free(type);
+        return;
+    }
+    g_free(type);
+
+    gboolean active = jsc_bool_prop(value, "active", FALSE);
+    gboolean was_valid = tab->pip_state_valid;
+    gboolean was_playing = tab->pip_playing;
+    char *old_title = g_strdup(tab->media_title ? tab->media_title : "");
+    gboolean was_ad = tab->pip_ad;
+
+    if (!active) {
+        tab->pip_state_valid = FALSE;
+        tab->pip_playing = FALSE;
+        tab->pip_ad = FALSE;
+        tab->pip_canvas = FALSE;
+        if (app->pip_tab == tab) pip_close(app, FALSE);
+        if (was_valid) {
+            rebuild_media_panel(app);
+            menu_refresh(app);
+            mpris_update(app);
+        }
+        g_free(old_title);
+        return;
+    }
+
+    gboolean playing = jsc_bool_prop(value, "playing", FALSE);
+    gboolean muted = jsc_bool_prop(value, "muted", FALSE);
+    gboolean has_video = jsc_bool_prop(value, "hasVideo", FALSE);
+    char *title = jsc_string_prop(value, "title");
+    char *host = jsc_string_prop(value, "host");
+    double time = jsc_double_prop(value, "time", 0);
+    double duration = jsc_double_prop(value, "duration", 0);
+    double volume = jsc_double_prop(value, "volume", 1);
+    double vw = jsc_double_prop(value, "vw", 0);
+    double vh = jsc_double_prop(value, "vh", 0);
+    double rx = 0, ry = 0, rw = 0, rh = 0;
+    JSCValue *rect = jsc_value_object_get_property(value, "rect");
+    if (rect != NULL && jsc_value_is_object(rect)) {
+        rx = jsc_double_prop(rect, "x", 0);
+        ry = jsc_double_prop(rect, "y", 0);
+        rw = jsc_double_prop(rect, "w", 0);
+        rh = jsc_double_prop(rect, "h", 0);
+    }
+    if (rect != NULL) g_object_unref(rect);
+
+    tab->pip_state_valid = TRUE;
+    tab->pip_playing = playing;
+    tab->pip_muted = muted;
+    tab->pip_has_video = has_video;
+    tab->pip_time = time;
+    if (g_getenv("SEARCH_PIP_DEBUG") != NULL && app->pip_tab == tab)
+        g_printerr("search: state time=%.2f dur=%.2f playing=%d\n", time, duration, playing);
+    tab->pip_duration = duration;
+    tab->pip_volume = volume;
+    tab->pip_rect_x = rx;
+    tab->pip_rect_y = ry;
+    tab->pip_rect_w = rw;
+    tab->pip_rect_h = rh;
+    tab->pip_vw = vw;
+    tab->pip_vh = vh;
+    tab->pip_youtube = jsc_bool_prop(value, "youtube", FALSE) || pip_host_is_youtube(host);
+    tab->pip_soundcloud = jsc_bool_prop(value, "soundcloud", FALSE) || pip_host_is_soundcloud(host);
+    g_free(tab->pip_host);
+    tab->pip_host = g_steal_pointer(&host);
+    tab->pip_ad = jsc_bool_prop(value, "ad", FALSE) && pip_host_supports_skip_ad(tab->pip_host);
+
+    if (title != NULL && title[0] != '\0' && g_strcmp0(tab->media_title, title) != 0) {
+        g_free(tab->media_title);
+        tab->media_title = g_steal_pointer(&title);
+        rebuild_media_panel(app);
+    }
+    g_free(title);
+
+    gboolean changed = !was_valid || was_playing != playing || was_ad != tab->pip_ad ||
+                       g_strcmp0(old_title, tab->media_title ? tab->media_title : "") != 0 ||
+                       muted != tab->media_muted;
+    if (!tab->media_active) tab->media_active = TRUE;
+    if (changed) {
+        menu_refresh(app);
+        mpris_update(app);
+    }
+    if (app->pip_tab == tab && app->pip_window != NULL) pip_refresh_ui(app);
+    g_free(old_title);
+}
+
+static void on_pip_close_request(GtkWindow *window, gpointer data) {
+    (void)window;
+    App *app = data;
+    pip_close(app, TRUE);
+}
+
+static void on_pip_play_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    if (app->pip_tab == NULL) return;
+    pip_send_command(app->pip_tab, pip_tab_playing(app->pip_tab) ? PIP_CMD_PAUSE : PIP_CMD_PLAY, 0, FALSE);
+}
+
+static void on_pip_mute_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    Tab *tab = app->pip_tab;
+    if (tab == NULL) return;
+    gboolean muted = tab->pip_state_valid ? tab->pip_muted : tab->media_muted;
+    pip_send_command(tab, muted ? PIP_CMD_UNMUTE : PIP_CMD_MUTE, 0, FALSE);
+}
+
+static void on_pip_skip_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    if (app->pip_tab != NULL) pip_send_command(app->pip_tab, PIP_CMD_SKIP_AD, 0, FALSE);
+}
+
+static void on_pip_back_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    pip_close(data, TRUE);
+}
+
+static void on_pip_close_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    pip_close(data, FALSE);
+}
+
+static void on_pip_seek_changed(GtkRange *range, gpointer data) {
+    App *app = data;
+    if (app->pip_scale_updating || app->pip_tab == NULL) return;
+    pip_send_command(app->pip_tab, PIP_CMD_SEEK, gtk_range_get_value(range), TRUE);
+}
+
+static void pip_build_window(App *app) {
+    GtkWidget *win = gtk_window_new();
+    app->pip_window = win;
+    gtk_window_set_title(GTK_WINDOW(win), "Picture in Picture");
+    gtk_window_set_default_size(GTK_WINDOW(win), 420, 320);
+    gtk_window_set_resizable(GTK_WINDOW(win), TRUE);
+    if (app->window != NULL) gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(app->window));
+    gtk_widget_add_css_class(win, "pip-window");
+    gtk_widget_add_css_class(win, app_theme_is_dark(app) ? "dark" : "light");
+    g_signal_connect(win, "close-request", G_CALLBACK(on_pip_close_request), app);
+    g_signal_connect(win, "map", G_CALLBACK(on_pip_window_map), app);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "pip-box");
+
+    GtkWidget *header = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_add_css_class(header, "pip-header");
+    app->pip_title = gtk_label_new("");
+    gtk_label_set_ellipsize(GTK_LABEL(app->pip_title), PANGO_ELLIPSIZE_END);
+    gtk_label_set_xalign(GTK_LABEL(app->pip_title), 0.0f);
+    gtk_widget_add_css_class(app->pip_title, "pip-title");
+    gtk_widget_set_hexpand(app->pip_title, TRUE);
+    app->pip_host = gtk_label_new("");
+    gtk_label_set_ellipsize(GTK_LABEL(app->pip_host), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_xalign(GTK_LABEL(app->pip_host), 0.0f);
+    gtk_widget_add_css_class(app->pip_host, "pip-host");
+    gtk_box_append(GTK_BOX(header), app->pip_title);
+    gtk_box_append(GTK_BOX(header), app->pip_host);
+    gtk_box_append(GTK_BOX(box), header);
+
+    GtkWidget *stage = gtk_overlay_new();
+    gtk_widget_add_css_class(stage, "pip-stage");
+    gtk_widget_set_vexpand(stage, TRUE);
+    gtk_widget_set_hexpand(stage, TRUE);
+    gtk_widget_set_size_request(stage, 400, 225);
+    app->pip_picture = gtk_picture_new();
+    gtk_picture_set_content_fit(GTK_PICTURE(app->pip_picture), GTK_CONTENT_FIT_CONTAIN);
+    gtk_widget_set_hexpand(app->pip_picture, TRUE);
+    gtk_widget_set_vexpand(app->pip_picture, TRUE);
+    gtk_widget_add_css_class(app->pip_picture, "pip-picture");
+    app->pip_placeholder = gtk_label_new("");
+    gtk_label_set_justify(GTK_LABEL(app->pip_placeholder), GTK_JUSTIFY_CENTER);
+    gtk_label_set_wrap(GTK_LABEL(app->pip_placeholder), TRUE);
+    gtk_widget_set_halign(app->pip_placeholder, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(app->pip_placeholder, GTK_ALIGN_CENTER);
+    gtk_widget_add_css_class(app->pip_placeholder, "pip-placeholder");
+    gtk_overlay_set_child(GTK_OVERLAY(stage), app->pip_picture);
+    gtk_overlay_add_overlay(GTK_OVERLAY(stage), app->pip_placeholder);
+    gtk_box_append(GTK_BOX(box), stage);
+
+    GtkWidget *seekrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(seekrow, "pip-seekrow");
+    app->pip_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 1, 1);
+    gtk_scale_set_draw_value(GTK_SCALE(app->pip_scale), FALSE);
+    gtk_widget_set_hexpand(app->pip_scale, TRUE);
+    gtk_widget_add_css_class(app->pip_scale, "pip-scale");
+    g_signal_connect(app->pip_scale, "value-changed", G_CALLBACK(on_pip_seek_changed), app);
+    app->pip_time = gtk_label_new("--:-- / --:--");
+    gtk_widget_add_css_class(app->pip_time, "pip-time");
+    gtk_box_append(GTK_BOX(seekrow), app->pip_scale);
+    gtk_box_append(GTK_BOX(seekrow), app->pip_time);
+    gtk_box_append(GTK_BOX(box), seekrow);
+
+    GtkWidget *controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(controls, "pip-controls");
+    app->pip_play = gtk_button_new_with_label("Pause");
+    gtk_widget_add_css_class(app->pip_play, "pip-button");
+    g_signal_connect(app->pip_play, "clicked", G_CALLBACK(on_pip_play_clicked), app);
+    app->pip_mute = gtk_button_new_with_label("Mute");
+    gtk_widget_add_css_class(app->pip_mute, "pip-button");
+    g_signal_connect(app->pip_mute, "clicked", G_CALLBACK(on_pip_mute_clicked), app);
+    app->pip_skip = gtk_button_new_with_label("Skip Ad");
+    gtk_widget_add_css_class(app->pip_skip, "pip-button");
+    gtk_widget_add_css_class(app->pip_skip, "pip-skip");
+    g_signal_connect(app->pip_skip, "clicked", G_CALLBACK(on_pip_skip_clicked), app);
+    gtk_widget_set_visible(app->pip_skip, FALSE);
+    GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_hexpand(spacer, TRUE);
+    app->pip_back = gtk_button_new_with_label("Back to Tab");
+    gtk_widget_add_css_class(app->pip_back, "pip-button");
+    g_signal_connect(app->pip_back, "clicked", G_CALLBACK(on_pip_back_clicked), app);
+    app->pip_close = gtk_button_new_with_label("Close");
+    gtk_widget_add_css_class(app->pip_close, "pip-button");
+    g_signal_connect(app->pip_close, "clicked", G_CALLBACK(on_pip_close_clicked), app);
+    gtk_box_append(GTK_BOX(controls), app->pip_play);
+    gtk_box_append(GTK_BOX(controls), app->pip_mute);
+    gtk_box_append(GTK_BOX(controls), app->pip_skip);
+    gtk_box_append(GTK_BOX(controls), spacer);
+    gtk_box_append(GTK_BOX(controls), app->pip_back);
+    gtk_box_append(GTK_BOX(controls), app->pip_close);
+    gtk_box_append(GTK_BOX(box), controls);
+
+    gtk_window_set_child(GTK_WINDOW(win), box);
+}
+
+static void pip_open(App *app, Tab *tab) {
+    if (app == NULL) return;
+    if (tab == NULL) tab = app->active;
+    if (tab == NULL || tab->view == NULL) return;
+    if (app->pip_window != NULL) {
+        if (app->pip_tab == tab) return;
+        pip_close(app, FALSE);
+    }
+    if (!pip_tab_has_media(tab)) return;
+
+    pip_build_window(app);
+    app->pip_tab = tab;
+    app->pip_gen++;
+    app->pip_had_frame = FALSE;
+    app->pip_preview_failed = FALSE;
+    app->pip_snapshot_pending = FALSE;
+    app->pip_last_frame_us = 0;
+    if (!tab->pip_state_valid) tab->pip_canvas = TRUE;
+    pip_refresh_ui(app);
+
+    // Ask the page for a fresh state and start video frames.
+    char *js = pip_js_probe();
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), js, -1, NULL, NULL, NULL, NULL, NULL);
+    g_free(js);
+    js = pip_js_frames(TRUE, 8);
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), js, -1, NULL, NULL, NULL, NULL, NULL);
+    g_free(js);
+
+    if (app->pip_snapshot_source == 0)
+        app->pip_snapshot_source = g_timeout_add(150, pip_snapshot_tick, app);
+
+    gtk_window_present(GTK_WINDOW(app->pip_window));
+    menu_refresh(app);
+    mpris_update(app);
+}
+
+static void pip_close(App *app, gboolean return_to_tab) {
+    if (app == NULL) return;
+    Tab *tab = app->pip_tab;
+    app->pip_gen++;
+    if (app->pip_snapshot_source != 0) {
+        g_source_remove(app->pip_snapshot_source);
+        app->pip_snapshot_source = 0;
+    }
+    app->pip_snapshot_pending = FALSE;
+    if (tab != NULL && tab->view != NULL && WEBKIT_IS_WEB_VIEW(tab->view)) {
+        char *js = pip_js_frames(FALSE, 8);
+        webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), js, -1, NULL, NULL, NULL, NULL, NULL);
+        g_free(js);
+    }
+    GtkWidget *win = app->pip_window;
+    app->pip_window = NULL;
+    app->pip_tab = NULL;
+    app->pip_picture = NULL;
+    app->pip_placeholder = NULL;
+    app->pip_title = NULL;
+    app->pip_host = NULL;
+    app->pip_time = NULL;
+    app->pip_scale = NULL;
+    app->pip_play = NULL;
+    app->pip_mute = NULL;
+    app->pip_skip = NULL;
+    app->pip_back = NULL;
+    app->pip_close = NULL;
+    app->pip_scale_updating = FALSE;
+    app->pip_had_frame = FALSE;
+    app->pip_preview_failed = FALSE;
+    if (win != NULL) gtk_window_destroy(GTK_WINDOW(win));
+    if (return_to_tab && tab != NULL && tab_still_open(app, tab)) activate_tab(app, tab);
+    menu_refresh(app);
+    mpris_update(app);
+}
+
+static void pip_toggle(App *app) {
+    if (app == NULL) return;
+    if (app->pip_window != NULL && app->pip_tab == app->active) {
+        pip_close(app, TRUE);
+        return;
+    }
+    if (app->active != NULL && pip_tab_has_media(app->active)) {
+        pip_open(app, app->active);
+        return;
+    }
+    if (app->pip_window != NULL) pip_close(app, FALSE);
+}
+
+// ── MPRIS (org.mpris.MediaPlayer2.search): media keys on Linux desktops ────
+//
+// Desktop shells route play/pause/next media keys to the active MPRIS player,
+// so exposing this interface is what makes the hardware media keys work.
+// Playback state comes from data/pip.js; PlayPause/Pause/Play/Next/Seek are
+// forwarded to the page over the same bridge as the float window.
+
+static const char MPRIS_XML[] =
+    "<node>"
+    " <interface name='org.mpris.MediaPlayer2'>"
+    "  <method name='Raise'/>"
+    "  <method name='Quit'/>"
+    "  <property name='CanQuit' type='b' access='read'/>"
+    "  <property name='CanRaise' type='b' access='read'/>"
+    "  <property name='HasTrackList' type='b' access='read'/>"
+    "  <property name='Identity' type='s' access='read'/>"
+    "  <property name='DesktopEntry' type='s' access='read'/>"
+    "  <property name='SupportedUriSchemes' type='as' access='read'/>"
+    "  <property name='SupportedMimeTypes' type='as' access='read'/>"
+    " </interface>"
+    " <interface name='org.mpris.MediaPlayer2.Player'>"
+    "  <method name='Next'/>"
+    "  <method name='Previous'/>"
+    "  <method name='Pause'/>"
+    "  <method name='PlayPause'/>"
+    "  <method name='Stop'/>"
+    "  <method name='Play'/>"
+    "  <method name='Seek'><arg name='Offset' type='x' direction='in'/></method>"
+    "  <method name='SetPosition'>"
+    "   <arg name='TrackId' type='o' direction='in'/>"
+    "   <arg name='Position' type='x' direction='in'/>"
+    "  </method>"
+    "  <method name='OpenUri'><arg name='Uri' type='s' direction='in'/></method>"
+    "  <signal name='Seeked'><arg name='Position' type='x'/></signal>"
+    "  <property name='PlaybackStatus' type='s' access='read'/>"
+    "  <property name='LoopStatus' type='s' access='readwrite'/>"
+    "  <property name='Rate' type='d' access='readwrite'/>"
+    "  <property name='Shuffle' type='b' access='readwrite'/>"
+    "  <property name='Metadata' type='a{sv}' access='read'/>"
+    "  <property name='Volume' type='d' access='readwrite'/>"
+    "  <property name='Position' type='x' access='read'/>"
+    "  <property name='MinimumRate' type='d' access='read'/>"
+    "  <property name='MaximumRate' type='d' access='read'/>"
+    "  <property name='CanGoNext' type='b' access='read'/>"
+    "  <property name='CanGoPrevious' type='b' access='read'/>"
+    "  <property name='CanPlay' type='b' access='read'/>"
+    "  <property name='CanPause' type='b' access='read'/>"
+    "  <property name='CanSeek' type='b' access='read'/>"
+    "  <property name='CanControl' type='b' access='read'/>"
+    " </interface>"
+    "</node>";
+
+static GDBusConnection *g_mpris_conn = NULL;
+static gboolean g_mpris_registered = FALSE;
+
+static Tab *mpris_media_tab(App *app) {
+    if (app == NULL) return NULL;
+    if (app->pip_tab != NULL && app->pip_tab->view != NULL) return app->pip_tab;
+    if (app->active != NULL && pip_tab_has_media(app->active)) return app->active;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            if (pip_tab_has_media(tab)) return tab;
+        }
+    }
+    return NULL;
+}
+
+static gboolean mpris_playing(App *app, Tab *tab) {
+    (void)app;
+    if (tab == NULL) return FALSE;
+    return pip_tab_playing(tab);
+}
+
+static GVariant *mpris_metadata(App *app, Tab *tab) {
+    GVariantBuilder b;
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    const char *uri = tab != NULL ? tab_url(tab) : NULL;
+    char *track = pip_mpris_track_id(uri != NULL ? uri : "");
+    g_variant_builder_add(&b, "{sv}", "mpris:trackid", g_variant_new_object_path(track));
+    g_free(track);
+    const char *title = tab != NULL && tab->media_title && tab->media_title[0]
+                            ? tab->media_title
+                            : (tab != NULL && tab->name ? tab->name : "");
+    g_variant_builder_add(&b, "{sv}", "xesam:title", g_variant_new_string(title ? title : ""));
+    if (tab != NULL && tab->pip_duration > 0) {
+        gint64 length = (gint64)(tab->pip_duration * 1000000.0);
+        g_variant_builder_add(&b, "{sv}", "mpris:length", g_variant_new_int64(length));
+    }
+    if (uri != NULL && uri[0] != '\0')
+        g_variant_builder_add(&b, "{sv}", "xesam:url", g_variant_new_string(uri));
+    (void)app;
+    return g_variant_ref_sink(g_variant_builder_end(&b));
+}
+
+static GVariant *mpris_get_property(GDBusConnection *connection, const gchar *sender,
+                                    const gchar *object_path, const gchar *interface_name,
+                                    const gchar *property_name, GError **error, gpointer data) {
+    (void)connection; (void)sender; (void)object_path; (void)data;
+    App *app = g_front_app;
+    Tab *tab = mpris_media_tab(app);
+    gboolean active = tab != NULL && pip_tab_has_media(tab);
+    if (g_strcmp0(interface_name, "org.mpris.MediaPlayer2") == 0) {
+        if (g_strcmp0(property_name, "CanQuit") == 0) return g_variant_new_boolean(TRUE);
+        if (g_strcmp0(property_name, "CanRaise") == 0) return g_variant_new_boolean(TRUE);
+        if (g_strcmp0(property_name, "HasTrackList") == 0) return g_variant_new_boolean(FALSE);
+        if (g_strcmp0(property_name, "Identity") == 0) return g_variant_new_string("Search");
+        if (g_strcmp0(property_name, "DesktopEntry") == 0) return g_variant_new_string("search");
+        if (g_strcmp0(property_name, "SupportedUriSchemes") == 0) {
+            const char *schemes[] = { "http", "https", "file", NULL };
+            return g_variant_new_strv(schemes, -1);
+        }
+        if (g_strcmp0(property_name, "SupportedMimeTypes") == 0) {
+            const char *none[] = { NULL };
+            return g_variant_new_strv(none, 0);
+        }
+    } else if (g_strcmp0(interface_name, "org.mpris.MediaPlayer2.Player") == 0) {
+        if (g_strcmp0(property_name, "PlaybackStatus") == 0)
+            return g_variant_new_string(pip_mpris_status(active, mpris_playing(app, tab)));
+        if (g_strcmp0(property_name, "LoopStatus") == 0) return g_variant_new_string("None");
+        if (g_strcmp0(property_name, "Rate") == 0) return g_variant_new_double(1.0);
+        if (g_strcmp0(property_name, "Shuffle") == 0) return g_variant_new_boolean(FALSE);
+        if (g_strcmp0(property_name, "Metadata") == 0) return mpris_metadata(app, tab);
+        if (g_strcmp0(property_name, "Volume") == 0) {
+            double vol = tab != NULL ? tab->pip_volume : 1.0;
+            if (vol < 0) vol = 0;
+            if (vol > 1) vol = 1;
+            return g_variant_new_double(vol);
+        }
+        if (g_strcmp0(property_name, "Position") == 0) {
+            gint64 pos = tab != NULL ? (gint64)(tab->pip_time * 1000000.0) : 0;
+            return g_variant_new_int64(pos);
+        }
+        if (g_strcmp0(property_name, "MinimumRate") == 0) return g_variant_new_double(1.0);
+        if (g_strcmp0(property_name, "MaximumRate") == 0) return g_variant_new_double(1.0);
+        if (g_strcmp0(property_name, "CanGoNext") == 0 || g_strcmp0(property_name, "CanGoPrevious") == 0 ||
+            g_strcmp0(property_name, "CanPlay") == 0 || g_strcmp0(property_name, "CanPause") == 0 ||
+            g_strcmp0(property_name, "CanSeek") == 0 || g_strcmp0(property_name, "CanControl") == 0)
+            return g_variant_new_boolean(TRUE);
+    }
+    g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "No such property: %s", property_name);
+    return NULL;
+}
+
+static void mpris_send_for_tab(App *app, Tab *tab, const char *method,
+                               GVariant *params, GDBusMethodInvocation *inv) {
+    (void)params;
+    if (g_strcmp0(method, "Play") == 0 && tab != NULL)
+        pip_send_command(tab, PIP_CMD_PLAY, 0, FALSE);
+    else if (g_strcmp0(method, "Pause") == 0 && tab != NULL)
+        pip_send_command(tab, PIP_CMD_PAUSE, 0, FALSE);
+    else if (g_strcmp0(method, "PlayPause") == 0 && tab != NULL)
+        pip_send_command(tab, pip_tab_playing(tab) ? PIP_CMD_PAUSE : PIP_CMD_PLAY, 0, FALSE);
+    else if (g_strcmp0(method, "Stop") == 0 && tab != NULL)
+        pip_send_command(tab, PIP_CMD_STOP, 0, FALSE);
+    else if (g_strcmp0(method, "Next") == 0 && tab != NULL)
+        pip_send_command(tab, PIP_CMD_NEXT, 0, FALSE);
+    else if (g_strcmp0(method, "Previous") == 0 && tab != NULL)
+        pip_send_command(tab, PIP_CMD_PREVIOUS, 0, FALSE);
+    (void)app;
+    g_dbus_method_invocation_return_value(inv, NULL);
+}
+
+static void mpris_method_call(GDBusConnection *connection, const gchar *sender,
+                              const gchar *object_path, const gchar *interface_name,
+                              const gchar *method_name, GVariant *parameters,
+                              GDBusMethodInvocation *invocation, gpointer data) {
+    (void)connection; (void)sender; (void)object_path; (void)data;
+    App *app = g_front_app;
+    if (g_strcmp0(interface_name, "org.mpris.MediaPlayer2") == 0) {
+        if (g_strcmp0(method_name, "Raise") == 0) {
+            if (app != NULL && app->window != NULL) gtk_window_present(GTK_WINDOW(app->window));
+            g_dbus_method_invocation_return_value(invocation, NULL);
+            return;
+        }
+        if (g_strcmp0(method_name, "Quit") == 0) {
+            if (app != NULL && app->gapp != NULL) g_application_quit(G_APPLICATION(app->gapp));
+            g_dbus_method_invocation_return_value(invocation, NULL);
+            return;
+        }
+        g_dbus_method_invocation_return_error(invocation, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD,
+                                              "Unknown method %s", method_name);
+        return;
+    }
+    if (g_strcmp0(interface_name, "org.mpris.MediaPlayer2.Player") != 0) {
+        g_dbus_method_invocation_return_error(invocation, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD,
+                                              "Unknown method %s", method_name);
+        return;
+    }
+    Tab *tab = mpris_media_tab(app);
+    if (g_strcmp0(method_name, "Seek") == 0) {
+        gint64 offset = 0;
+        g_variant_get(parameters, "(x)", &offset);
+        if (tab != NULL) {
+            double target = tab->pip_time + (double)offset / 1000000.0;
+            if (target < 0) target = 0;
+            if (tab->pip_duration > 0 && target > tab->pip_duration) target = tab->pip_duration;
+            pip_send_command(tab, PIP_CMD_SEEK, target, TRUE);
+        }
+        g_dbus_method_invocation_return_value(invocation, NULL);
+        return;
+    }
+    if (g_strcmp0(method_name, "SetPosition") == 0) {
+        const char *track = NULL;
+        gint64 pos = 0;
+        g_variant_get(parameters, "(&ox)", &track, &pos);
+        if (tab != NULL) {
+            if (g_getenv("SEARCH_PIP_DEBUG") != NULL)
+                g_printerr("search: mpris SetPosition pos=%lld target=%.3f\n", (long long)pos,
+                           (double)pos / 1000000.0);
+            double target = (double)pos / 1000000.0;
+            if (target < 0) target = 0;
+            if (tab->pip_duration > 0 && target > tab->pip_duration) target = tab->pip_duration;
+            pip_send_command(tab, PIP_CMD_SEEK, target, TRUE);
+        }
+        g_dbus_method_invocation_return_value(invocation, NULL);
+        return;
+    }
+    if (g_strcmp0(method_name, "OpenUri") == 0) {
+        const char *uri = NULL;
+        g_variant_get(parameters, "(&s)", &uri);
+        if (app != NULL && uri != NULL && uri[0] != '\0') app_open_tab(app, uri);
+        g_dbus_method_invocation_return_value(invocation, NULL);
+        return;
+    }
+    mpris_send_for_tab(app, tab, method_name, parameters, invocation);
+}
+
+static const GDBusInterfaceVTable mpris_root_vtable = {
+    .method_call = mpris_method_call,
+    .get_property = mpris_get_property,
+};
+static const GDBusInterfaceVTable mpris_player_vtable = {
+    .method_call = mpris_method_call,
+    .get_property = mpris_get_property,
+};
+
+static void mpris_setup(App *app) {
+    if (g_mpris_registered) return;
+    const char *bus = g_getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (bus == NULL || bus[0] == '\0') return; // headless/test run without a session bus
+    g_mpris_registered = TRUE;
+    GError *error = NULL;
+    GDBusConnection *conn = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
+    if (conn == NULL) {
+        if (error != NULL) g_error_free(error);
+        return;
+    }
+    GDBusNodeInfo *node = g_dbus_node_info_new_for_xml(MPRIS_XML, &error);
+    if (node == NULL) {
+        if (error != NULL) g_error_free(error);
+        g_object_unref(conn);
+        return;
+    }
+    // Keep the node info alive: the vtable references its interface data.
+    static GDBusNodeInfo *kept = NULL;
+    if (kept != NULL) g_dbus_node_info_unref(kept);
+    kept = node;
+    guint root_id = g_dbus_connection_register_object(conn, "/org/mpris/MediaPlayer2",
+                                                      node->interfaces[0], &mpris_root_vtable,
+                                                      NULL, NULL, &error);
+    if (root_id == 0 && error != NULL) {
+        g_error_free(error);
+        error = NULL;
+    }
+    guint player_id = g_dbus_connection_register_object(conn, "/org/mpris/MediaPlayer2",
+                                                        node->interfaces[1], &mpris_player_vtable,
+                                                        NULL, NULL, &error);
+    if (player_id == 0 && error != NULL) {
+        g_error_free(error);
+        error = NULL;
+    }
+    // Own the well-known name; GLib keeps the connection alive.
+    g_bus_own_name_on_connection(conn, "org.mpris.MediaPlayer2.search", G_BUS_NAME_OWNER_FLAGS_NONE,
+                                 NULL, NULL, NULL, NULL);
+    app->mpris_ready = TRUE;
+    app->mpris_player_reg = player_id;
+    app->mpris_root_reg = root_id;
+    g_mpris_conn = conn; // connection ref is owned for the process lifetime
+    mpris_update(app);
+}
+
+static void mpris_update(App *app) {
+    if (!g_mpris_registered || g_mpris_conn == NULL) return;
+    if (app == NULL) app = g_front_app;
+    Tab *tab = mpris_media_tab(app);
+    gboolean active = tab != NULL && pip_tab_has_media(tab);
+    const char *status = pip_mpris_status(active, mpris_playing(app, tab));
+    GVariantBuilder b;
+    g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&b, "{sv}", "PlaybackStatus", g_variant_new_string(status));
+    GVariant *metadata = mpris_metadata(app, tab);
+    g_variant_builder_add(&b, "{sv}", "Metadata", metadata);
+    GVariant *changed = g_variant_builder_end(&b);
+    static const gchar *no_invalidated[] = { NULL };
+    g_dbus_connection_emit_signal(g_mpris_conn, NULL, "/org/mpris/MediaPlayer2",
+                                  "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                                  g_variant_new("(s@a{sv}@as)", "org.mpris.MediaPlayer2.Player",
+                                                changed, g_variant_new_strv(no_invalidated, 0)),
+                                  NULL);
+}
+
+// ── HTML5 video fullscreen ──────────────────────────────────────────────────
+
+static gboolean on_video_enter_fullscreen(WebKitWebView *view, gpointer data) {
+    (void)view;
+    Tab *tab = data;
+    App *app = tab != NULL ? tab->app : NULL;
+    if (app == NULL || app->window == NULL) return TRUE;
+    app->video_fullscreen = TRUE;
+    app->video_fs_sidebar = app->sidebar != NULL && gtk_widget_get_visible(app->sidebar);
+    app->video_fs_top_strip = app->top_strip != NULL && gtk_widget_get_visible(app->top_strip);
+    app->video_fs_bookmarks = app->bookmarks_bar != NULL && gtk_widget_get_visible(app->bookmarks_bar);
+    if (app->sidebar != NULL) gtk_widget_set_visible(app->sidebar, FALSE);
+    if (app->top_strip != NULL) gtk_widget_set_visible(app->top_strip, FALSE);
+    if (app->bookmarks_bar != NULL) gtk_widget_set_visible(app->bookmarks_bar, FALSE);
+    gtk_window_fullscreen(GTK_WINDOW(app->window));
+    return TRUE;
+}
+
+static gboolean on_video_leave_fullscreen(WebKitWebView *view, gpointer data) {
+    (void)view;
+    Tab *tab = data;
+    App *app = tab != NULL ? tab->app : NULL;
+    if (app == NULL || app->window == NULL) return TRUE;
+    if (!app->video_fullscreen) return TRUE;
+    app->video_fullscreen = FALSE;
+    if (app->sidebar != NULL) gtk_widget_set_visible(app->sidebar, app->video_fs_sidebar);
+    if (app->top_strip != NULL) gtk_widget_set_visible(app->top_strip, app->video_fs_top_strip);
+    if (app->bookmarks_bar != NULL) gtk_widget_set_visible(app->bookmarks_bar, app->video_fs_bookmarks);
+    gtk_window_unfullscreen(GTK_WINDOW(app->window));
+    apply_layout(app);
+    return TRUE;
 }
 
 static void update_sidebar_buttons(App *app) {
@@ -15363,6 +16457,14 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
         gboolean want = value == NULL ? !gtk_window_is_fullscreen(GTK_WINDOW(app->window)) : state;
         if (want) gtk_window_fullscreen(GTK_WINDOW(app->window));
         else gtk_window_unfullscreen(GTK_WINDOW(app->window));
+    } else if (strcmp(id, "float-video") == 0) {
+        if (value == NULL) {
+            pip_toggle(app);
+        } else if (state) {
+            pip_open(app, app->active);
+        } else {
+            pip_close(app, TRUE);
+        }
     } else if (strcmp(id, "block-ads") == 0) {
         app->settings->block_ads = state;
         settings_save(app->settings);
@@ -15850,6 +16952,11 @@ static void apply_theme(App *app) {
         gtk_widget_remove_css_class(app->settings_window, "dark");
         gtk_widget_add_css_class(app->settings_window, dark ? "dark" : "light");
     }
+    if (app->pip_window != NULL) {
+        gtk_widget_remove_css_class(app->pip_window, "light");
+        gtk_widget_remove_css_class(app->pip_window, "dark");
+        gtk_widget_add_css_class(app->pip_window, dark ? "dark" : "light");
+    }
     menu_refresh(app);
 }
 
@@ -15897,6 +17004,7 @@ static gboolean on_window_close(GtkWindow *window, gpointer data) {
         g_source_remove(app->save_source);
         app->save_source = 0;
     }
+    if (app->pip_tab != NULL || app->pip_window != NULL) pip_close(app, FALSE);
     if (rt != NULL) {
         for (guint i = 0; i < rt->apps->len; i++) {
             if (g_ptr_array_index(rt->apps, i) == app) {
@@ -16069,6 +17177,7 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     app->login_js = load_script("/app/search/login.js");
     app->peek_js = load_script("/app/search/peek.js");
     app->translate_js = load_script("/app/search/translate.js");
+    app->pip_js = load_script("/app/search/pip.js");
 
     GBytes *autofill = g_resources_lookup_data("/app/search/autofill.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
     if (autofill) {
@@ -16633,11 +17742,20 @@ static void app_build_window(App *app, gboolean restore) {
     menu_register_actions(app);
     app->menu_ready = TRUE;
     menu_refresh(app);
+    mpris_setup(app);
     app->sleep_source = g_timeout_add_seconds(5, on_sleep_tick, app);
     gtk_window_present(GTK_WINDOW(app->window));
 }
 
 int main(int argc, char **argv) {
+    // Picture-in-Picture reads the playing video's frames through a canvas
+    // in the page. WebKitGTK's GL video sink keeps frames in a hardware
+    // overlay on some setups (Xvfb, software GL, some drivers), where neither
+    // a canvas nor a snapshot can see them; the CPU sink always can. Users
+    // who prefer the GL sink can set SEARCH_GL_VIDEO_SINK=1.
+    if (g_getenv("SEARCH_GL_VIDEO_SINK") == NULL &&
+        g_getenv("WEBKIT_GST_DISABLE_GL_SINK") == NULL)
+        g_setenv("WEBKIT_GST_DISABLE_GL_SINK", "1", FALSE);
     // Addresses on the command line open as tabs: search heise.de, or a link
     // handed over by another program.
     static char *urls[64];

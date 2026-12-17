@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>PiP Video Page</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; background: #ffffff; color: #171717; }
+    h1 { font-size: 20px; }
+    video { display: block; background: #000000; margin: 12px 0; }
+    button { font-size: 14px; padding: 6px 12px; }
+  </style>
+</head>
+<body>
+  <h1>Picture-in-Picture video test</h1>
+  <p>A local VP8 video that plays for 15 seconds, with controls and a title for the floating window.</p>
+  <video id="clip" title="PiP Test Video" src="pip_test_video.webm" width="320" height="180"
+         controls muted autoplay playsinline></video>
+  <p>
+    <button id="play" type="button">Play Video</button>
+    <button id="fullscreen" type="button">Fullscreen Video</button>
+  </p>
+  <p id="status">status: idle</p>
+  <p><a id="audio-link" href="pip_test_audio.html">Open Audio Page</a></p>
+  <script>
+    var v = document.getElementById('clip');
+    function note(s) { document.getElementById('status').textContent = 'status: ' + s; }
+    v.addEventListener('play', function () { note('playing'); });
+    v.addEventListener('pause', function () { note('paused'); });
+    v.addEventListener('seeked', function () { note('seeked ' + v.currentTime.toFixed(1)); });
+    document.getElementById('play').addEventListener('click', function () {
+      v.muted = false;
+      var p = v.play();
+      if (p && p.catch) p.catch(function () { v.muted = true; v.play().catch(function () {}); });
+    });
+    document.getElementById('fullscreen').addEventListener('click', function () {
+      if (v.requestFullscreen) {
+        v.requestFullscreen().catch(function () {});
+      } else if (v.webkitEnterFullscreen) {
+        v.webkitEnterFullscreen();
+      }
+    });
+    document.addEventListener('fullscreenchange', function () {
+      note(document.fullscreenElement ? 'fullscreen' : 'windowed');
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && document.fullscreenElement) {
+        document.exitFullscreen().catch(function () {});
+      }
+    });
+    // A click anywhere on the page counts as the user gesture playback needs.
+    document.addEventListener('click', function () { v.muted = false; v.play().catch(function () {}); });
+    v.play().catch(function () {});
+  </script>
+</body>
+</html>
