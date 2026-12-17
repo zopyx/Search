@@ -10,6 +10,15 @@ Or with [Homebrew](https://brew.sh): `brew install --cask search-browser`
 
 Installed it from `driceroland/tap/search` before? Nothing to change: both casks install the same signed app, and Search updates itself.
 
+### Linux port (this fork)
+
+This fork also carries a native **Linux port** of Search in [`linux/`](linux/) — written in C against **GTK 4** and **WebKitGTK 6.0** (the same WebKit engine, built locally with video and audio).
+
+- **Download:** prebuilt x86_64 tarballs are published under [Releases](https://github.com/zopyx/Search/releases) (tags `linux-v*`), with a SHA-256 checksum.
+- **Requirements (Ubuntu 24.04+ or a distribution with WebKitGTK 6.0):** `libgtk-4-dev`, `libwebkitgtk-6.0-dev` (runtime: `libwebkitgtk-6.0-4`), `libsecret-1-dev`, GStreamer plugins for video/audio.
+- **Build:** `make -C linux` and run `./linux/search`; tests: `make -C linux test`. See [`linux/README.md`](linux/README.md) for the full feature list, shortcuts, configuration paths, and how to build WebKitGTK 2.54.5 from source.
+- **Parity:** browser features are ported progressively (tabs/spaces/pins/split view, bookmarks bar and folders, history/downloads, reader, site card, passwords/autofill, privacy & ad-block lists, live suggestions, DevTools/Inspect Element everywhere, Google page translation, themes, profiles, multiple windows, Markdown/archives, …). macOS-only services are not available: iCloud sync, Handoff, Messages verification codes, Apple Passwords/Keychain, Passkeys/WebAuthn (WebKitGTK has no public WebAuthn API), Chrome extensions and the Sparkle/Office Commun auto-updater are still on the to-do list.
+
 ---
 
 ## What it is
@@ -99,6 +108,23 @@ So anyone can read exactly what a browser handling their passwords and history i
 A build you make yourself won't be notarized or carry Office Commun's Developer ID, so the first launch needs a right-click → Open (or an allow in System Settings → Privacy & Security). That's expected — it's the same thing that happens with any app that isn't from the App Store or a notarized DMG. Your own build also keeps its passwords apart from a signed Search's: the keychain tells the two apart by their signatures.
 
 `./build.sh release dmg` also makes `Search.dmg` / `Search.zip`. `./build.sh release ship` additionally notarizes and staples — that step needs a Developer ID certificate and Apple credentials, so it only really does anything for Office Commun's own releases.
+
+### Building the Linux port
+
+The Linux port lives in [`linux/`](linux/) and is independent of the Swift package:
+
+```sh
+# system development packages (Ubuntu 24.04+)
+sudo apt-get install build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev
+
+make -C linux          # builds linux/search.bin
+make -C linux test     # headless unit tests
+./linux/search         # starts the browser (launcher beside search.bin)
+```
+
+Without root/`-dev` packages, `linux/setup-dev.sh` unpacks the needed headers and libraries into `linux/.sysroot` (the Makefile uses it automatically). A locally built WebKitGTK 2.54.5 with video/audio in `../WebKit-deps/install` takes precedence when present; see [`linux/README.md`](linux/README.md#webkit-from-source).
+
+The GitHub workflows build/test both paths: `.github/workflows/linux.yml` runs on every push to `linux/**`, and `.github/workflows/linux-release.yml` publishes `search-linux-<version>-x86_64.tar.gz` on tags `linux-v*` or manual dispatch.
 
 ### How it's put together
 
