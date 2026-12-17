@@ -370,7 +370,15 @@ so the frame is rebuilt in GTK.
   `settings.ini`). **Always show downloads button** keeps the sidebar's
   Downloads button even with an empty list; otherwise it appears while the
   list has rows. The downloads list itself lives in `src/downloads.c` (speed
-  formatting, duplicate lookup, unique paths, removal).
+  formatting, duplicate lookup, unique paths, removal). Finished downloads send
+  a desktop notification (Settings › Integration).
+- **Desktop integration** (`Settings › Integration`, `src/desktop.c`,
+  `search.desktop`, `install-desktop.sh`): install the `.desktop` entry and
+  make Search the default browser (`xdg-mime`, `xdg-settings
+  check default-web-browser`), single-instance URL forwarding from desktop
+  links via the `GtkApplication` id, and the download-complete `GNotification`.
+  See "App integration on Linux" below for the macOS-to-Linux service map,
+  the `mailto:`/webmail plan and why iCloud/folder sync is out of scope.
 - **Ad blocking** on by default: several filter lists in Adblock Plus syntax
   (`data/adblock-base.txt` for third-party ad/tracker hosts and cosmetic slots,
   `data/adblock-media.txt` for YouTube's ad paths/tiles and SoundCloud's audio
@@ -1030,14 +1038,144 @@ duplicate-tab has no Linux equivalent key — Duplicate Tab is `Ctrl+Shift+D`
 because `Ctrl+D` bookmarks the page; the password manager is in Settings ›
 Passwords.
 
+## App integration on Linux
+
+The Mac app registers itself as the default browser, shares via iCloud and
+Handoff, shows notifications and integrates with Apple services. On Linux the
+freedesktop/XDG stack and GTK's `GApplication`/`GNotification` provide the
+mappings below; Apple-only services are documented as unavailable rather than
+silently missing.
+
+### Default browser and `.desktop` entry
+
+`linux/search.desktop` is the application entry shipped in the release
+tarball; the installed copy is named `app.searchbrowser.SearchLinux.desktop`
+(the same id as the `GtkApplication`). It declares `x-scheme-handler/http`,
+`x-scheme-handler/https`, `text/html`, plus `x-scheme-handler/about` and
+`x-scheme-handler/unknown` (the generic `xdg-settings` default-browser path
+also sets those two and checks `text/html` and `https`). `Exec` is written as
+an absolute path to the `search` launcher beside the binary, quoted per the
+desktop-entry spec.
+
+Two front ends use the same implementation (`src/desktop.c`):
+
+- **CLI / helper**: `make -C linux install-desktop`, or in an unpacked release
+  tarball `./install-desktop.sh`. It writes
+  `~/.local/share/applications/app.searchbrowser.SearchLinux.desktop`
+  (`$XDG_DATA_HOME` honoured), refreshes the desktop database when
+  `update-desktop-database` exists, registers the MIME types with
+  `xdg-mime default app.searchbrowser.SearchLinux.desktop …`, and sets
+  `xdg-settings set default-web-browser app.searchbrowser.SearchLinux.desktop`.
+  `./install-desktop.sh --no-default` installs the entry without changing the
+  default; `./install-desktop.sh --status` prints the state; the binary also
+  accepts `--install-desktop`, `--set-default-browser`, `--desktop-status`
+  and `--print-desktop` before GTK starts, so it works without a display.
+- **Settings › Integration**: **Install Desktop Entry** writes the entry;
+  **Make Default Browser** installs it and registers it for http, https and
+  text/html. The status box reports the current default and whether Search is
+  the default, using `xdg-settings check default-web-browser
+  app.searchbrowser.SearchLinux.desktop` (or matching `xdg-mime query default`
+  for http and https). The page sits behind Settings' live search when you
+  type “default browser”.
+
+Manual equivalent:
+
+```sh
+cp linux/search.desktop ~/.local/share/applications/app.searchbrowser.SearchLinux.desktop
+# edit Exec= to the absolute path of ./search if necessary
+xdg-mime default app.searchbrowser.SearchLinux.desktop \
+  x-scheme-handler/http x-scheme-handler/https text/html
+xdg-settings set default-web-browser app.searchbrowser.SearchLinux.desktop
+xdg-settings check default-web-browser app.searchbrowser.SearchLinux.desktop   # yes / no
+```
+
+`xdg-settings` is desktop-environment aware (GNOME/KDE/…); on a generic
+desktop it falls back to `xdg-mime` and `mimeapps.list`. The `.desktop` file is
+included in the release tarball together with `install-desktop.sh`.
+
+**Mail (`mailto:`) / webmail plan**: Search deliberately does *not* register
+`x-scheme-handler/mailto` yet, so installing it cannot hijack the desktop's
+e-mail handler. The planned opt-in handler would add
+`x-scheme-handler/mailto` to `MimeType` only while enabled, translate
+`mailto:user@example.com?subject=…` into a configured webmail compose URL
+(Gmail/Outlook/Fastmail/own template) and fall back to the previous handler or
+`gio launch` an external mail client. Until then `mailto:` links are left to
+the desktop's own handler; the reader and Markdown views keep them as normal
+links.
+
+### Desktop notifications
+
+Finished downloads send a `GNotification` through the `GtkApplication`
+(“Download complete”, body naming the file and folder, `folder-download`
+icon). Settings › Integration has a **Download notifications** switch
+(`download-notifications=true|false` in `settings.ini`, on by default). A
+missing session bus or notification daemon is ignored. There is no
+“update available” notification: Search for Linux has no auto-updater or
+update check (the Mac App Store/Sparkle updater is macOS-only, see below).
+Web pages requesting notification permission still go through the per-site
+permission prompt in `src/sites.c`; that is separate from our own
+`GNotification` messages.
+
+### Single instance
+
+The application uses the `GtkApplication` id
+`app.searchbrowser.SearchLinux` with `G_APPLICATION_HANDLES_COMMAND_LINE`
+instead of `G_APPLICATION_NON_UNIQUE`. The first process owns the id on the
+session bus; a later `./search URL` (for example from a desktop link or
+another application) is forwarded to the running process, opens the URL as a
+new tab in the matching profile's window and exits with status 0. A second
+`./search` with no arguments opens another window in the same process
+(`Ctrl+N` does the same). Without a session bus the application still starts
+standalone. This replaces the Mac's single-instance/default-browser handoff
+for links opened by other apps.
+
+### Folder sync / iCloud
+
+**Out of scope, deliberately not implemented.** The Mac syncs through iCloud
+(`CKShare`/`CKSyncEngine` zone, Apple Account, end-to-end encrypted; see
+`SYNC.md`) and also has a “Sync Macs through a folder” mode. A Linux folder
+sync would need a cross-platform on-disk protocol, merge rules for concurrent
+edits and conflict resolution, which is a separate project and is not part of
+this port. There is no hidden sync daemon and no automatic conflict
+resolution. To move data today, use the existing explicit tools:
+
+- Bookmarks: Export/Import Netscape HTML or a copy of `bookmarks.ini`
+  (Bookmarks panel), see `src/bookmarks.c`.
+- Settings and shortcuts: Export/Import Settings… on Settings › Advanced
+  (`settings_transfer.c`).
+- Spaces/layout: copy the profile's `session.ini` or use spaces export/import
+  (`src/spaces_export.c`).
+- Profiles live under `~/.config/search-linux/` and
+  `~/.local/share/search-linux/`; copy those directories to migrate a profile
+  manually.
+
+### macOS-only services and their Linux status
+
+These are shown as unavailable in Settings › Integration and on
+`search://about`:
+
+| macOS service | Linux status / equivalent |
+|---|---|
+| iCloud sync (`ICloudSync.swift`, `Sync*.swift`) | Not available. Folder sync is out of scope; manual export/import as above. |
+| Handoff (`Handoff.swift`) | Not available; no freedesktop equivalent. Use bookmark/URL copy or send via another app. |
+| Messages verification codes | Not available (Messages is Apple-only). Clipboard one-time-code suggestions from any source are implemented in `src/password_tools.c`/`data/login.js`. |
+| Apple Passwords / Keychain shared groups | Not available. Local logins and autofill addresses/cards use the desktop keyring through libsecret (Secret Service); shared groups have no counterpart. Passkeys (WebAuthn) are blocked on WebKitGTK 2.54.5. |
+| App Store, Sparkle/Office Commun auto-updater, notarization | Not available. Updates are manual downloads of the Linux tarball; no update check or update notification. |
+| Safari extensions / Share extension | WebKitGTK has no Safari extension model; there is no share sheet. Use the system file manager and page actions. |
+| System Settings Automation / AppleScript (`Scripting.swift`) | Not available. Settings are edited in Settings › General…Advanced (`settings.ini`); CLI helper options cover desktop install/status. |
+| HotKey / status-bar menu extra | GTK window menu, shortcuts (`src/shortcuts.c`) and Settings replace global hotkeys/status item. |
+| Default browser / open links from other apps | Implemented with the `.desktop` entry, `xdg-mime`/`xdg-settings`, and single-instance command-line forwarding (above). |
+| Mail web links (`mailto:`) | Not registered by default; opt-in webmail handler is planned (above). |
+
 ## Building
 
 ```sh
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-  make test          # address, omnibox, history, at-rest encryption (AES-256-GCM), settings/settings index/transfer, bookmarks, session, tab sleep, profiles, spaces export, migration/import/export parsers, password tools/autofill/login hardening, HTTP auth/net errors, downloads, filter/adblock/suggest/translate/ai/privacy, updater, markdown, text, archive and document logic (AI also against tests/mock_ai.py and search-mcp)
+  make test          # address, omnibox, history, at-rest encryption (AES-256-GCM), settings/settings index/transfer, bookmarks, session, tab sleep, profiles, spaces export, migration/import/export parsers, password tools/autofill/login hardening, HTTP auth/net errors, downloads, filter/adblock/suggest/translate/ai/privacy, updater, markdown, text, archive and document logic, desktop entry (AI also against tests/mock_ai.py and search-mcp)
   ./tests/ui_security_xvfb.sh    # optional Xvfb UI test (display :54): Settings › Security status, at-rest toggle, sealed history/session, keyring/fallback, 0600 permissions
+  make install-desktop # install the .desktop entry and set Search as default browser
   ./tests/ui_omnibox_xvfb.sh      # optional Xvfb UI test (display :69): keywords, commands, e-mail typo, Clean Link, IDN
   ./tests/ui_updater_xvfb.sh      # optional Xvfb UI test (mock Releases API, banner, download/verify, Settings › Updates, relaunch, display :57)
   ./tests/ui_documents_xvfb.sh   # optional Xvfb UI test (Markdown/text/archive/remote/PDF, display :62)
@@ -1049,6 +1187,7 @@ make               # ./search.bin, started by ./search
 ./tests/ui_import_export_xvfb.sh # welcome + unified Import UI test (display :58)
 ./tests/ui_polish_xvfb.sh      # optional Xvfb UI test (fullscreen, screenshot, pointer lock, settings, display :56)
 ./tests/ui_http_auth_xvfb.sh   # HTTP/proxy auth, keyring, captive portal, DNS retry (display :55)
+./tests/ui_integration_xvfb.sh # optional Xvfb UI test (Settings › Integration, single instance, notification, display :53)
 ./search           # start it
 ```
 
@@ -1076,6 +1215,17 @@ verify the history decrypts and still displays in `search://history`.
 sidebar pages, live search across pages, the Advanced page, and Reset to
 Defaults through its confirmation dialog, verifying the resulting
 `settings.ini` and `shortcuts.ini`.
+
+`tests/ui_integration_xvfb.sh` runs under `Xvfb :53`
+(`SEARCH_INTEGRATION_UI_DISPLAY` overrides) in an isolated session bus and
+data/config directories: it opens Settings › Integration, installs the
+`.desktop` entry (validated with `desktop-file-validate`), clicks **Make
+Default Browser** and checks `xdg-settings check default-web-browser` plus
+`xdg-mime query default` for http, https and text/html; then it launches a
+second `./search URL` to verify single-instance forwarding (one process, URL
+opens as a tab) and triggers a local attachment download while monitoring
+`org.freedesktop.Notifications` on D-Bus for the **Download complete**
+`GNotification`. `EVIDENCE_DIR=…` copies screenshots, app log and D-Bus log.
 
 `tests/ui_documents_xvfb.sh` checks the document views under Xvfb `:62`
 (`UI_DISPLAY=:63` overrides): local Markdown preview/edit/`Ctrl+S` save,
@@ -1242,6 +1392,8 @@ WebKit libraries to the helpers.
 | `data/autofill.js` | Address/contact/payment field detection and click-only form filling |
 | `src/internal.c` | `search://` pages as HTML |
 | `tests/http_auth_test_server.py` | Local 401 Basic, 407 Proxy and captive-portal test servers |
+| `src/desktop.c`, `src/desktop.h` | `.desktop` entry, Exec quoting, launcher path resolution, xdg-mime/xdg-settings registration and status |
+| `search.desktop`, `install-desktop.sh` | Shipped desktop entry template and CLI installer wrapper (also `make install-desktop`) |
 | `src/zoom.c` | Zoom levels remembered per site |
 | `src/reading.c` | Find indicator state, page-outline line parser, scroll-message parser, reader option JS preambles |
 | `data/hide-picker.js` | Element picker for "hide for good" |
@@ -1259,7 +1411,7 @@ WebKit libraries to the helpers.
 | `search-mcp` | Stdio MCP server for AI tools (stdlib Python) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_http_auth.c`, `test_neterror.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path), `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
 
 ## Still to port
 
@@ -1302,7 +1454,8 @@ WebKit libraries to the helpers.
 - Full Chrome extension execution (WebKit's engine is not built/usable here),
   iCloud sync, Handoff, Messages verification codes, Apple Passwords shared
   groups: no Linux counterpart. The port's own lightweight loader is described
-  under "Extensions" above.
+  under "Extensions" above; default-browser registration uses the .desktop
+  entry, xdg-mime/xdg-settings and single-instance command-line forwarding.
 - Updater limits: the Mac auto-updater's automatic installation/signature
   policy and install on next launch have no Linux counterpart. Linux checks
   GitHub Releases, shows a banner, optionally downloads and SHA-256-verifies
@@ -1313,7 +1466,8 @@ WebKit libraries to the helpers.
   history/reading-list import, password keychain extraction from Chrome/Firefox
   (use the CSV export), open-tab/session import, and extension import. The Mac
   four-page welcome wizard is a single Welcome panel plus What's New dialog
-  here; default-browser registration and e-mail opt-in are not included.
+  here; default-browser registration is under Settings › Integration and
+  e-mail opt-in is not included.
 - AI gaps: the bundled llama.cpp engine (`Engine/search-ai-engine.cpp`,
   `engine.sh`, model download/pinning) is macOS-only (codesign, Metal); Linux
   uses a configurable OpenAI-compatible endpoint (local Ollama, LM Studio,

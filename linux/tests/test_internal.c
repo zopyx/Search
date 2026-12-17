@@ -42,6 +42,11 @@ int main(void) {
     EXPECT(strstr(about, "Version 0.0.1") != NULL, "about version");
     EXPECT(strstr(about, "github.com/zopyx/Search/releases") != NULL, "about releases link");
     EXPECT(strstr(about, "Passkeys (WebAuthn) are not available on Linux") != NULL, "about passkey note");
+    EXPECT(strstr(about, "macOS-only services are not available on Linux") != NULL, "about macOS services note");
+    EXPECT(strstr(about, "iCloud sync") != NULL && strstr(about, "App Store") != NULL &&
+           strstr(about, "Handoff") != NULL && strstr(about, "Apple Passwords") != NULL,
+           "about names Apple-only services");
+    EXPECT(strstr(about, "xdg-mime and xdg-settings") != NULL, "about desktop integration note");
     g_free(about);
 
     if (failures) {

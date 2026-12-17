@@ -32,7 +32,7 @@ int main(void) {
     static const char *wanted_pages[] = {
         "general", "appearance", "layout", "omnibox", "profiles", "tabs",
         "downloads", "updates", "privacy", "passwords", "ai", "security", "adblock", "sites", "bookmarks",
-        "keyboard", "autofill", "developer", "extensions", "advanced",
+        "keyboard", "autofill", "developer", "extensions", "advanced", "integration",
     };
     gsize page_count = 0;
     const SettingsPageInfo *pages = settings_index_pages(&page_count);
@@ -66,6 +66,10 @@ int main(void) {
     // description and keywords.
     GPtrArray *hits = settings_index_search("proxy");
     EXPECT(hits->len >= 1 && results_contain(hits, "advanced.proxy"), "search proxy");
+    g_ptr_array_unref(hits);
+
+    hits = settings_index_search("default browser");
+    EXPECT(results_contain(hits, "integration.default-browser"), "search default browser");
     g_ptr_array_unref(hits);
 
     hits = settings_index_search("THEME");

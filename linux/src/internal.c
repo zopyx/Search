@@ -80,7 +80,13 @@ char *internal_page(const char *name, const PageLink *links, guint count) {
                         "macOS-only.</p>"
                         "<p class=\"url\">Settings › Security shows the vault status: history, session "
                         "and closed tabs can be sealed at rest with AES-256-GCM (key in the desktop "
-                        "keyring or a 0600 key file); config and data files are kept at 0600.</p>");
+                        "keyring or a 0600 key file); config and data files are kept at 0600.</p>"
+                        "<p class=\"url\">macOS-only services are not available on Linux: iCloud sync "
+                        "(folder sync is out of scope; use bookmark/space/settings export and import), "
+                        "Handoff, Messages verification codes, Apple Passwords/Keychain shared groups, "
+                        "the App Store and the Mac auto-updater. Default browser registration uses the "
+                        "freedesktop .desktop entry with xdg-mime and xdg-settings "
+                        "(Settings › Integration).</p>");
     } else if (count == 0) {
         g_string_append(html, "<p class=\"empty\">Nothing here yet.</p>");
     } else {

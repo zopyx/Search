@@ -65,6 +65,9 @@ static const SettingsPageInfo pages[] = {
     {"advanced", "Advanced",
      "Proxy, translation endpoint, settings transfer and reset.",
      "advanced proxy endpoint transfer export import reset defaults settings.ini shortcuts.ini"},
+    {"integration", "Integration",
+     "Default browser registration, desktop notifications and macOS-only services.",
+     "integration desktop default browser xdg mime handler notification macos icloud handoff services"},
 };
 
 static const SettingsEntry entries[] = {
@@ -80,6 +83,16 @@ static const SettingsEntry entries[] = {
     {"general.translate-target", "general", "Translate to",
      "Target language in the page context menu's Translate to submenu.",
      "translate language german french spanish italian dutch polish russian chinese"},
+
+    {"integration.default-browser", "integration", "Default browser",
+     "Install the .desktop entry and register http, https and text/html with xdg-mime and xdg-settings.",
+     "integration desktop default browser xdg mime handler http https html web"},
+    {"integration.notifications", "integration", "Download notifications",
+     "Show a desktop notification through GNotification when a download finishes.",
+     "integration desktop notifications gnotification download complete"},
+    {"integration.services", "integration", "macOS-only services",
+     "iCloud sync, Handoff, Messages codes, Apple Passwords, App Store and the Mac updater are not available on Linux.",
+     "integration macos icloud handoff messages apple passwords app store updater unavailable services"},
 
     {"appearance.theme", "appearance", "Theme",
      "Follow the desktop, or pick light or dark.",

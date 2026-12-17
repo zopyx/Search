@@ -338,6 +338,7 @@ static void settings_defaults(Settings *s) {
     s->ask_where_to_save = FALSE;
     s->remember_download_folder = FALSE;
     s->always_show_downloads = FALSE;
+    s->download_notifications = TRUE;
     g_free(s->last_download_dir);
     s->last_download_dir = g_strdup("");
     s->translate_enabled = TRUE;
@@ -473,6 +474,8 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
         read_bool(file, "remember-download-folder", s->remember_download_folder);
     s->always_show_downloads =
         read_bool(file, "always-show-downloads", s->always_show_downloads);
+    s->download_notifications =
+        read_bool(file, "download-notifications", s->download_notifications);
     read_string(file, "last-download-dir", &s->last_download_dir);
     s->block_popups = read_bool(file, "block-popups", s->block_popups);
     s->custom_filters = read_bool(file, "custom-filters", s->custom_filters);
@@ -578,6 +581,7 @@ static void settings_fill_file(const Settings *s, GKeyFile *file) {
     g_key_file_set_boolean(file, "general", "ask-where-to-save", s->ask_where_to_save);
     g_key_file_set_boolean(file, "general", "remember-download-folder", s->remember_download_folder);
     g_key_file_set_boolean(file, "general", "always-show-downloads", s->always_show_downloads);
+    g_key_file_set_boolean(file, "general", "download-notifications", s->download_notifications);
     g_key_file_set_string(file, "general", "last-download-dir",
                           s->last_download_dir ? s->last_download_dir : "");
     g_key_file_set_boolean(file, "general", "block-popups", s->block_popups);
