@@ -68,6 +68,7 @@ Settings *settings_open(const char *path) {
     s->bookmarks_bar_icons = FALSE;
     s->block_popups = TRUE;
     s->custom_filters = TRUE;
+    s->suggest = FALSE;
     s->theme = THEME_SYSTEM;
     s->proxy = g_strdup("");
     s->warn_download_duplicates = TRUE;
@@ -96,31 +97,31 @@ Settings *settings_open(const char *path) {
         }
         GError *e = NULL;
         gboolean b = g_key_file_get_boolean(file, "general", "block-ads", &e);
-        if (e) g_error_free(e);
+        if (e) g_clear_error(&e);
         else s->block_ads = b;
         b = g_key_file_get_boolean(file, "general", "restore-session", &e);
-        if (e) g_error_free(e);
+        if (e) g_clear_error(&e);
         else s->restore_session = b;
         b = g_key_file_get_boolean(file, "general", "sidebar", &e);
-        if (e) g_error_free(e);
+        if (e) g_clear_error(&e);
         else s->sidebar = b;
         b = g_key_file_get_boolean(file, "general", "bookmarks-bar", &e);
-        if (e) g_error_free(e);
+        if (e) g_clear_error(&e);
         else s->bookmarks_bar = b;
         b = g_key_file_get_boolean(file, "general", "bookmarks-bar-icons", &e);
-        if (e) g_error_free(e);
+        if (e) g_clear_error(&e);
         else s->bookmarks_bar_icons = b;
         b = g_key_file_get_boolean(file, "general", "warn-download-duplicates", &e);
-        if (e) g_error_free(e);
+        if (e) g_clear_error(&e);
         else s->warn_download_duplicates = b;
         b = g_key_file_get_boolean(file, "general", "ask-where-to-save", &e);
-        if (e) g_error_free(e);
+        if (e) g_clear_error(&e);
         else s->ask_where_to_save = b;
         b = g_key_file_get_boolean(file, "general", "remember-download-folder", &e);
-        if (e) g_error_free(e);
+        if (e) g_clear_error(&e);
         else s->remember_download_folder = b;
         b = g_key_file_get_boolean(file, "general", "always-show-downloads", &e);
-        if (e) g_error_free(e);
+        if (e) g_clear_error(&e);
         else s->always_show_downloads = b;
         char *last_dir = g_key_file_get_string(file, "general", "last-download-dir", NULL);
         if (last_dir) {
@@ -128,11 +129,14 @@ Settings *settings_open(const char *path) {
             s->last_download_dir = last_dir;
         }
         b = g_key_file_get_boolean(file, "general", "block-popups", &e);
-        if (e) g_error_free(e);
+        if (e) g_clear_error(&e);
         else s->block_popups = b;
         b = g_key_file_get_boolean(file, "general", "custom-filters", &e);
-        if (e) g_error_free(e);
+        if (e) g_clear_error(&e);
         else s->custom_filters = b;
+        b = g_key_file_get_boolean(file, "general", "suggestions", &e);
+        if (e) g_clear_error(&e);
+        else s->suggest = b;
     }
     if (error) g_error_free(error);
     g_key_file_free(file);
@@ -157,6 +161,7 @@ void settings_save(Settings *s) {
     g_key_file_set_string(file, "general", "last-download-dir", s->last_download_dir ? s->last_download_dir : "");
     g_key_file_set_boolean(file, "general", "block-popups", s->block_popups);
     g_key_file_set_boolean(file, "general", "custom-filters", s->custom_filters);
+    g_key_file_set_boolean(file, "general", "suggestions", s->suggest);
     gsize len = 0;
     char *data = g_key_file_to_data(file, &len, NULL);
     char *dir = g_path_get_dirname(s->path);

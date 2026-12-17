@@ -25,6 +25,7 @@ int main(void) {
     EXPECT(s->sidebar == TRUE, "sidebar shown by default");
     EXPECT(s->bookmarks_bar == TRUE, "bookmarks bar shown by default");
     EXPECT(s->bookmarks_bar_icons == FALSE, "bookmarks bar titles by default");
+    EXPECT(s->suggest == FALSE, "engine suggestions off by default");
     EXPECT(s->theme == THEME_SYSTEM, "system theme by default");
     EXPECT(s->warn_download_duplicates == TRUE, "duplicate download warning on by default");
     EXPECT(s->ask_where_to_save == FALSE, "ask where to save off by default");
@@ -42,6 +43,7 @@ int main(void) {
     s->bookmarks_bar_icons = TRUE;
     s->block_popups = FALSE;
     s->custom_filters = FALSE;
+    s->suggest = TRUE;
     s->theme = THEME_DARK;
     s->warn_download_duplicates = FALSE;
     s->ask_where_to_save = TRUE;
@@ -61,6 +63,7 @@ int main(void) {
     EXPECT(again->bookmarks_bar_icons == TRUE, "bookmarks bar style saved");
     EXPECT(again->block_popups == FALSE, "popup blocker saved");
     EXPECT(again->custom_filters == FALSE, "custom filters saved");
+    EXPECT(again->suggest == TRUE, "suggestions saved");
     EXPECT(again->theme == THEME_DARK, "theme saved");
     EXPECT(again->warn_download_duplicates == FALSE, "duplicate warning saved");
     EXPECT(again->ask_where_to_save == TRUE, "ask where saved");
@@ -68,6 +71,15 @@ int main(void) {
     EXPECT(again->always_show_downloads == TRUE, "always show downloads saved");
     EXPECT(g_strcmp0(again->last_download_dir, "/home/someone/Downloads/saved") == 0, "last folder saved");
     settings_free(again);
+
+    // A partial settings file keeps the defaults for the missing keys and
+    // reads the one that is there.
+    g_file_set_contents(path, "[general]\nengine=brave\nsuggestions=true\n", -1, NULL);
+    Settings *partial = settings_open(path);
+    EXPECT(partial->engine == ENGINE_BRAVE, "partial file reads engine");
+    EXPECT(partial->suggest == TRUE, "partial file reads suggestions");
+    EXPECT(partial->block_ads == TRUE, "partial file keeps block ads default");
+    settings_free(partial);
 
     // The engines are the ones Engine.swift has, with the same templates.
     EXPECT(strcmp(settings_engine_template(ENGINE_GOOGLE), "https://www.google.com/search?q=%s") == 0,

@@ -48,6 +48,14 @@ so the frame is rebuilt in GTK.
 - **Bookmark folders**: nested folders (`Work/Projects`) with bookmarks in
   order. `bookmarks.ini` keeps the original flat `[bookmarkN]` groups and adds
   optional `folder=` keys and a `[folders]` list, so old files load unchanged.
+- **Live suggestions from the search engine** (`src/suggest.c`, off by default
+  under Settings › General › Suggestions from the search engine): after a
+  200 ms pause the field asks the chosen engine's OpenSearch suggest endpoint
+  (Google, DuckDuckGo, Bing, Brave, Startpage, Ecosia, Qwant and Kagi), cancels
+  the request before it on the next keystroke, keeps at most eight rows and
+  ranks them together with history and bookmarks. Only plain words leave the
+  machine: addresses, host names, paths, email addresses, long pastes and
+  key-like tokens are filtered out, and private tabs never ask.
 - **Panels** sliding over the right (bookmarks, history, downloads) with a
   filter box. The **Bookmarks manager** shows the folder tree with indented
   bookmarks and buttons for **Open All in Tabs**, new folder (`+ Folder`),
@@ -181,7 +189,8 @@ so the frame is rebuilt in GTK.
   as tabs (also how a link from another program gets here).
 - **Settings** (`Ctrl+,`), seven pages: *General* — search engine (Google,
   DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
-  (system/light/dark), ad blocking, session restore, proxy (empty follows the
+  (system/light/dark), ad blocking, session restore, live search suggestions
+  (off), proxy (empty follows the
   desktop's own); *Bookmarks* — **Bookmarks bar** on/off and bar style
   (titles / icons only), plus Export HTML, Export Bookmark File and Import;
   Downloads (warn before downloading again, ask where to save each file,
@@ -289,7 +298,7 @@ is in Settings › Passwords, and Duplicate Tab here is `Ctrl+Shift+D` because
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-make test          # address, history, settings, bookmarks, session, password tools, downloads, filter/adblock/privacy logic
+make test          # address, history, settings, bookmarks, session, password tools, downloads, filter/adblock/suggest/privacy logic
 ./search           # start it
 ```
 
@@ -323,6 +332,7 @@ WebKit libraries to the helpers.
 | `src/address.c` | Typed text → URL or search (`Address.swift`, `Engine.swift`) |
 | `src/history.c` | History file, JSON-lines, suggestions, delete/clear, JSON/HTML export |
 | `src/downloads.c` | Download rows: state, speed, duplicates, unique paths |
+| `src/suggest.c` | Search-engine suggestions: endpoints, privacy filter, parsing, ranking, async libsoup client |
 | `src/bookmarks.c` | Bookmarks key file, folders, ordering, sort, HTML/INI export |
 | `src/settings.c` | Settings key file, search engines (`Engine.swift`) |
 | `src/filters.c` | Custom filter list, Adblock-subset parser and WebKit rule compiler |
@@ -346,7 +356,7 @@ WebKit libraries to the helpers.
 | `data/adblock-base.txt` | Built-in ABP filter list: ad/tracker hosts, cosmetic slots |
 | `data/adblock-media.txt` | Built-in ABP list: YouTube and SoundCloud rules |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-| `tests/` | Unit tests for the logic modules, plus `ui_passwords_test.sh` (Xvfb) |
+| `tests/` | Unit tests for the logic modules, including a local mock HTTP suggest endpoint (`test_suggest.c`), plus `ui_passwords_test.sh` (Xvfb) |
 
 ## Still to port
 
