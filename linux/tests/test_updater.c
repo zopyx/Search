@@ -16,8 +16,8 @@ static int failures = 0;
     } while (0)
 
 static void test_versions(void) {
-    EXPECT(updater_version_compare("0.0.1", "0.0.2") < 0, "0.0.1 older than 0.0.2");
-    EXPECT(updater_version_compare("0.0.2", "0.0.1") > 0, "0.0.2 newer than 0.0.1");
+    EXPECT(updater_version_compare("0.0.1", "9.9.9") < 0, "0.0.1 older than 9.9.9");
+    EXPECT(updater_version_compare("9.9.9", "0.0.1") > 0, "9.9.9 newer than 0.0.1");
     EXPECT(updater_version_compare("0.0.1", "0.0.1") == 0, "equal versions");
     EXPECT(updater_version_compare("1.0.0", "1.0") == 0, "missing patch equals zero");
     EXPECT(updater_version_compare("0.10.0", "0.9.9") > 0, "numeric, not lexical");
@@ -27,15 +27,15 @@ static void test_versions(void) {
     EXPECT(updater_version_compare("1.0.0-alpha", "1.0.0-beta") < 0, "prerelease names");
     EXPECT(updater_version_compare("1.0.0-alpha.2", "1.0.0-alpha.10") < 0, "numeric prerelease");
     EXPECT(updater_version_compare("1.0.0-1", "1.0.0-alpha") < 0, "numeric prerelease lower");
-    EXPECT(updater_version_compare("v0.0.2", "0.0.1") > 0, "leading v accepted");
-    EXPECT(updater_version_is_newer("0.0.2", "0.0.1"), "is_newer");
+    EXPECT(updater_version_compare("v9.9.9", "0.0.1") > 0, "leading v accepted");
+    EXPECT(updater_version_is_newer("9.9.9", "0.0.1"), "is_newer");
     EXPECT(!updater_version_is_newer("0.0.1", "0.0.1"), "same is not newer");
 
     char *v = updater_version_from_tag("linux-v1.2.3");
     EXPECT(g_strcmp0(v, "1.2.3") == 0, "linux tag version");
     g_free(v);
-    v = updater_version_from_tag("linux-v0.0.2-rc.1");
-    EXPECT(g_strcmp0(v, "0.0.2-rc.1") == 0, "linux prerelease tag");
+    v = updater_version_from_tag("linux-v9.9.9-rc.1");
+    EXPECT(g_strcmp0(v, "9.9.9-rc.1") == 0, "linux prerelease tag");
     g_free(v);
     EXPECT(updater_version_from_tag("v1.2.3") == NULL, "mac tag ignored");
     EXPECT(updater_version_from_tag("linux-v") == NULL, "empty linux tag invalid");
@@ -45,15 +45,15 @@ static void test_versions(void) {
 
 static const char *SAMPLE_JSON =
     "{\n"
-    "  \"tag_name\": \"linux-v0.0.2\",\n"
-    "  \"name\": \"Search for Linux 0.0.2\",\n"
-    "  \"html_url\": \"https://github.com/zopyx/Search/releases/tag/linux-v0.0.2\",\n"
+    "  \"tag_name\": \"linux-v9.9.9\",\n"
+    "  \"name\": \"Search for Linux 9.9.9\",\n"
+    "  \"html_url\": \"https://github.com/zopyx/Search/releases/tag/linux-v9.9.9\",\n"
     "  \"body\": \"Line one\\nLine \\\"two\\\" \\u00e4\",\n"
     "  \"assets\": [\n"
-    "    {\"name\": \"search-macos-0.0.2.zip\", \"browser_download_url\": \"https://example.com/mac.zip\", \"size\": 99},\n"
-    "    {\"name\": \"search-linux-0.0.2-x86_64.tar.gz.sha256\", \"browser_download_url\": \"https://example.com/search-linux-0.0.2-x86_64.tar.gz.sha256\", \"size\": 90},\n"
-    "    {\"name\": \"search-linux-0.0.2-arm64.tar.gz\", \"browser_download_url\": \"https://example.com/arm64.tar.gz\", \"size\": 88},\n"
-    "    {\"name\": \"search-linux-0.0.2-x86_64.tar.gz\", \"browser_download_url\": \"https://example.com/search-linux-0.0.2-x86_64.tar.gz\", \"size\": 12345}\n"
+    "    {\"name\": \"search-macos-9.9.9.zip\", \"browser_download_url\": \"https://example.com/mac.zip\", \"size\": 99},\n"
+    "    {\"name\": \"search-linux-9.9.9-x86_64.tar.gz.sha256\", \"browser_download_url\": \"https://example.com/search-linux-9.9.9-x86_64.tar.gz.sha256\", \"size\": 90},\n"
+    "    {\"name\": \"search-linux-9.9.9-arm64.tar.gz\", \"browser_download_url\": \"https://example.com/arm64.tar.gz\", \"size\": 88},\n"
+    "    {\"name\": \"search-linux-9.9.9-x86_64.tar.gz\", \"browser_download_url\": \"https://example.com/search-linux-9.9.9-x86_64.tar.gz\", \"size\": 12345}\n"
     "  ]\n"
     "}";
 
@@ -61,24 +61,24 @@ static void test_parse(void) {
     UpdateRelease *rel = updater_release_parse(SAMPLE_JSON, strlen(SAMPLE_JSON));
     EXPECT(rel != NULL, "sample release parses");
     if (rel != NULL) {
-        EXPECT(g_strcmp0(rel->tag_name, "linux-v0.0.2") == 0, "tag");
-        EXPECT(g_strcmp0(rel->version, "0.0.2") == 0, "version from tag");
-        EXPECT(g_strcmp0(rel->name, "Search for Linux 0.0.2") == 0, "release name");
+        EXPECT(g_strcmp0(rel->tag_name, "linux-v9.9.9") == 0, "tag");
+        EXPECT(g_strcmp0(rel->version, "9.9.9") == 0, "version from tag");
+        EXPECT(g_strcmp0(rel->name, "Search for Linux 9.9.9") == 0, "release name");
         EXPECT(g_strcmp0(rel->release_url,
-                         "https://github.com/zopyx/Search/releases/tag/linux-v0.0.2") == 0,
+                         "https://github.com/zopyx/Search/releases/tag/linux-v9.9.9") == 0,
                "release url");
         EXPECT(strstr(rel->notes, "Line one\nLine \"two\"") != NULL, "notes unescaped");
         EXPECT(strstr(rel->notes, "\xc3\xa4") != NULL, "unicode escape decoded");
-        EXPECT(g_strcmp0(rel->asset_name, "search-linux-0.0.2-x86_64.tar.gz") == 0,
+        EXPECT(g_strcmp0(rel->asset_name, "search-linux-9.9.9-x86_64.tar.gz") == 0,
                "x86_64 tarball selected");
         EXPECT(g_strcmp0(rel->asset_url,
-                         "https://example.com/search-linux-0.0.2-x86_64.tar.gz") == 0,
+                         "https://example.com/search-linux-9.9.9-x86_64.tar.gz") == 0,
                "tarball url selected");
         EXPECT(g_strcmp0(rel->checksum_name,
-                         "search-linux-0.0.2-x86_64.tar.gz.sha256") == 0,
+                         "search-linux-9.9.9-x86_64.tar.gz.sha256") == 0,
                "checksum asset selected");
         EXPECT(g_strcmp0(rel->checksum_url,
-                         "https://example.com/search-linux-0.0.2-x86_64.tar.gz.sha256") == 0,
+                         "https://example.com/search-linux-9.9.9-x86_64.tar.gz.sha256") == 0,
                "checksum url selected");
         EXPECT(rel->asset_size == 12345, "asset size");
         updater_release_free(rel);
@@ -108,7 +108,7 @@ static void test_parse(void) {
     EXPECT(updater_release_parse(mac, strlen(mac)) == NULL, "mac release rejected");
 
     // Malformed or truncated JSON is rejected.
-    const char *bad = "{\"tag_name\":\"linux-v0.0.2\",\"assets\":[";
+    const char *bad = "{\"tag_name\":\"linux-v9.9.9\",\"assets\":[";
     EXPECT(updater_release_parse(bad, strlen(bad)) == NULL, "truncated JSON rejected");
     EXPECT(updater_release_parse("not json", 8) == NULL, "garbage rejected");
     EXPECT(updater_release_parse("[]", 2) == NULL, "array root rejected");
@@ -285,12 +285,12 @@ static void wait_done(WaitCtx *ctx) {
 
 static char *release_json_for_port(guint16 port) {
     return g_strdup_printf(
-        "{\"tag_name\":\"linux-v0.0.2\",\"name\":\"Search for Linux 0.0.2\","
-        "\"html_url\":\"https://github.com/zopyx/Search/releases/tag/linux-v0.0.2\","
+        "{\"tag_name\":\"linux-v9.9.9\",\"name\":\"Search for Linux 9.9.9\","
+        "\"html_url\":\"https://github.com/zopyx/Search/releases/tag/linux-v9.9.9\","
         "\"body\":\"Notes\",\"assets\":["
-        "{\"name\":\"search-macos-0.0.2.zip\",\"browser_download_url\":\"http://127.0.0.1:%u/mac.zip\",\"size\":5},"
-        "{\"name\":\"search-linux-0.0.2-x86_64.tar.gz.sha256\",\"browser_download_url\":\"http://127.0.0.1:%u/search-linux-0.0.2-x86_64.tar.gz.sha256\",\"size\":68},"
-        "{\"name\":\"search-linux-0.0.2-x86_64.tar.gz\",\"browser_download_url\":\"http://127.0.0.1:%u/search-linux-0.0.2-x86_64.tar.gz\",\"size\":17}"
+        "{\"name\":\"search-macos-9.9.9.zip\",\"browser_download_url\":\"http://127.0.0.1:%u/mac.zip\",\"size\":5},"
+        "{\"name\":\"search-linux-9.9.9-x86_64.tar.gz.sha256\",\"browser_download_url\":\"http://127.0.0.1:%u/search-linux-9.9.9-x86_64.tar.gz.sha256\",\"size\":68},"
+        "{\"name\":\"search-linux-9.9.9-x86_64.tar.gz\",\"browser_download_url\":\"http://127.0.0.1:%u/search-linux-9.9.9-x86_64.tar.gz\",\"size\":17}"
         "]}",
         port, port, port);
 }
@@ -299,7 +299,7 @@ static void test_mock_http(void) {
     const char *tarball_bytes = "fake tarball data";
     gsize tarball_len = strlen(tarball_bytes);
     char *sha = updater_sha256_hex(tarball_bytes, tarball_len);
-    char *checksum = g_strdup_printf("%s  search-linux-0.0.2-x86_64.tar.gz\n", sha);
+    char *checksum = g_strdup_printf("%s  search-linux-9.9.9-x86_64.tar.gz\n", sha);
 
     // Bind the server first, then build release JSON carrying its port.
     MockServer *server = g_new0(MockServer, 1);
@@ -333,13 +333,13 @@ static void test_mock_http(void) {
     EXPECT(ctx.error == NULL || ctx.error[0] == '\0', "check has no error");
     EXPECT(ctx.release != NULL, "release parsed over HTTP");
     if (ctx.release != NULL) {
-        EXPECT(g_strcmp0(ctx.release->version, "0.0.2") == 0, "mock release version");
+        EXPECT(g_strcmp0(ctx.release->version, "9.9.9") == 0, "mock release version");
         EXPECT(updater_version_is_newer(ctx.release->version, updater_version()),
                "mock release is newer than this build");
         char *want_url = g_strdup_printf(
-            "http://127.0.0.1:%u/search-linux-0.0.2-x86_64.tar.gz", server->port);
+            "http://127.0.0.1:%u/search-linux-9.9.9-x86_64.tar.gz", server->port);
         char *want_sha = g_strdup_printf(
-            "http://127.0.0.1:%u/search-linux-0.0.2-x86_64.tar.gz.sha256", server->port);
+            "http://127.0.0.1:%u/search-linux-9.9.9-x86_64.tar.gz.sha256", server->port);
         EXPECT(g_strcmp0(ctx.release->asset_url, want_url) == 0, "asset URL selected");
         EXPECT(g_strcmp0(ctx.release->checksum_url, want_sha) == 0, "checksum URL selected");
         g_free(want_url);
@@ -382,7 +382,7 @@ static void test_mock_http(void) {
     bad->listener = g_socket_listener_new();
     bad->port = g_socket_listener_add_any_inet_port(bad->listener, NULL, NULL);
     char *bad_checksum = g_strdup(
-        "0000000000000000000000000000000000000000000000000000000000000000  search-linux-0.0.2-x86_64.tar.gz\n");
+        "0000000000000000000000000000000000000000000000000000000000000000  search-linux-9.9.9-x86_64.tar.gz\n");
     bad->release_json = release_json_for_port(bad->port);
     bad->tarball = (char *)tarball_bytes;
     bad->tarball_len = tarball_len;
@@ -401,7 +401,7 @@ static void test_mock_http(void) {
         EXPECT(ctx.error != NULL && strstr(ctx.error, "SHA-256 mismatch") != NULL,
                "mismatched checksum reported");
         EXPECT(ctx.path == NULL || ctx.path[0] == '\0', "no path on checksum mismatch");
-        char *expected_path = g_build_filename(dir, "search-linux-0.0.2-x86_64.tar.gz", NULL);
+        char *expected_path = g_build_filename(dir, "search-linux-9.9.9-x86_64.tar.gz", NULL);
         EXPECT(!g_file_test(expected_path, G_FILE_TEST_EXISTS), "tampered file not saved");
         g_free(expected_path);
         ctx_clear(&ctx);

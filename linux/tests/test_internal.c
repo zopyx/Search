@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "updater.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -39,7 +40,9 @@ int main(void) {
 
     char *about = internal_page("about", NULL, 0);
     EXPECT(strstr(about, "GTK 4 and WebKitGTK 6.0") != NULL, "about text");
-    EXPECT(strstr(about, "Version 0.0.1") != NULL, "about version");
+    char want_version[64];
+    snprintf(want_version, sizeof want_version, "Version %s", SEARCH_LINUX_VERSION);
+    EXPECT(strstr(about, want_version) != NULL, "about version");
     EXPECT(strstr(about, "github.com/zopyx/Search/releases") != NULL, "about releases link");
     EXPECT(strstr(about, "Passkeys (WebAuthn) are not available on Linux") != NULL, "about passkey note");
     EXPECT(strstr(about, "macOS-only services are not available on Linux") != NULL, "about macOS services note");
