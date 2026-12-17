@@ -14,9 +14,12 @@
 #include "zoom.h"
 #include "menu.h"
 #include "shortcuts.h"
+#include "adblock.h"
 
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
+#include <libsoup/soup.h>
+#include <glib/gstdio.h>
 
 #include <math.h>
 #include <string.h>
@@ -44,6 +47,12 @@ typedef struct {
     int split_id; // 0: one page in the window, else a split group in its space
     char *last_prompt; // login form already offered to save, so it isn't asked twice
     gboolean is_private; // ephemeral session, nothing kept
+    char *adblock_host;     // host the filter state below was chosen for
+    gboolean adblock_paused; // blocking is off for this site
+    gboolean adblock_active; // the compiled filter is attached to this view
+    gboolean adblock_started_with_filter; // the current load began with the filter on
+    guint adblock_lists;    // enabled lists (diagnostics)
+    guint adblock_rules;    // rules across the enabled lists (diagnostics)
 } Tab;
 
 typedef struct Group {
@@ -156,8 +165,14 @@ struct App {
     GtkWidget *settings_window;
     gpointer settings_ui; // SettingsUi, NULL while the dialog is closed
 
-    WebKitUserContentFilter *filter;
+    Adblock *adblock;
+    WebKitUserContentFilter *adblock_filter;
     WebKitUserContentFilterStore *filter_store;
+    SoupSession *adblock_session;
+    guint adblock_compile_seq;
+    gboolean adblock_compiling;
+    gboolean adblock_first_ready;
+    GtkWidget *adblock_page_box; // Settings › Ad Blocking content while open
     char *reader_js;
     char *login_js;
     char *peek_js;
@@ -191,6 +206,13 @@ static void schedule_save(App *app);
 static void save_session_now(App *app);
 static void apply_theme(App *app);
 static void apply_block_ads(App *app);
+static void apply_adblock_to_all_views(App *app);
+static void adblock_page_refresh(App *app);
+static void adblock_recompile(App *app);
+static void adblock_tab_apply(Tab *tab, const char *uri);
+static gboolean is_web_uri(const char *uri);
+static gboolean on_view_decide_policy(WebKitWebView *view, WebKitPolicyDecision *decision,
+                                      WebKitPolicyDecisionType type, gpointer data);
 static void render_panel(App *app);
 static void close_panel(App *app);
 static void on_counted_matches(WebKitFindController *fc, guint count, gpointer data);
@@ -503,6 +525,8 @@ static void on_view_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpo
     App *app = tab->app;
     if (event == WEBKIT_LOAD_STARTED) {
         tab->reader = FALSE;
+        adblock_tab_apply(tab, webkit_web_view_get_uri(view));
+        tab->adblock_started_with_filter = tab->adblock_active;
         apply_hide_rules(tab);
         if (tab == app->active && app->fill_revealer &&
             gtk_revealer_get_reveal_child(GTK_REVEALER(app->fill_revealer))) {
@@ -599,6 +623,7 @@ static void close_tab(App *app, Tab *tab) {
     g_free(tab->name);
     g_free(tab->pending_uri);
     g_free(tab->last_prompt);
+    g_free(tab->adblock_host);
     g_free(tab);
     g_object_unref(view);
     g_object_unref(row);
@@ -680,6 +705,22 @@ static GtkWidget *on_view_create(WebKitWebView *view, WebKitNavigationAction *ac
     Tab *newtab = app_open_tab_in(app, space, NULL, FALSE, NULL);
     activate_tab(app, newtab);
     return newtab->view;
+}
+
+// A main-frame navigation is where the per-site exception is looked at: the
+// tab's filter is attached or taken off before the page's own requests go.
+static gboolean on_view_decide_policy(WebKitWebView *view, WebKitPolicyDecision *decision,
+                                      WebKitPolicyDecisionType type, gpointer data) {
+    (void)view;
+    Tab *tab = data;
+    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {
+        WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(
+            WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+        WebKitURIRequest *request = action ? webkit_navigation_action_get_request(action) : NULL;
+        const char *uri = request ? webkit_uri_request_get_uri(request) : NULL;
+        if (uri != NULL) adblock_tab_apply(tab, uri);
+    }
+    return FALSE;
 }
 
 // A popover menu over a row: Pin/Unpin and Close for a tab, Unpin for a pin.
@@ -835,10 +876,6 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     g_object_ref_sink(tab->view); // the tab owns one reference; parents hold their own
     WebKitSettings *settings = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(tab->view));
     webkit_settings_set_enable_developer_extras(settings, FALSE);
-    if (app->settings->block_ads && app->filter != NULL) {
-        webkit_user_content_manager_add_filter(webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view)),
-                                               app->filter);
-    }
     g_object_set_data(G_OBJECT(tab->view), "tab", tab);
     char *stack_name = g_strdup_printf("tab-%u", ++app->tab_seq);
     gtk_stack_add_named(GTK_STACK(app->stack), tab->view, stack_name);
@@ -849,6 +886,7 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     g_signal_connect(tab->view, "create", G_CALLBACK(on_view_create), tab);
     g_signal_connect(tab->view, "permission-request", G_CALLBACK(on_permission_request), tab);
     g_signal_connect(tab->view, "context-menu", G_CALLBACK(on_context_menu), tab);
+    g_signal_connect(tab->view, "decide-policy", G_CALLBACK(on_view_decide_policy), tab);
     GtkEventController *focus = gtk_event_controller_focus_new();
     g_signal_connect(focus, "enter", G_CALLBACK(on_view_focus_enter), tab);
     gtk_widget_add_controller(tab->view, focus);
@@ -917,6 +955,7 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     g_free(made_letter);
 
     g_ptr_array_add(space->tabs, tab);
+    adblock_tab_apply(tab, uri ? uri : NULL);
     if (uri && uri[0]) {
         if (lazy) {
             tab->pending_uri = g_strdup(uri);
@@ -2203,73 +2242,701 @@ static void on_download_started(GObject *source, WebKitDownload *download, gpoin
 }
 
 // ── ad and tracker blocking ─────────────────────────────────────────────────
+//
+// Several filter lists in Adblock Plus syntax are compiled together into one
+// WebKit content-rule list (src/adblock.c builds the JSON). A tab on a paused
+// site gets no filter attached; every other tab gets the compiled list. Each
+// tab's state is kept for the diagnostics in Settings › Ad Blocking.
 
-static void add_filter_to_all_views(App *app) {
-    if (app->filter == NULL) return;
+static char *adblock_cache_path(const char *id) {
+    char *dir = data_path("filters");
+    g_mkdir_with_parents(dir, 0700);
+    char *name = g_strdup_printf("source-%s.txt", id);
+    char *path = g_build_filename(dir, name, NULL);
+    g_free(dir);
+    g_free(name);
+    return path;
+}
+
+static char *adblock_builtin_text(const char *id) {
+    const char *resource = NULL;
+    if (strcmp(id, "base") == 0) resource = "/app/search/adblock-base.txt";
+    else if (strcmp(id, "media") == 0) resource = "/app/search/adblock-media.txt";
+    if (resource == NULL) return NULL;
+    GBytes *bytes = g_resources_lookup_data(resource, G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+    if (bytes == NULL) return NULL;
+    gsize len = 0;
+    const char *data = g_bytes_get_data(bytes, &len);
+    char *text = g_strndup(data, len);
+    g_bytes_unref(bytes);
+    return text;
+}
+
+static char *adblock_cached_text(const char *id) {
+    char *path = adblock_cache_path(id);
+    char *text = NULL;
+    gsize len = 0;
+    if (!g_file_get_contents(path, &text, &len, NULL)) text = NULL;
+    else if (len > ADBLOCK_MAX_SOURCE_BYTES) {
+        g_free(text);
+        text = NULL;
+    }
+    g_free(path);
+    return text;
+}
+
+static gboolean adblock_write_cache(const char *id, const char *text, gsize len, GError **error) {
+    char *path = adblock_cache_path(id);
+    gboolean ok = g_file_set_contents(path, text, (gssize)len, error);
+    g_free(path);
+    return ok;
+}
+
+static char *adblock_local_path(const char *source) {
+    if (g_str_has_prefix(source, "file://")) {
+        GError *error = NULL;
+        char *path = g_filename_from_uri(source, NULL, &error);
+        if (error) g_error_free(error);
+        return path;
+    }
+    if (g_str_has_prefix(source, "~/"))
+        return g_build_filename(g_get_home_dir(), source + 2, NULL);
+    return g_strdup(source);
+}
+
+static char *adblock_read_local_source(const char *source, char **error_text) {
+    if (error_text) *error_text = NULL;
+    char *path = adblock_local_path(source);
+    if (path == NULL) {
+        if (error_text) *error_text = g_strdup("invalid file path");
+        return NULL;
+    }
+    char *text = NULL;
+    gsize len = 0;
+    GError *error = NULL;
+    if (!g_file_get_contents(path, &text, &len, &error)) {
+        if (error_text)
+            *error_text = g_strdup_printf("could not read %s: %s", path, error ? error->message : "failed");
+        if (error) g_error_free(error);
+        g_free(path);
+        return NULL;
+    }
+    g_free(path);
+    if (len > ADBLOCK_MAX_SOURCE_BYTES) {
+        if (error_text) *error_text = g_strdup("filter list is larger than 4 MB");
+        g_free(text);
+        return NULL;
+    }
+    return text;
+}
+
+static void adblock_tab_apply(Tab *tab, const char *uri) {
+    App *app = tab->app;
+    char *host = host_of(uri);
+    g_free(tab->adblock_host);
+    tab->adblock_host = host ? g_strdup(host) : NULL;
+    tab->adblock_paused = host != NULL && app->adblock != NULL &&
+                          adblock_is_paused(app->adblock, host);
+    tab->adblock_lists = 0;
+    tab->adblock_rules = 0;
+    if (app->adblock != NULL) {
+        for (guint i = 0; i < adblock_list_count(app->adblock); i++) {
+            AdblockList *list = adblock_list_at(app->adblock, i);
+            if (list == NULL || !list->enabled) continue;
+            tab->adblock_lists++;
+            tab->adblock_rules += list->rules;
+        }
+    }
+    WebKitUserContentManager *manager =
+        webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view));
+    webkit_user_content_manager_remove_all_filters(manager);
+    tab->adblock_active = app->settings->block_ads && app->adblock_filter != NULL && !tab->adblock_paused;
+    if (tab->adblock_active)
+        webkit_user_content_manager_add_filter(manager, app->adblock_filter);
+    g_free(host);
+}
+
+static void apply_adblock_to_all_views(App *app) {
+    if (app == NULL) return;
     for (guint i = 0; i < app->spaces->len; i++) {
         Space *space = g_ptr_array_index(app->spaces, i);
         for (guint j = 0; j < space->tabs->len; j++) {
             Tab *tab = g_ptr_array_index(space->tabs, j);
-            WebKitUserContentManager *manager =
-                webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view));
-            webkit_user_content_manager_remove_all_filters(manager);
-            if (app->settings->block_ads) webkit_user_content_manager_add_filter(manager, app->filter);
+            adblock_tab_apply(tab, tab_url(tab));
         }
     }
+    adblock_page_refresh(app);
 }
 
 static void apply_block_ads(App *app) {
-    if (app->filter == NULL) return;
-    for (guint i = 0; i < app->spaces->len; i++) {
-        Space *space = g_ptr_array_index(app->spaces, i);
-        for (guint j = 0; j < space->tabs->len; j++) {
-            Tab *tab = g_ptr_array_index(space->tabs, j);
-            WebKitUserContentManager *manager =
-                webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view));
-            webkit_user_content_manager_remove_all_filters(manager);
-            if (app->settings->block_ads) webkit_user_content_manager_add_filter(manager, app->filter);
+    apply_adblock_to_all_views(app);
+}
+
+typedef struct {
+    App *app;
+    guint seq;
+} AdblockCompileCtx;
+
+static void on_adblock_filter_saved(GObject *source, GAsyncResult *res, gpointer data) {
+    AdblockCompileCtx *ctx = data;
+    App *app = ctx->app;
+    guint seq = ctx->seq;
+    g_free(ctx);
+    GError *error = NULL;
+    WebKitUserContentFilter *filter =
+        webkit_user_content_filter_store_save_finish(WEBKIT_USER_CONTENT_FILTER_STORE(source), res, &error);
+    if (error != NULL) {
+        g_warning("search: could not compile the ad filter: %s", error->message);
+        g_error_free(error);
+        if (seq == app->adblock_compile_seq) {
+            app->adblock_compiling = FALSE;
+            adblock_page_refresh(app);
+        }
+        if (filter) webkit_user_content_filter_unref(filter);
+        return;
+    }
+    if (seq != app->adblock_compile_seq) {
+        if (filter) webkit_user_content_filter_unref(filter);
+        return;
+    }
+    if (app->adblock_filter) webkit_user_content_filter_unref(app->adblock_filter);
+    app->adblock_filter = filter;
+    app->adblock_compiling = FALSE;
+    apply_adblock_to_all_views(app);
+    // A page that started loading before the first compile finished went out
+    // without the filter. Load it once more now that there is one.
+    if (!app->adblock_first_ready) {
+        app->adblock_first_ready = TRUE;
+        for (guint i = 0; i < app->spaces->len; i++) {
+            Space *space = g_ptr_array_index(app->spaces, i);
+            for (guint j = 0; j < space->tabs->len; j++) {
+                Tab *tab = g_ptr_array_index(space->tabs, j);
+                if (tab->adblock_active && !tab->adblock_started_with_filter &&
+                    is_web_uri(webkit_web_view_get_uri(WEBKIT_WEB_VIEW(tab->view))))
+                    webkit_web_view_reload(WEBKIT_WEB_VIEW(tab->view));
+            }
         }
     }
 }
 
-static void on_filter_saved(GObject *source, GAsyncResult *res, gpointer data) {
-    App *app = data;
-    GError *error = NULL;
-    WebKitUserContentFilter *filter =
-        webkit_user_content_filter_store_save_finish(WEBKIT_USER_CONTENT_FILTER_STORE(source), res, &error);
-    if (error) {
-        g_warning("search: could not compile the tracker filter: %s", error->message);
-        g_error_free(error);
-        return;
-    }
-    app->filter = filter;
-    add_filter_to_all_views(app);
+static char *adblock_list_text(AdblockList *list) {
+    if (list == NULL) return NULL;
+    if (list->builtin) return adblock_builtin_text(list->id);
+    return adblock_cached_text(list->id);
 }
 
-static void on_filter_loaded(GObject *source, GAsyncResult *res, gpointer data) {
-    App *app = data;
-    GError *error = NULL;
-    WebKitUserContentFilter *filter =
-        webkit_user_content_filter_store_load_finish(WEBKIT_USER_CONTENT_FILTER_STORE(source), res, &error);
-    if (filter != NULL) {
-        app->filter = filter;
-        add_filter_to_all_views(app);
+static void adblock_recompile(App *app) {
+    if (app == NULL || app->adblock == NULL) return;
+    app->adblock_compile_seq++;
+    guint seq = app->adblock_compile_seq;
+    app->adblock_compiling = TRUE;
+    AdblockCompiler *compiler = adblock_compiler_new();
+    gint64 now = g_get_real_time();
+    for (guint i = 0; i < adblock_list_count(app->adblock); i++) {
+        AdblockList *list = adblock_list_at(app->adblock, i);
+        if (list == NULL || !list->enabled) continue;
+        char *old_error = list->error ? g_strdup(list->error) : NULL;
+        char *text = adblock_list_text(list);
+        if (text == NULL) {
+            adblock_list_set_result(app->adblock, list->id, 0, 0, list->updated,
+                                    old_error ? old_error : "source not loaded yet");
+            g_free(old_error);
+            continue;
+        }
+        AdblockStats stats;
+        adblock_compiler_add(compiler, text, &stats);
+        g_free(text);
+        gint64 updated = list->updated > 0 ? list->updated : now;
+        const char *err = stats.capped ? "some rules skipped: safety cap reached" : old_error;
+        adblock_list_set_result(app->adblock, list->id, stats.rules, stats.skipped, updated, err);
+        g_free(old_error);
+    }
+    guint rule_count = adblock_compiler_rule_count(compiler);
+    if (rule_count == 0) {
+        adblock_compiler_free(compiler);
+        if (app->adblock_filter) {
+            webkit_user_content_filter_unref(app->adblock_filter);
+            app->adblock_filter = NULL;
+        }
+        app->adblock_compiling = FALSE;
+        apply_adblock_to_all_views(app);
         return;
     }
-    if (error) g_error_free(error);
-    GBytes *source_bytes =
-        g_resources_lookup_data("/app/search/trackers.json", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
-    if (source_bytes == NULL) return;
-    webkit_user_content_filter_store_save(app->filter_store, "trackers", source_bytes, NULL, on_filter_saved, app);
-    g_bytes_unref(source_bytes);
+    char *json = adblock_compiler_to_json(compiler);
+    adblock_compiler_free(compiler);
+    char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, json, -1);
+    char *identifier = g_strdup_printf("search-adblock-%s", hash ? hash : "0");
+    if (strlen(identifier) > 40) identifier[40] = '\0';
+    g_free(hash);
+    GBytes *bytes = g_bytes_new(json, strlen(json));
+    g_free(json);
+    AdblockCompileCtx *ctx = g_new0(AdblockCompileCtx, 1);
+    ctx->app = app;
+    ctx->seq = seq;
+    webkit_user_content_filter_store_save(app->filter_store, identifier, bytes, NULL,
+                                          on_adblock_filter_saved, ctx);
+    g_bytes_unref(bytes);
+    g_free(identifier);
+}
+
+typedef struct {
+    App *app;
+    char *id;
+    SoupMessage *msg;
+} AdblockFetch;
+
+static void on_adblock_fetch_finished(GObject *source, GAsyncResult *res, gpointer data) {
+    AdblockFetch *fetch = data;
+    App *app = fetch->app;
+    GError *error = NULL;
+    GBytes *bytes = soup_session_send_and_read_finish(SOUP_SESSION(source), res, &error);
+    AdblockList *list = app->adblock ? adblock_list_find(app->adblock, fetch->id) : NULL;
+    if (list != NULL) {
+        guint status = fetch->msg ? soup_message_get_status(fetch->msg) : 0;
+        gsize len = 0;
+        const char *data_ptr = bytes ? g_bytes_get_data(bytes, &len) : NULL;
+        char *problem = NULL;
+        if (error != NULL) {
+            problem = g_strdup_printf("download failed: %s", error->message);
+        } else if (status < 200 || status >= 300) {
+            problem = g_strdup_printf("server answered HTTP %u", status);
+        } else if (data_ptr == NULL || len == 0) {
+            problem = g_strdup("empty filter list");
+        } else if (len > ADBLOCK_MAX_SOURCE_BYTES) {
+            problem = g_strdup("filter list is larger than 4 MB");
+        }
+        if (problem != NULL) {
+            adblock_list_set_result(app->adblock, list->id, list->rules, list->skipped, list->updated,
+                                    problem);
+            g_free(problem);
+        } else {
+            GError *save_error = NULL;
+            if (!adblock_write_cache(list->id, data_ptr, len, &save_error)) {
+                adblock_list_set_result(app->adblock, list->id, list->rules, list->skipped, list->updated,
+                                        save_error ? save_error->message : "could not save list");
+                if (save_error) g_error_free(save_error);
+            } else {
+                adblock_list_set_result(app->adblock, list->id, list->rules, list->skipped,
+                                        g_get_real_time(), NULL);
+                adblock_recompile(app);
+            }
+        }
+    }
+    if (error != NULL) g_error_free(error);
+    if (bytes != NULL) g_bytes_unref(bytes);
+    if (fetch->msg != NULL) g_object_unref(fetch->msg);
+    g_free(fetch->id);
+    g_free(fetch);
+    adblock_page_refresh(app);
+}
+
+static void adblock_fetch_url(App *app, const char *id, const char *source) {
+    if (app->adblock_session == NULL || id == NULL || source == NULL) return;
+    SoupMessage *msg = soup_message_new("GET", source);
+    if (msg == NULL) return;
+    AdblockFetch *fetch = g_new0(AdblockFetch, 1);
+    fetch->app = app;
+    fetch->id = g_strdup(id);
+    fetch->msg = msg;
+    soup_session_send_and_read_async(app->adblock_session, msg, G_PRIORITY_DEFAULT, NULL,
+                                     on_adblock_fetch_finished, fetch);
+}
+
+static gboolean adblock_load_local_list(App *app, AdblockList *list) {
+    char *problem = NULL;
+    char *text = adblock_read_local_source(list->source, &problem);
+    if (text == NULL) {
+        adblock_list_set_result(app->adblock, list->id, list->rules, list->skipped, list->updated, problem);
+        g_free(problem);
+        return FALSE;
+    }
+    gsize len = strlen(text);
+    GError *error = NULL;
+    if (!adblock_write_cache(list->id, text, len, &error)) {
+        adblock_list_set_result(app->adblock, list->id, list->rules, list->skipped, list->updated,
+                                error ? error->message : "could not save list");
+        if (error) g_error_free(error);
+        g_free(text);
+        return FALSE;
+    }
+    g_free(text);
+    adblock_list_set_result(app->adblock, list->id, list->rules, list->skipped, g_get_real_time(), NULL);
+    return TRUE;
+}
+
+static void adblock_update_all(App *app) {
+    if (app == NULL || app->adblock == NULL) return;
+    for (guint i = 0; i < adblock_list_count(app->adblock); i++) {
+        AdblockList *list = adblock_list_at(app->adblock, i);
+        if (list == NULL || list->builtin) continue;
+        if (adblock_source_is_url(list->source))
+            adblock_fetch_url(app, list->id, list->source);
+        else
+            adblock_load_local_list(app, list);
+    }
+    adblock_recompile(app);
+    adblock_page_refresh(app);
+}
+
+static void adblock_add_source(App *app, const char *source_text) {
+    if (app == NULL || app->adblock == NULL || source_text == NULL) return;
+    char *source = g_strstrip(g_strdup(source_text));
+    if (source[0] == '\0') {
+        g_free(source);
+        return;
+    }
+    char *id = adblock_source_id(source);
+    if (id == NULL) {
+        g_free(source);
+        return;
+    }
+    AdblockList *list = adblock_list_find(app->adblock, id);
+    if (list == NULL) list = adblock_list_add(app->adblock, id, source, source, FALSE);
+    if (list != NULL) {
+        if (adblock_source_is_url(source)) {
+            adblock_fetch_url(app, id, source);
+        } else {
+            adblock_load_local_list(app, list);
+        }
+    }
+    g_free(id);
+    g_free(source);
+    adblock_recompile(app);
+    adblock_page_refresh(app);
+}
+
+static void adblock_remove_list(App *app, const char *id) {
+    if (app == NULL || app->adblock == NULL || id == NULL) return;
+    char *cache = adblock_cache_path(id);
+    g_remove(cache);
+    g_free(cache);
+    adblock_list_remove(app->adblock, id);
+    adblock_recompile(app);
+    adblock_page_refresh(app);
+}
+
+static char *adblock_format_time(gint64 usec) {
+    if (usec <= 0) return g_strdup("");
+    GDateTime *dt = g_date_time_new_from_unix_local(usec / G_USEC_PER_SEC);
+    if (dt == NULL) return g_strdup("");
+    char *text = g_date_time_format(dt, "%Y-%m-%d %H:%M");
+    g_date_time_unref(dt);
+    return text ? text : g_strdup("");
+}
+
+static void on_adblock_site_toggle(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    if (app->active == NULL || app->adblock == NULL) return;
+    char *host = host_of(tab_url(app->active));
+    if (host == NULL) return;
+    if (adblock_is_paused(app->adblock, host)) adblock_resume(app->adblock, host);
+    else adblock_pause(app->adblock, host);
+    g_free(host);
+    apply_adblock_to_all_views(app);
+    if (app->active != NULL && is_web_uri(tab_url(app->active)))
+        webkit_web_view_reload(WEBKIT_WEB_VIEW(app->active->view));
+    adblock_page_refresh(app);
+}
+
+static void adblock_add_paused_host(App *app, const char *text) {
+    if (app == NULL || app->adblock == NULL || text == NULL) return;
+    if (adblock_pause(app->adblock, text)) {
+        apply_adblock_to_all_views(app);
+        adblock_page_refresh(app);
+    }
+}
+
+static void on_adblock_pause_entry(GtkEntry *entry, gpointer data) {
+    adblock_add_paused_host(data, gtk_editable_get_text(GTK_EDITABLE(entry)));
+}
+
+static void on_adblock_pause_add(GtkButton *button, gpointer data) {
+    GtkEntry *entry = g_object_get_data(G_OBJECT(button), "entry");
+    if (entry != NULL) adblock_add_paused_host(data, gtk_editable_get_text(GTK_EDITABLE(entry)));
+}
+
+static void on_adblock_pause_remove(GtkButton *button, gpointer data) {
+    App *app = data;
+    const char *host = g_object_get_data(G_OBJECT(button), "host");
+    if (host == NULL || app->adblock == NULL) return;
+    if (adblock_resume(app->adblock, host)) apply_adblock_to_all_views(app);
+    adblock_page_refresh(app);
+}
+
+static void adblock_add_source_from(App *app, const char *text) {
+    if (text != NULL && text[0] != '\0') adblock_add_source(app, text);
+}
+
+static void on_adblock_source_entry(GtkEntry *entry, gpointer data) {
+    adblock_add_source_from(data, gtk_editable_get_text(GTK_EDITABLE(entry)));
+}
+
+static void on_adblock_source_add(GtkButton *button, gpointer data) {
+    GtkEntry *entry = g_object_get_data(G_OBJECT(button), "entry");
+    if (entry != NULL) adblock_add_source_from(data, gtk_editable_get_text(GTK_EDITABLE(entry)));
+}
+
+static void on_adblock_list_toggle(GtkCheckButton *button, gpointer data) {
+    App *app = data;
+    const char *id = g_object_get_data(G_OBJECT(button), "list-id");
+    if (id == NULL || app->adblock == NULL) return;
+    adblock_list_set_enabled(app->adblock, id, gtk_check_button_get_active(button));
+    adblock_recompile(app);
+    adblock_page_refresh(app);
+}
+
+static void on_adblock_list_remove(GtkButton *button, gpointer data) {
+    App *app = data;
+    const char *id = g_object_get_data(G_OBJECT(button), "list-id");
+    if (id != NULL) adblock_remove_list(app, id);
+}
+
+static void on_adblock_update_now(GtkButton *button, gpointer data) {
+    (void)button;
+    adblock_update_all(data);
+}
+
+static GtkWidget *adblock_section_label(const char *text, const char *css) {
+    GtkWidget *label = gtk_label_new(text);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    if (css != NULL) gtk_widget_add_css_class(label, css);
+    return label;
+}
+
+static void adblock_page_refresh(App *app) {
+    if (app == NULL || app->adblock_page_box == NULL) return;
+    GtkWidget *box = app->adblock_page_box;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(box)) != NULL)
+        gtk_box_remove(GTK_BOX(box), child);
+
+    GtkWidget *note = adblock_section_label(
+        "Filter lists in Adblock Plus syntax are compiled into a WebKit content-rule list. "
+        "The master switch is in General.",
+        "hint");
+    gtk_box_append(GTK_BOX(box), note);
+
+    // Per-site quick action: what to do when a page breaks.
+    GtkWidget *site_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(site_row, "adblock-row");
+    char *active_host = app->active ? host_of(tab_url(app->active)) : NULL;
+    GtkWidget *site_label;
+    if (active_host != NULL) {
+        gboolean paused = app->adblock && adblock_is_paused(app->adblock, active_host);
+        char *text = g_strdup_printf("%s — blocking is %s", active_host, paused ? "off" : "on");
+        site_label = adblock_section_label(text, "heading");
+        g_free(text);
+        GtkWidget *toggle = gtk_button_new_with_label(paused ? "Turn Blocking On" : "Report Broken Page — Turn Off Here");
+        g_signal_connect(toggle, "clicked", G_CALLBACK(on_adblock_site_toggle), app);
+        gtk_widget_set_halign(toggle, GTK_ALIGN_END);
+        gtk_widget_set_hexpand(site_label, TRUE);
+        gtk_box_append(GTK_BOX(site_row), site_label);
+        gtk_box_append(GTK_BOX(site_row), toggle);
+    } else {
+        site_label = adblock_section_label("No web page open", "hint");
+        gtk_box_append(GTK_BOX(site_row), site_label);
+    }
+    g_free(active_host);
+    gtk_box_append(GTK_BOX(box), site_row);
+
+    // Paused sites.
+    gtk_box_append(GTK_BOX(box), adblock_section_label("Sites blocking is off for", "heading"));
+    GtkWidget *paused_hint = adblock_section_label(
+        "Includes subdomains. Open pages change when reloaded.", "hint");
+    gtk_box_append(GTK_BOX(box), paused_hint);
+
+    GtkWidget *pause_add_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(pause_add_row, "adblock-input");
+    GtkWidget *pause_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(pause_entry), "example.com");
+    gtk_widget_set_hexpand(pause_entry, TRUE);
+    g_signal_connect(pause_entry, "activate", G_CALLBACK(on_adblock_pause_entry), app);
+    GtkWidget *pause_add = gtk_button_new_with_label("Add");
+    g_object_set_data(G_OBJECT(pause_add), "entry", pause_entry);
+    g_signal_connect(pause_add, "clicked", G_CALLBACK(on_adblock_pause_add), app);
+    gtk_box_append(GTK_BOX(pause_add_row), pause_entry);
+    gtk_box_append(GTK_BOX(pause_add_row), pause_add);
+    gtk_box_append(GTK_BOX(box), pause_add_row);
+
+    GPtrArray *paused = adblock_paused_list(app->adblock);
+    if (paused->len == 0) {
+        gtk_box_append(GTK_BOX(box), adblock_section_label("None — blocking is on everywhere.", "hint"));
+    }
+    for (guint i = 0; i < paused->len; i++) {
+        const char *host = g_ptr_array_index(paused, i);
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_widget_add_css_class(row, "adblock-row");
+        GtkWidget *label = adblock_section_label(host, "adblock-title");
+        gtk_widget_set_hexpand(label, TRUE);
+        GtkWidget *remove = gtk_button_new_with_label("Remove");
+        g_object_set_data_full(G_OBJECT(remove), "host", g_strdup(host), g_free);
+        g_signal_connect(remove, "clicked", G_CALLBACK(on_adblock_pause_remove), app);
+        gtk_box_append(GTK_BOX(row), label);
+        gtk_box_append(GTK_BOX(row), remove);
+        gtk_box_append(GTK_BOX(box), row);
+    }
+    g_ptr_array_unref(paused);
+
+    gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+
+    // Filter lists.
+    gtk_box_append(GTK_BOX(box), adblock_section_label("Filter lists", "heading"));
+    gtk_box_append(GTK_BOX(box), adblock_section_label(
+        "Adblock Plus syntax. Add a local file path or an http(s) URL; built-in lists ship with Search.",
+        "hint"));
+    GtkWidget *source_add_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(source_add_row, "adblock-input");
+    GtkWidget *source_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(source_entry), "https://example.com/filters.txt or /path/to/list.txt");
+    gtk_widget_set_hexpand(source_entry, TRUE);
+    g_signal_connect(source_entry, "activate", G_CALLBACK(on_adblock_source_entry), app);
+    GtkWidget *source_add = gtk_button_new_with_label("Add List");
+    g_object_set_data(G_OBJECT(source_add), "entry", source_entry);
+    g_signal_connect(source_add, "clicked", G_CALLBACK(on_adblock_source_add), app);
+    gtk_box_append(GTK_BOX(source_add_row), source_entry);
+    gtk_box_append(GTK_BOX(source_add_row), source_add);
+    gtk_box_append(GTK_BOX(box), source_add_row);
+
+    guint enabled_lists = 0, total_rules = 0, total_skipped = 0;
+    for (guint i = 0; i < adblock_list_count(app->adblock); i++) {
+        AdblockList *list = adblock_list_at(app->adblock, i);
+        if (list == NULL) continue;
+        if (list->enabled) {
+            enabled_lists++;
+            total_rules += list->rules;
+            total_skipped += list->skipped;
+        }
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_widget_add_css_class(row, "adblock-list-row");
+        GtkWidget *head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        GtkWidget *check = gtk_check_button_new();
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(check), list->enabled);
+        g_object_set_data_full(G_OBJECT(check), "list-id", g_strdup(list->id), g_free);
+        g_signal_connect(check, "toggled", G_CALLBACK(on_adblock_list_toggle), app);
+        char *title = list->builtin ? g_strdup_printf("%s (built-in)", list->title)
+                                    : g_strdup(list->title);
+        GtkWidget *title_label = adblock_section_label(title, "adblock-title");
+        g_free(title);
+        gtk_widget_set_hexpand(title_label, TRUE);
+        gtk_box_append(GTK_BOX(head), check);
+        gtk_box_append(GTK_BOX(head), title_label);
+        if (!list->builtin) {
+            GtkWidget *remove = gtk_button_new_with_label("Remove");
+            g_object_set_data_full(G_OBJECT(remove), "list-id", g_strdup(list->id), g_free);
+            g_signal_connect(remove, "clicked", G_CALLBACK(on_adblock_list_remove), app);
+            gtk_box_append(GTK_BOX(head), remove);
+        }
+        gtk_box_append(GTK_BOX(row), head);
+        if (!list->builtin) {
+            GtkWidget *source_label = adblock_section_label(list->source, "adblock-source");
+            gtk_label_set_ellipsize(GTK_LABEL(source_label), PANGO_ELLIPSIZE_MIDDLE);
+            gtk_box_append(GTK_BOX(row), source_label);
+        }
+        char *when = adblock_format_time(list->updated);
+        GString *status = g_string_new(NULL);
+        g_string_append_printf(status, "%u rules, %u skipped", list->rules, list->skipped);
+        if (when[0] != '\0') g_string_append_printf(status, " · updated %s", when);
+        if (list->error != NULL && list->error[0] != '\0') g_string_append_printf(status, " · %s", list->error);
+        g_free(when);
+        GtkWidget *status_label = adblock_section_label(status->str, "adblock-status");
+        g_string_free(status, TRUE);
+        gtk_box_append(GTK_BOX(row), status_label);
+        gtk_box_append(GTK_BOX(box), row);
+    }
+
+    GtkWidget *summary = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(summary, "adblock-row");
+    char *summary_text = g_strdup_printf("%u active lists · %u rules · %u skipped · %s",
+                                         enabled_lists, total_rules, total_skipped,
+                                         app->adblock_compiling ? "compiling…"
+                                         : (app->adblock_filter != NULL ? "filter ready" : "no filter"));
+    GtkWidget *summary_label = adblock_section_label(summary_text, "heading");
+    g_free(summary_text);
+    gtk_widget_set_hexpand(summary_label, TRUE);
+    GtkWidget *update = gtk_button_new_with_label("Update now");
+    g_signal_connect(update, "clicked", G_CALLBACK(on_adblock_update_now), app);
+    gtk_box_append(GTK_BOX(summary), summary_label);
+    gtk_box_append(GTK_BOX(summary), update);
+    gtk_box_append(GTK_BOX(box), summary);
+
+    gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+
+    // Diagnostics for each open tab. WebKit's content-filter API does not
+    // report the number of blocked requests, so what is shown is the state
+    // that was applied to the tab: site, on/off and how many lists/rules.
+    gtk_box_append(GTK_BOX(box), adblock_section_label("Open tabs", "heading"));
+    gtk_box_append(GTK_BOX(box), adblock_section_label(
+        "What each tab has attached now; WebKit does not report a blocked-request count.", "hint"));
+    guint tab_rows = 0;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            char *host = tab->adblock_host ? g_strdup(tab->adblock_host) : host_of(tab_url(tab));
+            const char *state;
+            if (!app->settings->block_ads) state = "blocking off";
+            else if (tab->adblock_paused) state = "off for this site";
+            else if (!tab->adblock_active) state = app->adblock_compiling ? "compiling" : "no filter";
+            else state = "on";
+            char *line = g_strdup_printf("%s — %s (%u lists, %u rules)", host ? host : "(no site)", state,
+                                         tab->adblock_lists, tab->adblock_rules);
+            GtkWidget *label = adblock_section_label(line, "adblock-tabs");
+            g_free(line);
+            g_free(host);
+            gtk_box_append(GTK_BOX(box), label);
+            tab_rows++;
+        }
+    }
+    if (tab_rows == 0) gtk_box_append(GTK_BOX(box), adblock_section_label("No open tabs.", "hint"));
+}
+
+static GtkWidget *build_adblock_page(App *app) {
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_add_css_class(box, "settings-box");
+    gtk_widget_add_css_class(box, "adblock-page");
+    app->adblock_page_box = box;
+    g_object_add_weak_pointer(G_OBJECT(box), (gpointer *)&app->adblock_page_box);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    adblock_page_refresh(app);
+    return scroll;
 }
 
 static void setup_adblock(App *app) {
+    char *config = config_path("adblock.ini");
+    app->adblock = adblock_open(config);
+    g_free(config);
     char *dir = data_path("filters");
     g_mkdir_with_parents(dir, 0700);
     app->filter_store = webkit_user_content_filter_store_new(dir);
     g_free(dir);
-    webkit_user_content_filter_store_load(app->filter_store, "trackers", NULL, on_filter_loaded, app);
+    app->adblock_session = soup_session_new();
+    soup_session_set_timeout(app->adblock_session, 20);
+
+    adblock_list_add(app->adblock, "base", "Search built-in list", "builtin:base", TRUE);
+    adblock_list_add(app->adblock, "media", "YouTube and SoundCloud", "builtin:media", TRUE);
+
+    // Local lists and list caches are read before the first compile; a URL
+    // with no cached copy is fetched in the background, and a URL with a
+    // cached copy uses the cache until Update now.
+    for (guint i = 0; i < adblock_list_count(app->adblock); i++) {
+        AdblockList *list = adblock_list_at(app->adblock, i);
+        if (list == NULL || list->builtin) continue;
+        char *cached = adblock_cached_text(list->id);
+        if (cached != NULL) {
+            g_free(cached);
+            continue;
+        }
+        if (adblock_source_is_url(list->source))
+            adblock_fetch_url(app, list->id, list->source);
+        else
+            adblock_load_local_list(app, list);
+    }
+    adblock_recompile(app);
 }
 
 // ── settings window ─────────────────────────────────────────────────────────
@@ -2558,6 +3225,7 @@ static void on_settings_closed(GtkWindow *window, gpointer data) {
     App *app = data;
     app->settings_window = NULL;
     app->settings_ui = NULL;
+    app->adblock_page_box = NULL;
 }
 
 static void on_settings_close_clicked(GtkButton *button, gpointer data) {
@@ -2616,7 +3284,7 @@ static GtkWidget *build_general_page(App *app) {
     gtk_switch_set_active(GTK_SWITCH(ads), app->settings->block_ads);
     g_signal_connect(ads, "notify::active", G_CALLBACK(on_adblock_switch), app);
     gtk_box_append(GTK_BOX(box),
-                   settings_label_row("Block trackers and ads", "Stops known ad and tracker hosts at the network level.", ads));
+                   settings_label_row("Block trackers and ads", "Compiled filter lists; per-site exceptions and lists are in Ad Blocking.", ads));
 
     GtkWidget *restore = gtk_switch_new();
     gtk_switch_set_active(GTK_SWITCH(restore), app->settings->restore_session);
@@ -2744,6 +3412,7 @@ static void open_settings(App *app) {
     gtk_box_append(GTK_BOX(outer), switcher);
 
     gtk_stack_add_titled(GTK_STACK(stack), build_general_page(app), "general", "General");
+    gtk_stack_add_titled(GTK_STACK(stack), build_adblock_page(app), "adblock", "Ad Blocking");
     gtk_stack_add_titled(GTK_STACK(stack), build_keyboard_page(ui), "keyboard", "Keyboard & Mouse");
     gtk_box_append(GTK_BOX(outer), stack);
 

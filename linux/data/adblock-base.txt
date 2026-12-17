@@ -1,0 +1,54 @@
+! Search built-in ad and tracker list, Adblock Plus syntax.
+! Domains are blocked as third parties; the site itself keeps working.
+[Adblock Plus 2.0]
+||doubleclick.net^$third-party
+||googlesyndication.com^$third-party
+||googleadservices.com^$third-party
+||google-analytics.com^$third-party
+||googletagmanager.com^$third-party
+||googletagservices.com^$third-party
+||adservice.google.com^$third-party
+||amazon-adsystem.com^$third-party
+||adnxs.com^$third-party
+||adsrvr.org^$third-party
+||criteo.com^$third-party
+||criteo.net^$third-party
+||taboola.com^$third-party
+||outbrain.com^$third-party
+||pubmatic.com^$third-party
+||rubiconproject.com^$third-party
+||openx.net^$third-party
+||casalemedia.com^$third-party
+||quantserve.com^$third-party
+||scorecardresearch.com^$third-party
+||chartbeat.com^$third-party
+||chartbeat.net^$third-party
+||hotjar.com^$third-party
+||segment.io^$third-party
+||segment.com^$third-party
+||mixpanel.com^$third-party
+||amplitude.com^$third-party
+||mouseflow.com^$third-party
+||crazyegg.com^$third-party
+||adform.net^$third-party
+||smartadserver.com^$third-party
+||advertising.com^$third-party
+||adsafeprotected.com^$third-party
+||moatads.com^$third-party
+||zdbb.net^$third-party
+||yieldmo.com^$third-party
+||connatix.com^$third-party
+||permutive.com^$third-party
+||id5-sync.com^$third-party
+||crwdcntrl.net^$third-party
+||bluekai.com^$third-party
+||demdex.net^$third-party
+||everesttech.net^$third-party
+! Slots that are reliably ads and nothing else.
+##.adsbygoogle, ins.adsbygoogle, [id^="google_ads_"], [id^="div-gpt-ad"], [id^="taboola-"], #taboola-below-article, iframe[src*="doubleclick.net"], iframe[src*="googlesyndication"], iframe[src*="amazon-adsystem"], .ad-slot, .ad-slot-container, .top-banner-ad-container, .ad-leaderboard, .ad-billboard, .ad-giga, .ad-mpu, .ad-mrec, .ad-unit, .adunit, .adslot, .dfp-ad, .gpt-ad, .w_ad
+as.com,elpais.com##.ad
+theguardian.com##.top-fronts-banner-ad-container
+independent.co.uk,the-independent.com##.billboard-wrapper
+cnn.com##.ad-slot-header__wrapper
+albumoftheyear.org##.headerAd, .homePageAdSquare
+reddit.com##shreddit-ad-post, shreddit-comments-page-ad, shreddit-sidebar-ad, shreddit-dynamic-ad-link, comment-tree-ad, .promotedlink
