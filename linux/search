@@ -1,0 +1,40 @@
+#!/bin/bash
+# search — starts the Linux port (./search.bin).
+#
+# WebKitGTK 6.0 may live only in .sysroot here (setup-dev.sh), because this
+# machine has no -dev packages and no root. Its helper processes are looked
+# up at a fixed path, /usr/lib/x86_64-linux-gnu/webkitgtk-6.0, which only
+# exists when the distribution's webkitgtk package is installed. Where it
+# does not, this starts the browser under bubblewrap with that folder made
+# visible there: an overlay of /usr/lib/x86_64-linux-gnu with our copy bound
+# in. Nothing on the disk outside this folder is changed.
+#
+#   ./search [URL]       (or ./run.sh, same thing)
+set -euo pipefail
+cd "$(dirname "$0")"
+
+HELPERS="/usr/lib/x86_64-linux-gnu/webkitgtk-6.0"
+OURS="$(pwd)/.sysroot$HELPERS"
+
+if [ ! -x ./search.bin ]; then
+  echo "no ./search.bin: run ./setup-dev.sh && make first" >&2
+  exit 1
+fi
+
+if [ -d "$HELPERS" ] || [ ! -d "$OURS" ]; then
+  exec ./search.bin "$@"
+fi
+
+# The helper processes come from .sysroot too; the loader finds the WebKit
+# libraries beside them through LD_LIBRARY_PATH (rpath does not carry over).
+export LD_LIBRARY_PATH="$(pwd)/.sysroot/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# WebKit's own sandbox is a bubblewrap inside our bubblewrap, and the kernel
+# here refuses a nested user namespace. Where WebKitGTK is installed the way
+# the distribution means it, this branch is not taken and the sandbox stays on.
+export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+
+exec bwrap --dev-bind / / \
+  --overlay-src /usr/lib/x86_64-linux-gnu \
+  --tmp-overlay /usr/lib/x86_64-linux-gnu \
+  --bind "$OURS" "$HELPERS" \
+  "$(pwd)/search.bin" "$@"

@@ -1,0 +1,124 @@
+# Search for Linux — GTK 4 + WebKitGTK, built against the -dev packages
+# unpacked into .sysroot by setup-dev.sh (no root needed).
+#
+#   ./setup-dev.sh && make        build ./search
+#   make test                     address and history unit tests
+#   make run                      build and start it
+#   make clean
+
+CC ?= gcc
+SYSROOT := .sysroot
+BUILD := build
+
+# Two ways to find GTK 4, WebKitGTK 6.0 and libsecret:
+#  - .sysroot/.complete exists: the -dev packages unpacked by setup-dev.sh,
+#    no root needed (the usual case on a desktop without -dev packages);
+#  - otherwise: the system's own development packages through pkg-config
+#    (CI runners and distributions with the -dev packages installed).
+ifneq ($(wildcard $(SYSROOT)/.complete),)
+SYS_INC := $(SYSROOT)/usr/include
+INCLUDES := \
+	-I$(SYS_INC)/gtk-4.0 \
+	-I$(SYS_INC)/webkitgtk-6.0 \
+	-I$(SYS_INC)/webkitgtk-6.0/jsc \
+	-I$(SYS_INC)/libsoup-3.0 \
+	-I$(SYS_INC)/pango-1.0 \
+	-I$(SYS_INC)/cairo \
+	-I$(SYS_INC)/gdk-pixbuf-2.0 \
+	-I$(SYS_INC)/graphene-1.0 \
+	-I$(SYSROOT)/usr/lib/x86_64-linux-gnu/graphene-1.0/include \
+	-I$(SYS_INC)/harfbuzz \
+	-I$(SYS_INC)/freetype2 \
+	-I$(SYS_INC)/fontconfig \
+	-I$(SYS_INC)/libsecret-1 \
+	-I/usr/include/glib-2.0 \
+	-I/usr/lib/x86_64-linux-gnu/glib-2.0/include
+
+SYS_LIB := $(SYSROOT)/usr/lib/x86_64-linux-gnu
+# GTK 4 runs from the system; WebKitGTK 6.0 (the GTK 4 one) is unpacked into
+# .sysroot by setup-dev.sh, and the rpath finds it there.
+LIBS := \
+	-L$(SYS_LIB) -L/usr/lib/x86_64-linux-gnu -Wl,--disable-new-dtags -Wl,-rpath,'$$ORIGIN/$(SYS_LIB)' -lwebkitgtk-6.0 -ljavascriptcoregtk-6.0 -lgtk-4 \
+	-lpangocairo-1.0 -lpango-1.0 -lcairo -lcairo-gobject \
+	-lgdk_pixbuf-2.0 -lgraphene-1.0 -lharfbuzz -lsoup-3.0 \
+	-lsecret-1 -lgio-2.0 -lgobject-2.0 -lglib-2.0 -lm
+else
+PKG_MODULES := gtk4 webkitgtk-6.0 libsecret-1
+INCLUDES := $(shell pkg-config --cflags $(PKG_MODULES))
+LIBS := $(shell pkg-config --libs $(PKG_MODULES)) -lm
+endif
+
+GLIB_CFLAGS := $(shell pkg-config --cflags glib-2.0 gobject-2.0 gio-2.0 2>/dev/null)
+WARN := -Wall -Wextra -Wno-deprecated-declarations
+CFLAGS ?= -O2 -g
+ALL_CFLAGS := $(CFLAGS) $(WARN) $(INCLUDES) $(GLIB_CFLAGS)
+
+RESOURCES := $(BUILD)/resources.c
+CORE := src/address.c src/history.c src/settings.c src/bookmarks.c src/session.c src/hides.c src/importer.c src/secrets.c src/internal.c src/zoom.c src/main.c
+OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE)) $(BUILD)/resources.o
+
+.PHONY: all test run clean
+
+all: search.bin
+
+# The binary; ./search is the small launcher script beside it.
+search.bin: $(OBJS)
+	$(CC) $(ALL_CFLAGS) -o $@ $(OBJS) $(LIBS)
+
+$(BUILD)/%.o: src/%.c src/address.h src/history.h src/settings.h src/bookmarks.h src/session.h src/hides.h src/importer.h src/secrets.h src/internal.h src/zoom.h | $(BUILD)
+	$(CC) $(ALL_CFLAGS) -c -o $@ $<
+
+$(RESOURCES): $(wildcard data/*) | $(BUILD)
+	glib-compile-resources --sourcedir=data --generate-source --target=$@ data/resources.gresource.xml
+
+$(BUILD)/resources.o: $(RESOURCES)
+	$(CC) $(GLIB_CFLAGS) $(shell pkg-config --cflags gio-2.0) -c -o $@ $<
+
+$(BUILD):
+	mkdir -p $(BUILD)
+
+# The logic that decides where text goes, and the history behind the field's
+# suggestions. Plain glib, no GTK, so they run headless.
+$(BUILD)/test_address: tests/test_address.c src/address.c src/address.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_address.c src/address.c -lglib-2.0
+
+$(BUILD)/test_history: tests/test_history.c src/history.c src/history.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_history.c src/history.c -lglib-2.0
+
+$(BUILD)/test_settings: tests/test_settings.c src/settings.c src/settings.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_settings.c src/settings.c -lglib-2.0
+
+$(BUILD)/test_bookmarks: tests/test_bookmarks.c src/bookmarks.c src/bookmarks.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_bookmarks.c src/bookmarks.c -lglib-2.0
+
+$(BUILD)/test_session: tests/test_session.c src/session.c src/session.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_session.c src/session.c -lglib-2.0
+
+$(BUILD)/test_hides: tests/test_hides.c src/hides.c src/hides.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_hides.c src/hides.c -lglib-2.0
+
+$(BUILD)/test_importer: tests/test_importer.c src/importer.c src/importer.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_importer.c src/importer.c -lglib-2.0
+
+$(BUILD)/test_internal: tests/test_internal.c src/internal.c src/internal.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_internal.c src/internal.c -lglib-2.0
+
+$(BUILD)/test_zoom: tests/test_zoom.c src/zoom.c src/zoom.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_zoom.c src/zoom.c -lglib-2.0 -lm
+
+test: $(BUILD)/test_address $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_hides $(BUILD)/test_importer $(BUILD)/test_internal $(BUILD)/test_zoom
+	$(BUILD)/test_address
+	$(BUILD)/test_history
+	$(BUILD)/test_settings
+	$(BUILD)/test_bookmarks
+	$(BUILD)/test_session
+	$(BUILD)/test_hides
+	$(BUILD)/test_importer
+	$(BUILD)/test_internal
+	$(BUILD)/test_zoom
+
+run: search.bin
+	./search
+
+clean:
+	rm -rf $(BUILD) search.bin

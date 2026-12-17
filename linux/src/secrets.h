@@ -1,0 +1,26 @@
+// Saved passwords, in the desktop's keyring through libsecret (the Secret
+// Service): encrypted by the system keyring, readable only by this user.
+#ifndef SEARCH_SECRETS_H
+#define SEARCH_SECRETS_H
+
+#include <glib.h>
+
+typedef struct {
+    char *origin; // host, e.g. example.com
+    char *username;
+    char *password;
+} Credential;
+
+typedef struct Secrets Secrets;
+
+Secrets *secrets_new(void);
+void secrets_free(Secrets *secrets);
+
+gboolean secrets_store(Secrets *secrets, const char *origin, const char *username, const char *password);
+// Saved credentials for a host, most recent first (as the keyring gives them).
+// Free with secrets_credentials_free().
+GPtrArray *secrets_list(Secrets *secrets, const char *origin);
+gboolean secrets_remove(Secrets *secrets, const char *origin, const char *username);
+void secrets_credentials_free(GPtrArray *credentials);
+
+#endif

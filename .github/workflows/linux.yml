@@ -1,0 +1,62 @@
+name: Linux port
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'linux/**'
+      - '.github/workflows/linux.yml'
+  pull_request:
+    paths:
+      - 'linux/**'
+      - '.github/workflows/linux.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev \
+            libgl1-mesa-dri libegl1 xvfb
+
+      - name: Build
+        run: |
+          make -C linux clean
+          make -C linux
+
+      - name: Unit tests
+        run: make -C linux test
+
+      - name: Smoke test (no window, check it stays up)
+        run: |
+          cd linux
+          timeout 30 xvfb-run -a bash -c '
+            set -e
+            export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+            ./search search://about >/tmp/search-smoke.log 2>&1 &
+            pid=$!
+            sleep 6
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "search exited early:"
+              cat /tmp/search-smoke.log
+              exit 1
+            fi
+            kill "$pid" || true
+            echo "smoke ok"
+          '
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: search-linux-x86_64
+          path: |
+            linux/search.bin
+            linux/search
+          retention-days: 7

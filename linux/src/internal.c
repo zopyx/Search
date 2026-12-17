@@ -1,0 +1,94 @@
+#include "internal.h"
+
+#include <string.h>
+
+char *internal_html_escape(const char *text) {
+    GString *out = g_string_new(NULL);
+    for (const char *p = text ? text : ""; *p; p++) {
+        switch (*p) {
+        case '&': g_string_append(out, "&amp;"); break;
+        case '<': g_string_append(out, "&lt;"); break;
+        case '>': g_string_append(out, "&gt;"); break;
+        case '"': g_string_append(out, "&quot;"); break;
+        case '\'': g_string_append(out, "&#39;"); break;
+        default: g_string_append_c(out, *p);
+        }
+    }
+    return g_string_free(out, FALSE);
+}
+
+static const char *page_title(const char *name) {
+    if (strcmp(name, "history") == 0) return "History";
+    if (strcmp(name, "bookmarks") == 0) return "Bookmarks";
+    if (strcmp(name, "downloads") == 0) return "Downloads";
+    if (strcmp(name, "about") == 0) return "About";
+    return NULL;
+}
+
+char *internal_page(const char *name, const PageLink *links, guint count) {
+    const char *title = page_title(name ? name : "");
+    GString *html = g_string_new(NULL);
+    g_string_append(html,
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+                    "<meta name=\"color-scheme\" content=\"light dark\">"
+                    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
+    if (title == NULL) {
+        g_string_append(html, "<title>Not found</title></head><body>"
+                              "<div class=\"wrap\"><h1>Not found</h1>"
+                              "<p>There is no such page.</p></div></body></html>");
+        return g_string_free(html, FALSE);
+    }
+    char *title_esc = internal_html_escape(title);
+    g_string_append_printf(html, "<title>%s</title>", title_esc);
+    g_free(title_esc);
+    g_string_append(html,
+                    "<style>"
+                    ":root { color-scheme: light dark; }"
+                    "body { font: 14px/1.45 -apple-system, \"Segoe UI\", Cantarell, sans-serif; margin: 0; }"
+                    "@media (prefers-color-scheme: light) { body { background: #ffffff; color: #171717; } a { color: #171717; } .url { color: #8c8c8c; } li { border-color: #e8e8e8; } }"
+                    "@media (prefers-color-scheme: dark) { body { background: #1c1c1c; color: #ededed; } a { color: #ededed; } .url { color: #949494; } li { border-color: #333333; } }"
+                    "h1 { font-size: 22px; font-weight: 600; margin: 0 0 16px; }"
+                    ".wrap { max-width: 860px; margin: 0 auto; padding: 32px 24px 64px; }"
+                    "ul { list-style: none; margin: 0; padding: 0; }"
+                    "li { padding: 8px 0; border-bottom: 1px solid; }"
+                    "a { text-decoration: none; display: block; }"
+                    "a:hover { text-decoration: underline; }"
+                    ".title { font-size: 14px; }"
+                    ".url { font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }"
+                    ".empty { opacity: .6; }"
+                    "</style></head><body><div class=\"wrap\">");
+    g_string_append_printf(html, "<h1>%s</h1>", title_esc = g_markup_escape_text(title, -1));
+    g_free(title_esc);
+
+    if (strcmp(name, "about") == 0) {
+        g_string_append(html,
+                        "<p>Search for Linux — a small, quiet browser on GTK 4 and WebKitGTK 6.0.</p>"
+                        "<p class=\"url\">Tabs on the left, spaces and groups, split view, reader, "
+                        "ad blocking, saved passwords in the system keyring.</p>");
+    } else if (count == 0) {
+        g_string_append(html, "<p class=\"empty\">Nothing here yet.</p>");
+    } else {
+        g_string_append(html, "<ul>");
+        for (guint i = 0; i < count; i++) {
+            const char *link_title = links[i].title && links[i].title[0] ? links[i].title : links[i].url;
+            char *t = internal_html_escape(link_title ? link_title : "");
+            char *u = internal_html_escape(links[i].url ? links[i].url : "");
+            if (links[i].url && (g_str_has_prefix(links[i].url, "http://") ||
+                                 g_str_has_prefix(links[i].url, "https://"))) {
+                g_string_append_printf(html,
+                                       "<li><a href=\"%s\"><div class=\"title\">%s</div>"
+                                       "<div class=\"url\">%s</div></a></li>",
+                                       u, t, u);
+            } else {
+                g_string_append_printf(html,
+                                       "<li><div class=\"title\">%s</div><div class=\"url\">%s</div></li>", t,
+                                       u);
+            }
+            g_free(t);
+            g_free(u);
+        }
+        g_string_append(html, "</ul>");
+    }
+    g_string_append(html, "</div></body></html>");
+    return g_string_free(html, FALSE);
+}

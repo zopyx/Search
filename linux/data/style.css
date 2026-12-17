@@ -1,0 +1,206 @@
+/* The greys Design.swift uses, for a light desktop and a dark one. */
+.root { background-color: #ffffff; }
+.light .root { background-color: #ffffff; color: #171717; }
+.dark .root { background-color: #1c1c1c; color: #ededed; }
+
+.sidebar { min-width: 186px; }
+.light .sidebar { background-color: #ffffff; border-right: 1px solid #e8e8e8; }
+.dark .sidebar { background-color: #1c1c1c; border-right: 1px solid #333333; }
+
+/* Spaces: the little chips at the top of the column */
+.spaces { padding: 6px 7px 2px; }
+.space-chip {
+  border: none; box-shadow: none; background: transparent;
+  min-width: 24px; min-height: 24px; padding: 0 6px; border-radius: 6px;
+  font-size: 12px; font-weight: 600;
+}
+.light .space-chip { color: #8c8c8c; }
+.dark .space-chip { color: #949494; }
+.light .space-chip:hover { background-color: #f6f6f6; color: #171717; }
+.dark .space-chip:hover { background-color: #262626; color: #ededed; }
+.light .space-chip.active { background-color: #efefef; color: #171717; }
+.dark .space-chip.active { background-color: #2d2d2d; color: #ededed; }
+
+/* Pinned sites: their letter, in a row above the tabs */
+.pins { padding: 2px 9px 4px; }
+.pin {
+  border: none; box-shadow: none; background: transparent;
+  min-width: 26px; min-height: 26px; padding: 0; border-radius: 7px;
+  font-size: 12px; font-weight: 600;
+}
+.light .pin { background-color: #f6f6f6; color: #171717; }
+.dark .pin { background-color: #262626; color: #ededed; }
+.light .pin:hover { background-color: #efefef; }
+.dark .pin:hover { background-color: #2d2d2d; }
+
+.tabs, .tabs row { background-color: transparent; }
+row.tab-row { padding: 0; margin: 1px 7px; border-radius: 6px; min-height: 28px; }
+row.tab-row > box { padding: 0 7px 0 9px; }
+.tab-favicon { min-width: 16px; min-height: 16px; }
+.tab-letter { font-size: 11px; font-weight: 600; }
+.light .tab-letter { color: #8c8c8c; }
+.dark .tab-letter { color: #949494; }
+.tab-title { font-size: 13px; }
+.light .tab-title { color: #171717; }
+.dark .tab-title { color: #ededed; }
+.light row.tab-row:hover { background-color: #f6f6f6; }
+.dark row.tab-row:hover { background-color: #262626; }
+.light row.tab-row.active { background-color: #efefef; }
+.dark row.tab-row.active { background-color: #2d2d2d; }
+
+.tab-close {
+  min-width: 18px; min-height: 18px; padding: 0; margin: 0;
+  border: none; box-shadow: none; background: transparent;
+  font-size: 11px; opacity: 0;
+}
+.light .tab-close { color: #8c8c8c; }
+.dark .tab-close { color: #949494; }
+.light .tab-close:hover { background-color: #e0e0e0; }
+.dark .tab-close:hover { background-color: #3d3d3d; }
+row.tab-row:hover .tab-close, row.tab-row.active:hover .tab-close { opacity: 1; }
+
+.newtab {
+  border: none; box-shadow: none; background: transparent;
+  padding: 6px 11px; margin: 2px 7px; font-size: 13px;
+}
+.light .newtab { color: #bdbdbd; }
+.dark .newtab { color: #525252; }
+.light .newtab:hover { color: #8c8c8c; background-color: #f6f6f6; }
+.dark .newtab:hover { color: #949494; background-color: #262626; }
+
+.pages { background-color: #fafafa; }
+.light .pages { background-color: #ffffff; }
+.dark .pages { background-color: #1c1c1c; }
+
+.omnibox-entry {
+  border-radius: 12px; min-height: 44px; padding: 0 16px;
+  font-size: 15px; border-width: 1px;
+}
+.light .omnibox-entry { background-color: #f6f6f6; border-color: #e8e8e8; color: #171717; }
+.dark .omnibox-entry { background-color: #262626; border-color: #333333; color: #ededed; }
+.omnibox-entry:focus { outline: none; border-color: #bdbdbd; }
+
+/* Find in page, over the top right of the page */
+.findbar {
+  padding: 8px 12px; border-radius: 10px; border-width: 1px; margin: 10px 14px 0 0;
+}
+.light .findbar { background-color: #ffffff; border-color: #e8e8e8; color: #171717; }
+.dark .findbar { background-color: #262626; border-color: #333333; color: #ededed; }
+.findbar entry { border: none; box-shadow: none; background: transparent; min-width: 180px; }
+.findbar label { font-size: 12px; }
+.light .findbar label { color: #8c8c8c; }
+.dark .findbar label { color: #949494; }
+
+/* The panels: bookmarks, history, downloads, sliding over the right */
+.panel { min-width: 340px; }
+.light .panel { background-color: #ffffff; border-left: 1px solid #e8e8e8; }
+.dark .panel { background-color: #1c1c1c; border-left: 1px solid #333333; }
+.panel-header { padding: 12px 14px 6px; }
+.panel-title { font-size: 15px; font-weight: 600; }
+.panel-close {
+  border: none; box-shadow: none; background: transparent;
+  min-width: 24px; min-height: 24px; padding: 0; font-size: 13px;
+}
+.light .panel-close { color: #8c8c8c; }
+.dark .panel-close { color: #949494; }
+.panel-filter { margin: 4px 14px 8px; }
+.panel-filter entry { border-radius: 8px; min-height: 30px; }
+.light .panel-filter entry { background-color: #f6f6f6; border: 1px solid #e8e8e8; }
+.dark .panel-filter entry { background-color: #262626; border: 1px solid #333333; }
+.panel-rows { background-color: transparent; }
+.panel-rows row { padding: 0; border-bottom: 1px solid transparent; }
+.panel-row { padding: 7px 14px; }
+.panel-row-title { font-size: 13px; }
+.panel-row-url { font-size: 11px; }
+.light .panel-row-title { color: #171717; }
+.dark .panel-row-title { color: #ededed; }
+.light .panel-row-url { color: #8c8c8c; }
+.dark .panel-row-url { color: #949494; }
+.panel-row-remove {
+  border: none; box-shadow: none; background: transparent;
+  min-width: 20px; min-height: 20px; padding: 0; font-size: 11px; opacity: 0.6;
+}
+.light .panel-row-remove:hover { background-color: #f6f6f6; opacity: 1; }
+.dark .panel-row-remove:hover { background-color: #262626; opacity: 1; }
+.light .panel-rows row:hover { background-color: #f6f6f6; }
+.dark .panel-rows row:hover { background-color: #262626; }
+.panel-empty { padding: 14px; font-size: 12px; }
+.light .panel-empty { color: #8c8c8c; }
+.dark .panel-empty { color: #949494; }
+
+/* The tab switcher (Ctrl+K) and a popover menu */
+.switcher-box { border-radius: 12px; border-width: 1px; padding: 8px; min-width: 460px; }
+.light .switcher-box { background-color: #ffffff; border-color: #e8e8e8; }
+.dark .switcher-box { background-color: #262626; border-color: #333333; }
+.switcher-box entry { border: none; box-shadow: none; background: transparent; min-height: 34px; font-size: 14px; }
+.switcher-list { background-color: transparent; }
+.switcher-list row { padding: 5px 8px; border-radius: 6px; }
+.light .switcher-list row:hover, .light .switcher-list row:selected { background-color: #f6f6f6; }
+.dark .switcher-list row:hover, .dark .switcher-list row:selected { background-color: #333333; }
+.switcher-title { font-size: 13px; }
+.switcher-url { font-size: 11px; }
+
+.popover-box { padding: 4px; }
+.popover-box button {
+  border: none; box-shadow: none; background: transparent;
+  padding: 6px 12px; font-size: 13px;
+}
+.light .popover-box button:hover { background-color: #f6f6f6; }
+.dark .popover-box button:hover { background-color: #333333; }
+
+/* Settings */
+.settings-box { padding: 16px; }
+.settings-row { margin-bottom: 12px; }
+.settings-row label.heading { font-size: 13px; font-weight: 600; }
+.settings-row label.hint { font-size: 11px; opacity: 0.65; }
+
+/* Downloads in the panel */
+.download-progress { font-size: 11px; opacity: 0.65; }
+
+/* Tab groups: a header row above the tabs that are in the group */
+row.tab-group { padding: 0; margin: 4px 7px 1px; border-radius: 6px; min-height: 24px; }
+row.tab-group > box { padding: 0 8px; }
+.group-name { font-size: 12px; font-weight: 600; }
+.light .group-name { color: #8c8c8c; }
+.dark .group-name { color: #949494; }
+.group-arrow { font-size: 10px; }
+.light .group-arrow { color: #8c8c8c; }
+.dark .group-arrow { color: #949494; }
+.group-dot { font-size: 10px; }
+.group-dot.group-color-0 { color: #e5484d; }
+.group-dot.group-color-1 { color: #f76b15; }
+.group-dot.group-color-2 { color: #ffb224; }
+.group-dot.group-color-3 { color: #30a46c; }
+.group-dot.group-color-4 { color: #0090ff; }
+.group-dot.group-color-5 { color: #8e4ec6; }
+.group-dot.group-color-6 { color: #e93d82; }
+.group-dot.group-color-7 { color: #8a8f98; }
+.light row.tab-group:hover { background-color: #f6f6f6; }
+.dark row.tab-group:hover { background-color: #262626; }
+
+/* Split view: a box of WebKitWebViews with 1px spacing between them */
+.split-box { }
+.light .split-box { background-color: #e8e8e8; }
+.dark .split-box { background-color: #333333; }
+
+/* Saved logins: "Sign in as" above the page */
+.fillbar { padding: 6px 10px; border-radius: 10px; border-width: 1px; }
+.light .fillbar { background-color: #ffffff; border-color: #e8e8e8; color: #171717; }
+.dark .fillbar { background-color: #262626; border-color: #333333; color: #ededed; }
+.fillbar-label { font-size: 12px; }
+.light .fillbar-label { color: #8c8c8c; }
+.dark .fillbar-label { color: #949494; }
+.fillbar-choice {
+  border: none; box-shadow: none; background: transparent;
+  padding: 4px 10px; border-radius: 6px; font-size: 12px;
+}
+.light .fillbar-choice { background-color: #f6f6f6; color: #171717; }
+.dark .fillbar-choice { background-color: #333333; color: #ededed; }
+.light .fillbar-choice:hover { background-color: #efefef; }
+.dark .fillbar-choice:hover { background-color: #3d3d3d; }
+.fillbar-close {
+  border: none; box-shadow: none; background: transparent;
+  min-width: 20px; min-height: 20px; padding: 0; font-size: 11px;
+}
+.light .fillbar-close { color: #8c8c8c; }
+.dark .fillbar-close { color: #949494; }

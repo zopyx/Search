@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/app/search">
+    <file>style.css</file>
+    <file>reader.js</file>
+    <file>trackers.json</file>
+    <file>hide-picker.js</file>
+    <file>login.js</file>
+  </gresource>
+</gresources>

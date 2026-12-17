@@ -1,0 +1,55 @@
+// The shape of a browsing session: spaces, their tabs, pinned sites and the
+// tabs closed last, so the next run can put them back. Plain data, no GTK, so
+// it can be tested without a display. Stored as a key file in
+// ~/.config/search-linux/session.ini.
+#ifndef SEARCH_SESSION_H
+#define SEARCH_SESSION_H
+
+#include <glib.h>
+
+typedef struct {
+    char *url;
+    char *title;
+    int group; // 0: not in a group
+    int split; // 0: not in a split view
+} SessionPage;
+
+typedef struct {
+    int id;
+    char *name;
+    int color;
+    gboolean collapsed;
+} SessionGroup;
+
+typedef struct {
+    char *name;
+    GPtrArray *tabs;   // SessionPage*
+    GPtrArray *groups; // SessionGroup*
+    int active;
+} SessionSpace;
+
+typedef struct {
+    GPtrArray *spaces; // SessionSpace*
+    GPtrArray *pins;   // SessionPage*
+    GPtrArray *closed; // SessionPage*, most recently closed last
+    int active_space;
+} Session;
+
+Session *session_new(void);
+void session_free(Session *session);
+
+guint session_space_add(Session *session, const char *name);
+void session_space_set_name(Session *session, guint space, const char *name);
+void session_space_add_tab(Session *session, guint space, const char *url, const char *title, int group);
+void session_group_add(Session *session, guint space, int id, const char *name, int color, gboolean collapsed);
+// Marks the tab added last in that space as a pane of split view `split`.
+void session_tab_set_split(Session *session, guint space, int split);
+void session_set_active(Session *session, int space, int tab);
+void session_pin_add(Session *session, const char *url, const char *title);
+void session_pin_remove(Session *session, const char *url);
+void session_closed_push(Session *session, const char *url, const char *title);
+
+char *session_to_text(Session *session);
+Session *session_from_text(const char *text);
+
+#endif

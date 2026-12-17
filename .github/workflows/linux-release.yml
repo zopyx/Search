@@ -1,0 +1,66 @@
+name: Linux release
+
+on:
+  push:
+    tags:
+      - 'linux-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (without the linux-v prefix)'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev
+
+      - name: Build and test
+        run: |
+          make -C linux clean
+          make -C linux
+          make -C linux test
+
+      - name: Package
+        id: package
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME#linux-v}"
+          fi
+          NAME="search-linux-${VERSION}-x86_64"
+          mkdir -p "dist/${NAME}"
+          cp linux/search.bin "dist/${NAME}/search.bin"
+          cp linux/search "dist/${NAME}/search"
+          cp linux/README.md "dist/${NAME}/README.md"
+          [ -f LICENSE ] && cp LICENSE "dist/${NAME}/LICENSE" || true
+          strip "dist/${NAME}/search.bin"
+          chmod +x "dist/${NAME}/search" "dist/${NAME}/search.bin"
+          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tarball=dist/${NAME}.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "checksum=dist/${NAME}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Search for Linux ${{ steps.package.outputs.version }}
+          tag_name: linux-v${{ steps.package.outputs.version }}
+          generate_release_notes: true
+          files: |
+            ${{ steps.package.outputs.tarball }}
+            ${{ steps.package.outputs.checksum }}
