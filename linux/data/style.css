@@ -712,3 +712,34 @@ row.tab-group > box { padding: 0 8px; }
 .preset-mural-rings { background-image: linear-gradient(135deg, #0d1b2a 0%, #1b3a5c 35%, #0d1b2a 55%, #1b3a5c 80%, #0d1b2a 100%); }
 .preset-mural-grid { background-image: linear-gradient(135deg, #0f141b 0%, #243447 50%, #0f141b 100%); }
 .preset-mural-aurora { background-image: linear-gradient(135deg, #0a1220 0%, #1e5f6e 35%, #3b2a73 65%, #152238 100%); }
+
+/* HTTP / proxy sign-in dialog, network error and captive portal bars */
+.auth-dialog { padding: 18px; }
+.auth-title { font-size: 16px; font-weight: 600; }
+.auth-message { font-size: 13px; }
+.auth-realm { font-size: 12px; opacity: 0.75; }
+.auth-field-label { font-size: 12px; opacity: 0.75; }
+.auth-error { font-size: 12px; color: #b42318; }
+.dark .auth-error { color: #ffb4ab; }
+.auth-remember { font-size: 12px; }
+
+.netbar { padding: 6px 10px; border-radius: 10px; border-width: 1px; }
+.light .netbar { background-color: #fff8e6; border-color: #f0d58c; color: #171717; }
+.dark .netbar { background-color: #3a2f1a; border-color: #6b5522; color: #ededed; }
+.netbar-label { font-size: 12px; }
+.light .netbar-label { color: #7a5a12; }
+.dark .netbar-label { color: #f3d48a; }
+.netbar-choice {
+  border: none; box-shadow: none; background: transparent;
+  padding: 4px 10px; border-radius: 6px; font-size: 12px;
+}
+.light .netbar-choice { background-color: #f3e3b0; color: #3d2d08; }
+.dark .netbar-choice { background-color: #5a4820; color: #f6e6bb; }
+.light .netbar-choice:hover { background-color: #ebd694; }
+.dark .netbar-choice:hover { background-color: #6b5628; }
+.netbar-close {
+  border: none; box-shadow: none; background: transparent;
+  min-width: 20px; min-height: 20px; padding: 0; font-size: 11px;
+}
+.light .netbar-close { color: #7a5a12; }
+.dark .netbar-close { color: #f3d48a; }

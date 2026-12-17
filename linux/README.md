@@ -588,6 +588,62 @@ Passwords and `search://about` say passkeys are unavailable on Linux and why.
   detects the card brand from the number, checks card numbers with Luhn and
   requires cardholder, expiry `MM/YY` and address name/street/city with email
   and phone shape checks. Card data is never logged or auto-filled.
+- **HTTP authentication and proxy sign-in** (`src/http_auth.c`,
+  `src/http_auth_secrets.c`): WebKitWebView's `authenticate` signal opens a
+  modal GTK dialog (username, password, **Remember this sign-in**, Cancel/Sign
+  In, Esc cancels). Basic, Digest, NTLM, Negotiate and proxy challenges use the
+  same dialog; proxy challenges are titled **Proxy Sign-In** and name the proxy,
+  while site challenges show the host:port and server realm. A wrong password
+  leads to a fresh prompt with "That wasn't accepted. Try again." and the
+  entered/remembered fields prefilled. Credentials are answered with
+  `webkit_authentication_request_authenticate()` and a `WebKitCredential`
+  (session persistence); cancelling continues with no credential and returns
+  the server's 401/407 document. Saving is per profile in the desktop keyring
+  through libsecret, schema `app.searchbrowser.SearchLinux.HTTPAuth` for
+  Personal and `app.searchbrowser.SearchLinux.HTTPAuth.Profile.<id>` for other
+  profiles (attributes `origin`, `realm`, `username`; password as the secret;
+  proxy origins use `proxy://host:port` so they cannot collide with a site).
+  A remembered sign-in answers silently until the server rejects it; unchecking
+  Remember forgets an older saved sign-in for that origin/realm. Private tabs
+  never save, forget or auto-answer stored sign-ins. Passwords are never
+  logged.
+- **TLS client certificates** (`src/main.c`, WebKitGTK 2.54.5): researched in
+  the local `/home/ajung/src/WebKit` sources and the installed headers. The
+  public API does exist through the same `authenticate` signal:
+  `WEBKIT_AUTHENTICATION_SCHEME_CLIENT_CERTIFICATE_REQUESTED` with
+  `webkit_credential_new_for_certificate(GTlsCertificate*, …)`, and
+  `WEBKIT_AUTHENTICATION_SCHEME_CLIENT_CERTIFICATE_PIN_REQUESTED` with
+  `webkit_credential_new_for_certificate_pin()` plus
+  `webkit_authentication_request_get_certificate_pin_flags()`. On the network
+  side WebKitGTK passes the certificate to libsoup's
+  `soup_message_set_tls_client_certificate()`. Search handles both schemes: a
+  client-certificate challenge opens a file picker for PEM (certificate + key
+  bundle) or PKCS#12 (`.p12`/`.pfx`, empty/unencrypted password) files and
+  answers with a session `WebKitCredential`; a certificate PIN/passphrase
+  challenge opens a masked prompt. There is no public WebKitGTK API to
+  enumerate identities/keys from the keyring, filter by the server's accepted
+  issuer list, or remember a chosen identity per site, so no keyring
+  import/picker list is invented and the chosen file is session-only; there
+  is also no automated mTLS UI test (unit tests cover the HTTP auth request
+  and storage paths).
+- **Friendly network errors, DNS retry and captive portal** (`src/neterror.c`):
+  the WebKitWebView `load-failed` handler classifies DNS lookups
+  (`G_RESOLVER_ERROR`, `G_IO_ERROR_HOST_NOT_FOUND`, WebKit `-1003`/`-1006`),
+  connection failures/unreachable networks, timeouts and TLS errors, then
+  renders a friendly in-tab page (escaped URI, detail, **Try Again** link) and
+  a native top bar with **Retry**. DNS failures for ordinary HTTP(S) URLs with
+  a dotted host are retried automatically after 1 s, 3 s and 8 s (not in
+  private tabs; the page says "Trying again…" while retrying) and then settle
+  on the gave-up page; navigating away or a successful load clears the state.
+  On handled failures a captive-portal probe requests
+  `http://captive.apple.com/hotspot-detect.html` (overridable with
+  `SEARCH_CAPTIVE_PROBE_URL` for tests; `SEARCH_DISABLE_CAPTIVE_PORTAL=1`
+  disables it). A redirect, non-200 answer or body other than Apple's
+  "Success" means a sign-in network: the page becomes **Wi-Fi sign-in
+  required**, the bar offers **Open Login Page**, **Retry** and dismiss, and
+  the resolved redirect target is opened in a new tab. Unlike the Mac app,
+  detection is always on and there is no Settings toggle; it only probes after
+  a load failure, not on a timer or network-change monitor.
 - **Light or dark**, the same greys `Design.swift` uses; links that ask for a
   new window open a tab.
 
@@ -652,12 +708,13 @@ is in Settings › Passwords, and Duplicate Tab here is `Ctrl+Shift+D` because
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-  make test          # address, omnibox, history, settings/settings index/transfer, bookmarks, session, tab sleep, profiles, spaces export, password tools/autofill, downloads, filter/adblock/suggest/translate/privacy, markdown, text, archive and document logic
+  make test          # address, omnibox, history, settings/settings index/transfer, bookmarks, session, tab sleep, profiles, spaces export, password tools/autofill, HTTP auth/net errors, downloads, filter/adblock/suggest/translate/privacy, markdown, text, archive and document logic
   ./tests/ui_omnibox_xvfb.sh      # optional Xvfb UI test (display :69): keywords, commands, e-mail typo, Clean Link, IDN
   ./tests/ui_documents_xvfb.sh   # optional Xvfb UI test (Markdown/text/archive/remote/PDF, display :62)
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
 ./tests/ui_sidebar_xvfb.sh     # sidebar/tabs layout UI test (display :66)
 ./tests/ui_themes_xvfb.sh      # optional Xvfb UI test (new-tab backgrounds/darken, display :65)
+./tests/ui_http_auth_xvfb.sh   # HTTP/proxy auth, keyring, captive portal, DNS retry (display :55)
 ./search           # start it
 ```
 
@@ -699,6 +756,17 @@ the icons-only strip and persistence across a restart, hiding the Bookmarks
 button in Settings › Sidebar & Tabs, switching to tabs across the top and its
 persistence, and clicking a tab in the horizontal top strip. Set
 `EVIDENCE_DIR=…` to keep the screenshots and app log.
+
+`tests/ui_http_auth_xvfb.sh` is the end-to-end check for HTTP auth, proxy
+auth, remembered sign-ins, captive portal and DNS retry. It starts three
+local test servers (`tests/http_auth_test_server.py`: a 401 Basic endpoint, a
+407 Proxy endpoint and a redirecting portal endpoint), an isolated keyring and
+`Xvfb :55` (`SEARCH_HTTP_UI_DISPLAY` overrides), drives the dialogs with
+`/tmp/xdo/usr/bin/xdotool` and checks screenshots/OCR, `app.log` events, the
+keyring via `secret-tool`, silent re-authentication after a restart, the
+portal banner/login page, automatic DNS retries and the native Retry button.
+`SEARCH_HTTP_UI_KEEP=1` keeps the temporary profile and logs;
+`EVIDENCE_DIR=…` copies screenshots and logs.
 
 `tests/ui_themes_xvfb.sh` runs on `Xvfb :65` (`UI_DISPLAY` overrides), checks
 the blank new tab's Ocean gradient, opens Settings › Appearance, clicks a
@@ -759,12 +827,16 @@ WebKit libraries to the helpers.
 | `src/importer.c` | Netscape bookmark HTML parser (links and folder hierarchy) |
 | `src/sites.c` | Per-site permissions and tracker-blocking overrides (`sites.ini`) |
 | `src/secrets.c` | Saved passwords in the system keyring (libsecret) |
+| `src/http_auth.c` | HTTP/proxy auth spaces, dialog decisions, Remember policy and in-memory test vault |
+| `src/http_auth_secrets.c` | Remembered HTTP/proxy sign-ins in libsecret (`...SearchLinux.HTTPAuth`) |
+| `src/neterror.c` | Load-error classification, DNS retry policy, captive portal probe interpretation and error page HTML |
 | `src/autofill.c` | Address/card models, validation, Luhn/brand/expiry, mask, JSON and store payloads |
 | `src/autofill_secrets.c` | Addresses and payment cards in the system keyring (libsecret) |
 | `src/password_tools.c` | Password generator, validation, search matching, CSV import parser, clipboard one-time-code extraction |
 | `data/login.js` | Login form and one-time-code field detection, filling |
 | `data/autofill.js` | Address/contact/payment field detection and click-only form filling |
 | `src/internal.c` | `search://` pages as HTML |
+| `tests/http_auth_test_server.py` | Local 401 Basic, 407 Proxy and captive-portal test servers |
 | `src/zoom.c` | Zoom levels remembered per site |
 | `src/reading.c` | Find indicator state, page-outline line parser, scroll-message parser, reader option JS preambles |
 | `data/hide-picker.js` | Element picker for "hide for good" |
@@ -780,7 +852,7 @@ WebKit libraries to the helpers.
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_settings_index.c`, `test_settings_transfer.c`, `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
+`tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_http_auth.c`, `test_neterror.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
 
 ## Still to port
 
@@ -796,6 +868,13 @@ WebKit libraries to the helpers.
   bar are not ported; the Developer Mode setting and per-site state are.
 - Space swipe/wheel gestures and window restore with saved geometry for
   multiple windows (only the owning window's session is restored).
+- Client certificate identities from the system keyring: WebKitGTK exposes the
+  per-challenge `WebKitCredential` API (used here with a file picker for PEM /
+  PKCS#12) but no public identity enumeration/issuer filtering or per-site
+  persistence API; certificate selection is therefore session-only and no mTLS
+  UI test exists. Captive portal detection is always on (no Settings toggle
+  like the Mac app) and only probes after a failed load rather than watching
+  network changes.
 - Picture-in-picture; theme wallpapers; separate sticker packs (the bundled
   CSS murals cover the new-tab background presets).
 - Settings and spaces as internal pages (Settings is a dialog, spaces are

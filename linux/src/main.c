@@ -20,6 +20,8 @@
 #include "autofill_secrets.h"
 #include "password_tools.h"
 #include "internal.h"
+#include "http_auth.h"
+#include "neterror.h"
 #include "zoom.h"
 #include "sites.h"
 #include "menu.h"
@@ -137,6 +139,15 @@ typedef struct {
     gboolean media_playing;
     gboolean media_muted;
     char *media_title;
+    // Network failures: friendly error page, DNS retries and captive portal.
+    char *error_uri;             // URL the error page stands for, NULL when none
+    NetErrorKind error_kind;
+    int error_retries;           // automatic DNS retries already made
+    guint error_retry_source;    // timeout source for the next DNS retry
+    gboolean error_showing;      // alternate HTML is being loaded now
+    gboolean error_page_started; // the alternate HTML load has started (not the failed load)
+    gboolean error_pending_failure; // a real retry load started and failed if load-failed fires
+    guint net_token;             // discards captive portal probe results from older loads
     enum DocMode doc_mode; // built-in document view active in this tab, if any
     char *doc_path;        // local file being viewed/edited/extracted
     char *doc_uri;         // source URI (base URL for the document page)
@@ -327,6 +338,15 @@ struct App {
     Sites *sites;
     Secrets *secrets;
     AutofillSecrets *autofill;
+    HttpAuthVault *auth_vault;   // remembered HTTP/proxy sign-ins (libsecret)
+    GHashTable *auth_prompts;    // prompt key -> AuthPrompt*, one dialog per space
+    char *portal_url;            // captive portal sign-in address while detected
+    GtkWidget *netbar_revealer;  // error / captive portal bar over the page
+    GtkLabel *netbar_label;
+    GtkWidget *netbar_action;    // "Open Login Page" while behind a portal
+    GtkWidget *netbar_retry;
+    guint portal_probe_gen;      // discards old captive portal probes
+    char *style_css;             // data/style.css for in-page error views
     ZoomLevels *zooms;
     GtkWidget *site_button; // info button beside the address field
 
@@ -432,6 +452,13 @@ static void apply_css_now(Tab *tab);
 static gboolean on_row_drop(GtkDropTarget *target, const GValue *value, double x, double y, gpointer data);
 static GdkContentProvider *on_row_drag_prepare(GtkDragSource *source, double x, double y, gpointer data);
 static gboolean on_permission_request(WebKitWebView *view, WebKitPermissionRequest *request, gpointer data);
+static gboolean on_authenticate(WebKitWebView *view, WebKitAuthenticationRequest *request, gpointer data);
+static gboolean on_view_load_failed(WebKitWebView *view, WebKitLoadEvent event, const char *failing_uri,
+                                    GError *error, gpointer data);
+static void doc_reload_tab(Tab *tab);
+static void auth_prompts_close_for_tab(App *app, Tab *tab);
+static void tab_clear_net_error(Tab *tab);
+static void netbar_hide(App *app);
 static void on_hide_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void on_login_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void on_autofill_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
@@ -1020,6 +1047,40 @@ static void on_view_title(GObject *object, GParamSpec *spec, gpointer data) {
 static void on_view_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
     Tab *tab = data;
     App *app = tab->app;
+    if (event == WEBKIT_LOAD_STARTED) {
+        if (tab->error_showing) {
+            // The error page's own alternate HTML load starts after the
+            // failed load's FINISHED event; remember it so FINISHED only
+            // ends the error page load once, not the failed load.
+            tab->error_page_started = TRUE;
+        } else {
+            const char *started = webkit_web_view_get_uri(view);
+            if (tab->error_uri != NULL && g_strcmp0(started, tab->error_uri) != 0 &&
+                !tab->error_pending_failure) {
+                tab_clear_net_error(tab);
+                if (app->active == tab) netbar_hide(app);
+            } else if (tab->error_uri != NULL) {
+                tab->error_pending_failure = TRUE;
+                if (tab->error_retry_source) {
+                    g_source_remove(tab->error_retry_source);
+                    tab->error_retry_source = 0;
+                }
+            }
+        }
+    } else if (event == WEBKIT_LOAD_FINISHED) {
+        if (tab->error_showing) {
+            if (tab->error_page_started) {
+                tab->error_showing = FALSE;
+                tab->error_page_started = FALSE;
+            }
+        } else if (tab->error_pending_failure) {
+            tab_clear_net_error(tab);
+            if (app->active == tab) {
+                netbar_hide(app);
+                g_clear_pointer(&app->portal_url, g_free);
+            }
+        }
+    }
     if (tab->restore_urls != NULL) {
         // Waking a sleeping tab replays its back/forward history; the URL
         // queue drives the loads, so skip the usual start/finish bookkeeping.
@@ -1118,6 +1179,21 @@ static void prune_empty_groups(Space *space) {
     }
 }
 
+static void tab_clear_net_error(Tab *tab) {
+    if (tab == NULL) return;
+    if (tab->error_retry_source != 0) {
+        g_source_remove(tab->error_retry_source);
+        tab->error_retry_source = 0;
+    }
+    g_clear_pointer(&tab->error_uri, g_free);
+    tab->error_kind = NET_ERROR_NONE;
+    tab->error_retries = 0;
+    tab->error_showing = FALSE;
+    tab->error_page_started = FALSE;
+    tab->error_pending_failure = FALSE;
+    tab->net_token++;
+}
+
 static void tab_free_memory_state(Tab *tab) {
     if (tab == NULL) return;
     if (tab->peek_source) {
@@ -1148,6 +1224,8 @@ static void close_tab(App *app, Tab *tab) {
     Tab *replacement = NULL;
     if (tab->split_id != 0) split_on_tab_closed(app, tab, &replacement);
 
+    auth_prompts_close_for_tab(app, tab);
+    tab_clear_net_error(tab);
     tab_free_memory_state(tab);
     if (app->tabstates != NULL && tab->state_id) tabstate_remove(app->tabstates, (int)tab->state_id);
     GtkWidget *view = tab->view;
@@ -1753,6 +1831,8 @@ static void tab_setup_view(App *app, Tab *tab, gboolean is_private, WebKitNetwor
     g_signal_connect(tab->view, "notify::title", G_CALLBACK(on_view_title), tab);
     g_signal_connect(tab->view, "notify::favicon", G_CALLBACK(on_view_favicon), tab);
     g_signal_connect(tab->view, "load-changed", G_CALLBACK(on_view_load_changed), tab);
+    g_signal_connect(tab->view, "load-failed", G_CALLBACK(on_view_load_failed), tab);
+    g_signal_connect(tab->view, "authenticate", G_CALLBACK(on_authenticate), tab);
     g_signal_connect(tab->view, "create", G_CALLBACK(on_view_create), tab);
     g_signal_connect(tab->view, "permission-request", G_CALLBACK(on_permission_request), tab);
     g_signal_connect(tab->view, "context-menu", G_CALLBACK(on_context_menu), tab);
@@ -2989,6 +3069,8 @@ static void free_space_tabs(App *app, Space *space) {
         Tab *tab = g_ptr_array_index(space->tabs, space->tabs->len - 1);
         GtkWidget *view = tab->view;
         GtkWidget *row = tab->row;
+        auth_prompts_close_for_tab(app, tab);
+        tab_clear_net_error(tab);
         tab_free_memory_state(tab);
         if (app->tabstates != NULL && tab->state_id) tabstate_remove(app->tabstates, (int)tab->state_id);
         if (view != NULL) {
@@ -13725,6 +13807,818 @@ static void on_proxy_activate(GtkEntry *entry, gpointer data) {
     apply_proxy(data);
 }
 
+// ── HTTP authentication, proxy auth, client certificates ────────────────────
+
+typedef struct {
+    App *app;
+    Tab *tab;
+    char *key;
+    HttpAuthSpace *space;
+    GPtrArray *requests; // WebKitAuthenticationRequest*, one per waiting challenge
+    GtkWidget *window;
+    GtkWidget *user_entry;
+    GtkWidget *pass_entry;
+    GtkWidget *remember_check;
+    gboolean can_persist;
+    gboolean handled;
+} AuthPrompt;
+
+static void auth_prompt_answer(AuthPrompt *prompt, gboolean accepted);
+
+static void auth_prompt_free(gpointer data) {
+    AuthPrompt *prompt = data;
+    if (prompt == NULL) return;
+    if (!prompt->handled) {
+        prompt->handled = TRUE;
+        for (guint i = 0; i < prompt->requests->len; i++) {
+            WebKitAuthenticationRequest *req = g_ptr_array_index(prompt->requests, i);
+            webkit_authentication_request_authenticate(req, NULL);
+        }
+    }
+    if (prompt->app != NULL && prompt->app->auth_prompts != NULL && prompt->key != NULL) {
+        AuthPrompt *cur = g_hash_table_lookup(prompt->app->auth_prompts, prompt->key);
+        if (cur == prompt) g_hash_table_remove(prompt->app->auth_prompts, prompt->key);
+    }
+    for (guint i = 0; i < prompt->requests->len; i++) {
+        WebKitAuthenticationRequest *req = g_ptr_array_index(prompt->requests, i);
+        g_object_unref(req);
+    }
+    g_ptr_array_unref(prompt->requests);
+    http_auth_space_free(prompt->space);
+    g_free(prompt->key);
+    g_free(prompt);
+}
+
+static void on_auth_cancel_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    auth_prompt_answer(data, FALSE);
+}
+
+static void on_auth_submit_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    auth_prompt_answer(data, TRUE);
+}
+
+static gboolean on_auth_key_pressed(GtkEventControllerKey *controller, guint keyval, guint keycode,
+                                    GdkModifierType state, gpointer data) {
+    (void)controller;
+    (void)keycode;
+    (void)state;
+    if (keyval == GDK_KEY_Escape) {
+        auth_prompt_answer(data, FALSE);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void auth_prompt_answer(AuthPrompt *prompt, gboolean accepted) {
+    if (prompt == NULL || prompt->handled) return;
+    prompt->handled = TRUE;
+    App *app = prompt->app;
+    if (app != NULL && app->auth_prompts != NULL && prompt->key != NULL) {
+        AuthPrompt *cur = g_hash_table_lookup(app->auth_prompts, prompt->key);
+        if (cur == prompt) g_hash_table_remove(app->auth_prompts, prompt->key);
+    }
+    char *origin = http_auth_origin(prompt->space);
+    if (accepted) {
+        char *user = g_strdup(gtk_editable_get_text(GTK_EDITABLE(prompt->user_entry)));
+        char *pass = g_strdup(gtk_editable_get_text(GTK_EDITABLE(prompt->pass_entry)));
+        gboolean remember = gtk_check_button_get_active(GTK_CHECK_BUTTON(prompt->remember_check));
+        if (app != NULL && app->auth_vault != NULL && prompt->can_persist)
+            http_auth_submit(app->auth_vault, prompt->space, user, pass, remember, TRUE);
+        WebKitCredential *credential =
+            webkit_credential_new(user, pass, WEBKIT_CREDENTIAL_PERSISTENCE_FOR_SESSION);
+        for (guint i = 0; i < prompt->requests->len; i++) {
+            WebKitAuthenticationRequest *req = g_ptr_array_index(prompt->requests, i);
+            webkit_authentication_request_authenticate(req, credential);
+        }
+        webkit_credential_free(credential);
+        g_message("search: auth submitted origin=%s remember=%d", origin, remember ? 1 : 0);
+        g_free(user);
+        g_free(pass);
+    } else {
+        for (guint i = 0; i < prompt->requests->len; i++) {
+            WebKitAuthenticationRequest *req = g_ptr_array_index(prompt->requests, i);
+            webkit_authentication_request_authenticate(req, NULL);
+        }
+        g_message("search: auth cancelled origin=%s", origin);
+    }
+    g_free(origin);
+    if (prompt->window != NULL) {
+        GtkWidget *window = prompt->window;
+        prompt->window = NULL;
+        gtk_window_destroy(GTK_WINDOW(window));
+    }
+}
+
+static void auth_prompts_close_for_tab(App *app, Tab *tab) {
+    if (app == NULL || app->auth_prompts == NULL) return;
+    for (;;) {
+        AuthPrompt *found = NULL;
+        GHashTableIter iter;
+        gpointer key, value;
+        g_hash_table_iter_init(&iter, app->auth_prompts);
+        while (g_hash_table_iter_next(&iter, &key, &value)) {
+            AuthPrompt *p = value;
+            if (p != NULL && p->tab == tab) {
+                found = p;
+                break;
+            }
+        }
+        if (found == NULL) return;
+        auth_prompt_answer(found, FALSE);
+    }
+}
+
+static GtkWidget *build_auth_prompt(AuthPrompt *prompt, const char *prefill_user,
+                                    const char *prefill_pass, gboolean stored_found,
+                                    gboolean is_retry) {
+    App *app = prompt->app;
+    char *title = http_auth_title(prompt->space);
+    GtkWidget *dlg = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(dlg), title);
+    gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 420, -1);
+    prompt->window = dlg;
+    g_object_set_data_full(G_OBJECT(dlg), "auth-prompt", prompt, auth_prompt_free);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_add_css_class(box, "auth-dialog");
+    gtk_widget_set_margin_top(box, 18);
+    gtk_widget_set_margin_bottom(box, 18);
+    gtk_widget_set_margin_start(box, 18);
+    gtk_widget_set_margin_end(box, 18);
+
+    GtkWidget *heading = gtk_label_new(title);
+    gtk_widget_add_css_class(heading, "auth-title");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_box_append(GTK_BOX(box), heading);
+    g_free(title);
+
+    char *message_text = http_auth_message(prompt->space);
+    GtkWidget *message = gtk_label_new(message_text);
+    g_free(message_text);
+    gtk_label_set_wrap(GTK_LABEL(message), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(message), 0.0f);
+    gtk_widget_add_css_class(message, "auth-message");
+    gtk_box_append(GTK_BOX(box), message);
+
+    char *realm_text = http_auth_realm_message(prompt->space);
+    if (realm_text != NULL) {
+        GtkWidget *realm = gtk_label_new(realm_text);
+        g_free(realm_text);
+        gtk_label_set_wrap(GTK_LABEL(realm), TRUE);
+        gtk_label_set_xalign(GTK_LABEL(realm), 0.0f);
+        gtk_widget_add_css_class(realm, "auth-realm");
+        gtk_box_append(GTK_BOX(box), realm);
+    }
+    if (is_retry) {
+        GtkWidget *error = gtk_label_new(http_auth_retry_message());
+        gtk_label_set_wrap(GTK_LABEL(error), TRUE);
+        gtk_label_set_xalign(GTK_LABEL(error), 0.0f);
+        gtk_widget_add_css_class(error, "auth-error");
+        gtk_box_append(GTK_BOX(box), error);
+    }
+
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
+    GtkWidget *user_label = gtk_label_new("Username");
+    gtk_label_set_xalign(GTK_LABEL(user_label), 1.0f);
+    gtk_widget_add_css_class(user_label, "auth-field-label");
+    prompt->user_entry = gtk_entry_new();
+    gtk_widget_set_hexpand(prompt->user_entry, TRUE);
+    gtk_entry_set_activates_default(GTK_ENTRY(prompt->user_entry), TRUE);
+    if (prefill_user != NULL) gtk_editable_set_text(GTK_EDITABLE(prompt->user_entry), prefill_user);
+    gtk_label_set_mnemonic_widget(GTK_LABEL(user_label), prompt->user_entry);
+    GtkWidget *pass_label = gtk_label_new("Password");
+    gtk_label_set_xalign(GTK_LABEL(pass_label), 1.0f);
+    gtk_widget_add_css_class(pass_label, "auth-field-label");
+    prompt->pass_entry = gtk_entry_new();
+    gtk_entry_set_visibility(GTK_ENTRY(prompt->pass_entry), FALSE);
+    gtk_entry_set_input_purpose(GTK_ENTRY(prompt->pass_entry), GTK_INPUT_PURPOSE_PASSWORD);
+    gtk_widget_set_hexpand(prompt->pass_entry, TRUE);
+    gtk_entry_set_activates_default(GTK_ENTRY(prompt->pass_entry), TRUE);
+    if (prefill_pass != NULL) gtk_editable_set_text(GTK_EDITABLE(prompt->pass_entry), prefill_pass);
+    gtk_label_set_mnemonic_widget(GTK_LABEL(pass_label), prompt->pass_entry);
+    gtk_grid_attach(GTK_GRID(grid), user_label, 0, 0, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), prompt->user_entry, 1, 0, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), pass_label, 0, 1, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), prompt->pass_entry, 1, 1, 1, 1);
+    prompt->remember_check = gtk_check_button_new_with_label("Remember this sign-in");
+    gtk_widget_add_css_class(prompt->remember_check, "auth-remember");
+    if (stored_found) gtk_check_button_set_active(GTK_CHECK_BUTTON(prompt->remember_check), TRUE);
+    if (!prompt->can_persist) {
+        gtk_widget_set_sensitive(prompt->remember_check, FALSE);
+        gtk_widget_set_tooltip_text(prompt->remember_check, "This sign-in is for this session only");
+    } else {
+        gtk_widget_set_tooltip_text(prompt->remember_check, "Keep this sign-in in the system keyring");
+    }
+    gtk_grid_attach(GTK_GRID(grid), prompt->remember_check, 1, 2, 1, 1);
+    gtk_box_append(GTK_BOX(box), grid);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    gtk_widget_add_css_class(buttons, "auth-buttons");
+    GtkWidget *cancel = gtk_button_new_with_mnemonic("_Cancel");
+    g_signal_connect(cancel, "clicked", G_CALLBACK(on_auth_cancel_clicked), prompt);
+    GtkWidget *submit = gtk_button_new_with_mnemonic("_Sign In");
+    gtk_widget_add_css_class(submit, "suggested-action");
+    g_signal_connect(submit, "clicked", G_CALLBACK(on_auth_submit_clicked), prompt);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), submit);
+    gtk_box_append(GTK_BOX(box), buttons);
+
+    gtk_window_set_child(GTK_WINDOW(dlg), box);
+    gtk_window_set_default_widget(GTK_WINDOW(dlg), submit);
+    GtkEventController *keys = gtk_event_controller_key_new();
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(on_auth_key_pressed), prompt);
+    gtk_widget_add_controller(dlg, keys);
+    gtk_widget_grab_focus(prompt->user_entry);
+    return dlg;
+}
+
+static void show_auth_prompt(Tab *tab, WebKitAuthenticationRequest *request,
+                             HttpAuthSpace *space, char *key, gboolean is_retry) {
+    App *app = tab->app;
+    const char *host = webkit_authentication_request_get_host(request);
+    guint port = webkit_authentication_request_get_port(request);
+    gboolean proxy = webkit_authentication_request_is_for_proxy(request);
+    const char *realm = webkit_authentication_request_get_realm(request);
+    gboolean private_tab = tab->is_private;
+    char *prefill_user = NULL;
+    char *prefill_pass = NULL;
+    gboolean stored_found = FALSE;
+    if (!private_tab && app->auth_vault != NULL)
+        stored_found = http_auth_vault_lookup(app->auth_vault, space, &prefill_user, &prefill_pass);
+    if (!stored_found) {
+        WebKitCredential *proposed = webkit_authentication_request_get_proposed_credential(request);
+        if (proposed != NULL) {
+            const char *u = webkit_credential_get_username(proposed);
+            const char *p = webkit_credential_get_password(proposed);
+            if (u != NULL && u[0] != '\0') prefill_user = g_strdup(u);
+            if (p != NULL && p[0] != '\0') prefill_pass = g_strdup(p);
+            webkit_credential_free(proposed);
+        }
+    }
+
+    if (http_auth_should_auto_answer(stored_found, is_retry, private_tab)) {
+        WebKitCredential *credential =
+            webkit_credential_new(prefill_user ? prefill_user : "", prefill_pass ? prefill_pass : "",
+                                  WEBKIT_CREDENTIAL_PERSISTENCE_FOR_SESSION);
+        webkit_authentication_request_authenticate(request, credential);
+        webkit_credential_free(credential);
+        char *origin = http_auth_origin(space);
+        g_message("search: auth stored origin=%s", origin);
+        g_free(origin);
+        g_free(prefill_user);
+        g_free(prefill_pass);
+        http_auth_space_free(space);
+        g_free(key);
+        return;
+    }
+
+    AuthPrompt *existing = g_hash_table_lookup(app->auth_prompts, key);
+    if (existing != NULL) {
+        g_ptr_array_add(existing->requests, g_object_ref(request));
+        gtk_window_present(GTK_WINDOW(existing->window));
+        g_free(prefill_user);
+        g_free(prefill_pass);
+        http_auth_space_free(space);
+        g_free(key);
+        return;
+    }
+
+    AuthPrompt *prompt = g_new0(AuthPrompt, 1);
+    prompt->app = app;
+    prompt->tab = tab;
+    prompt->key = g_strdup(key);
+    prompt->space = space;
+    prompt->requests = g_ptr_array_new();
+    g_ptr_array_add(prompt->requests, g_object_ref(request));
+    prompt->can_persist = http_auth_can_remember(space, TRUE, private_tab);
+    g_hash_table_insert(app->auth_prompts, g_strdup(key), prompt);
+
+    GtkWidget *dlg = build_auth_prompt(prompt, prefill_user, prefill_pass, stored_found, is_retry);
+    gtk_window_present(GTK_WINDOW(dlg));
+    g_message("search: auth prompt host=%s port=%u proxy=%d retry=%d realm=%s", host ? host : "",
+              port, proxy ? 1 : 0, is_retry ? 1 : 0, realm ? realm : "");
+    g_free(prefill_user);
+    g_free(prefill_pass);
+    g_free(key);
+}
+
+typedef struct {
+    App *app;
+    Tab *tab;
+    WebKitAuthenticationRequest *request;
+} CertCtx;
+
+static void cert_ctx_free(gpointer data) {
+    CertCtx *ctx = data;
+    if (ctx == NULL) return;
+    if (ctx->request != NULL) g_object_unref(ctx->request);
+    g_free(ctx);
+}
+
+static GTlsCertificate *load_client_certificate(const char *path, GError **error) {
+    GError *local = NULL;
+    GTlsCertificate *cert = g_tls_certificate_new_from_file(path, &local);
+    if (cert != NULL) return cert;
+    char *lower = g_ascii_strdown(path ? path : "", -1);
+    if (g_str_has_suffix(lower, ".p12") || g_str_has_suffix(lower, ".pfx")) {
+        char *data = NULL;
+        gsize length = 0;
+        if (g_file_get_contents(path, &data, &length, NULL)) {
+            GError *p12_error = NULL;
+            cert = g_tls_certificate_new_from_pkcs12((const guint8 *)data, length, NULL, &p12_error);
+            g_free(data);
+            if (cert != NULL) {
+                g_free(lower);
+                g_clear_error(&local);
+                return cert;
+            }
+            if (p12_error != NULL) g_error_free(p12_error);
+        }
+    }
+    g_free(lower);
+    if (error != NULL) *error = local;
+    else if (local != NULL) g_error_free(local);
+    return NULL;
+}
+
+static void on_cert_file_ready(GObject *source, GAsyncResult *result, gpointer data) {
+    (void)data;
+    GError *error = NULL;
+    GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, &error);
+    CertCtx *ctx = g_object_get_data(G_OBJECT(source), "cert-ctx");
+    if (ctx == NULL) {
+        if (file) g_object_unref(file);
+        if (error) g_error_free(error);
+        return;
+    }
+    WebKitAuthenticationRequest *request = g_object_ref(ctx->request);
+    if (file == NULL) {
+        g_message("search: client certificate cancelled%s%s", error ? ": " : "",
+                  error ? error->message : "");
+        webkit_authentication_request_authenticate(request, NULL);
+        g_object_unref(request);
+        if (error) g_error_free(error);
+        g_object_set_data(G_OBJECT(source), "cert-ctx", NULL);
+        return;
+    }
+    char *path = g_file_get_path(file);
+    GError *cert_error = NULL;
+    GTlsCertificate *cert = path ? load_client_certificate(path, &cert_error) : NULL;
+    if (cert != NULL) {
+        WebKitCredential *credential =
+            webkit_credential_new_for_certificate(cert, WEBKIT_CREDENTIAL_PERSISTENCE_FOR_SESSION);
+        webkit_authentication_request_authenticate(request, credential);
+        webkit_credential_free(credential);
+        g_object_unref(cert);
+        g_message("search: client certificate chosen");
+    } else {
+        g_warning("search: could not read client certificate %s: %s", path ? path : "",
+                  cert_error ? cert_error->message : "unknown error");
+        webkit_authentication_request_authenticate(request, NULL);
+    }
+    if (cert_error) g_error_free(cert_error);
+    g_free(path);
+    g_object_unref(file);
+    g_object_unref(request);
+    g_object_set_data(G_OBJECT(source), "cert-ctx", NULL);
+}
+
+static void show_client_certificate_picker(Tab *tab, WebKitAuthenticationRequest *request) {
+    App *app = tab->app;
+    CertCtx *ctx = g_new0(CertCtx, 1);
+    ctx->app = app;
+    ctx->tab = tab;
+    ctx->request = g_object_ref(request);
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Choose Client Certificate");
+    GtkFileFilter *filter = gtk_file_filter_new();
+    gtk_file_filter_set_name(filter, "Client certificate (PEM or PKCS#12)");
+    gtk_file_filter_add_pattern(filter, "*.pem");
+    gtk_file_filter_add_pattern(filter, "*.crt");
+    gtk_file_filter_add_pattern(filter, "*.p12");
+    gtk_file_filter_add_pattern(filter, "*.pfx");
+    GListStore *filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+    g_list_store_append(filters, filter);
+    gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
+    g_object_unref(filters);
+    g_object_unref(filter);
+    g_object_set_data_full(G_OBJECT(dialog), "cert-ctx", ctx, cert_ctx_free);
+    gtk_file_dialog_open(dialog, GTK_WINDOW(app->window), NULL, on_cert_file_ready, NULL);
+    g_object_unref(dialog);
+    g_message("search: client certificate requested host=%s",
+              webkit_authentication_request_get_host(request));
+}
+
+typedef struct {
+    App *app;
+    Tab *tab;
+    WebKitAuthenticationRequest *request;
+    GtkWidget *window;
+    GtkWidget *entry;
+    gboolean handled;
+} PinPrompt;
+
+static void pin_prompt_answer(PinPrompt *prompt, gboolean accepted) {
+    if (prompt == NULL || prompt->handled) return;
+    prompt->handled = TRUE;
+    if (accepted) {
+        const char *pin = gtk_editable_get_text(GTK_EDITABLE(prompt->entry));
+        WebKitCredential *credential = webkit_credential_new_for_certificate_pin(
+            pin ? pin : "", WEBKIT_CREDENTIAL_PERSISTENCE_FOR_SESSION);
+        webkit_authentication_request_authenticate(prompt->request, credential);
+        webkit_credential_free(credential);
+        g_message("search: certificate PIN submitted");
+    } else {
+        webkit_authentication_request_authenticate(prompt->request, NULL);
+        g_message("search: certificate PIN cancelled");
+    }
+    if (prompt->window != NULL) {
+        GtkWidget *window = prompt->window;
+        prompt->window = NULL;
+        gtk_window_destroy(GTK_WINDOW(window));
+    }
+}
+
+static void pin_prompt_free(gpointer data) {
+    PinPrompt *prompt = data;
+    if (prompt == NULL) return;
+    if (!prompt->handled) {
+        prompt->handled = TRUE;
+        webkit_authentication_request_authenticate(prompt->request, NULL);
+    }
+    if (prompt->request) g_object_unref(prompt->request);
+    g_free(prompt);
+}
+
+static void on_pin_cancel_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    pin_prompt_answer(data, FALSE);
+}
+
+static void on_pin_submit_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    pin_prompt_answer(data, TRUE);
+}
+
+static gboolean on_pin_key_pressed(GtkEventControllerKey *controller, guint keyval, guint keycode,
+                                   GdkModifierType state, gpointer data) {
+    (void)controller;
+    (void)keycode;
+    (void)state;
+    if (keyval == GDK_KEY_Escape) {
+        pin_prompt_answer(data, FALSE);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void show_cert_pin_prompt(Tab *tab, WebKitAuthenticationRequest *request, gboolean is_retry) {
+    App *app = tab->app;
+    PinPrompt *prompt = g_new0(PinPrompt, 1);
+    prompt->app = app;
+    prompt->tab = tab;
+    prompt->request = g_object_ref(request);
+    GtkWidget *dlg = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(dlg), "Certificate PIN");
+    gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 380, -1);
+    prompt->window = dlg;
+    g_object_set_data_full(G_OBJECT(dlg), "pin-prompt", prompt, pin_prompt_free);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_set_margin_top(box, 18);
+    gtk_widget_set_margin_bottom(box, 18);
+    gtk_widget_set_margin_start(box, 18);
+    gtk_widget_set_margin_end(box, 18);
+    GtkWidget *heading = gtk_label_new("Unlock the client certificate");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "auth-title");
+    gtk_box_append(GTK_BOX(box), heading);
+    const char *realm = webkit_authentication_request_get_realm(request);
+    GtkWidget *message = gtk_label_new(realm && realm[0] ? realm : "Enter the certificate PIN or passphrase.");
+    gtk_label_set_wrap(GTK_LABEL(message), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(message), 0.0f);
+    gtk_box_append(GTK_BOX(box), message);
+    if (is_retry) {
+        GtkWidget *error = gtk_label_new(http_auth_retry_message());
+        gtk_label_set_xalign(GTK_LABEL(error), 0.0f);
+        gtk_widget_add_css_class(error, "auth-error");
+        gtk_box_append(GTK_BOX(box), error);
+    }
+    prompt->entry = gtk_entry_new();
+    gtk_entry_set_visibility(GTK_ENTRY(prompt->entry), FALSE);
+    gtk_entry_set_input_purpose(GTK_ENTRY(prompt->entry), GTK_INPUT_PURPOSE_PASSWORD);
+    gtk_entry_set_activates_default(GTK_ENTRY(prompt->entry), TRUE);
+    gtk_box_append(GTK_BOX(box), prompt->entry);
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_mnemonic("_Cancel");
+    g_signal_connect(cancel, "clicked", G_CALLBACK(on_pin_cancel_clicked), prompt);
+    GtkWidget *submit = gtk_button_new_with_mnemonic("_Unlock");
+    gtk_widget_add_css_class(submit, "suggested-action");
+    g_signal_connect(submit, "clicked", G_CALLBACK(on_pin_submit_clicked), prompt);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), submit);
+    gtk_box_append(GTK_BOX(box), buttons);
+    gtk_window_set_child(GTK_WINDOW(dlg), box);
+    gtk_window_set_default_widget(GTK_WINDOW(dlg), submit);
+    GtkEventController *keys = gtk_event_controller_key_new();
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(on_pin_key_pressed), prompt);
+    gtk_widget_add_controller(dlg, keys);
+    gtk_widget_grab_focus(prompt->entry);
+    gtk_window_present(GTK_WINDOW(dlg));
+    g_message("search: certificate PIN requested retry=%d", is_retry ? 1 : 0);
+}
+
+static gboolean on_authenticate(WebKitWebView *view, WebKitAuthenticationRequest *request, gpointer data) {
+    (void)view;
+    Tab *tab = data;
+    if (tab == NULL || tab->app == NULL || request == NULL) return FALSE;
+    WebKitAuthenticationScheme scheme = webkit_authentication_request_get_scheme(request);
+    if (scheme == WEBKIT_AUTHENTICATION_SCHEME_CLIENT_CERTIFICATE_REQUESTED) {
+        show_client_certificate_picker(tab, request);
+        return TRUE;
+    }
+    if (scheme == WEBKIT_AUTHENTICATION_SCHEME_CLIENT_CERTIFICATE_PIN_REQUESTED) {
+        show_cert_pin_prompt(tab, request, webkit_authentication_request_is_retry(request));
+        return TRUE;
+    }
+    const char *host = webkit_authentication_request_get_host(request);
+    guint port = webkit_authentication_request_get_port(request);
+    const char *realm = webkit_authentication_request_get_realm(request);
+    gboolean proxy = webkit_authentication_request_is_for_proxy(request);
+    gboolean retry = webkit_authentication_request_is_retry(request);
+    WebKitSecurityOrigin *origin = webkit_authentication_request_get_security_origin(request);
+    const char *protocol = origin ? webkit_security_origin_get_protocol(origin) : NULL;
+    HttpAuthSpace *space = http_auth_space_new(protocol, host, port, realm, proxy);
+    if (origin) webkit_security_origin_unref(origin);
+    char *key = http_auth_key(space);
+    g_message("search: auth challenge host=%s port=%u proxy=%d retry=%d scheme=%d",
+              host ? host : "", port, proxy ? 1 : 0, retry ? 1 : 0, (int)scheme);
+    show_auth_prompt(tab, request, space, key, retry);
+    return TRUE;
+}
+
+// ── friendly load errors, DNS retry and captive portal detection ────────────
+
+static void netbar_set(App *app, const char *label, gboolean show_action, gboolean show_retry) {
+    if (app == NULL || app->netbar_revealer == NULL) return;
+    if (app->netbar_label != NULL)
+        gtk_label_set_text(app->netbar_label, label != NULL ? label : "");
+    if (app->netbar_action != NULL) gtk_widget_set_visible(app->netbar_action, show_action);
+    if (app->netbar_retry != NULL) gtk_widget_set_visible(app->netbar_retry, show_retry);
+    gtk_revealer_set_reveal_child(GTK_REVEALER(app->netbar_revealer), TRUE);
+}
+
+static void netbar_hide(App *app) {
+    if (app == NULL || app->netbar_revealer == NULL) return;
+    gtk_revealer_set_reveal_child(GTK_REVEALER(app->netbar_revealer), FALSE);
+}
+
+static void on_netbar_action_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    if (app->portal_url != NULL && (g_str_has_prefix(app->portal_url, "http://") ||
+                                    g_str_has_prefix(app->portal_url, "https://"))) {
+        app_open_tab(app, app->portal_url);
+    }
+}
+
+static void on_netbar_retry_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    if (app->active != NULL) doc_reload_tab(app->active);
+}
+
+static void on_netbar_close_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    netbar_hide(data);
+}
+
+static guint dns_retry_delay_for(int done) {
+    const char *override = g_getenv("SEARCH_DNS_RETRY_MS");
+    if (override != NULL && override[0] != '\0') {
+        char **parts = g_strsplit(override, ",", -1);
+        guint ms = 0;
+        if (done >= 0 && (guint)done < g_strv_length(parts))
+            ms = (guint)g_ascii_strtoull(parts[done], NULL, 10);
+        g_strfreev(parts);
+        return ms;
+    }
+    return neterror_retry_delay_ms(done);
+}
+
+static gboolean on_dns_retry_timeout(gpointer data) {
+    Tab *tab = data;
+    tab->error_retry_source = 0;
+    if (tab->app == NULL || !tab_still_open(tab->app, tab) || tab->view == NULL ||
+        tab->error_uri == NULL)
+        return G_SOURCE_REMOVE;
+    if (tab->error_showing) {
+        // The error page is still settling; try again in a moment so its
+        // load events do not race the retry's own.
+        tab->error_retry_source = g_timeout_add(50, on_dns_retry_timeout, tab);
+        return G_SOURCE_REMOVE;
+    }
+    tab->error_retries++;
+    tab->error_showing = FALSE;
+    tab->error_pending_failure = TRUE;
+    char *uri = g_strdup(tab->error_uri);
+    webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), uri);
+    g_free(uri);
+    return G_SOURCE_REMOVE;
+}
+
+static void tab_render_error_page(Tab *tab, const char *detail, gboolean trying) {
+    if (tab == NULL || tab->view == NULL || tab->error_uri == NULL) return;
+    App *app = tab->app;
+    char *html = neterror_page_html(tab->error_kind, tab->error_uri, detail,
+                                    tab->error_kind == NET_ERROR_PORTAL ? app->portal_url : NULL,
+                                    app_theme_is_dark(app), app->style_css, trying);
+    tab->error_showing = TRUE;
+    tab->error_page_started = FALSE;
+    webkit_web_view_load_alternate_html(WEBKIT_WEB_VIEW(tab->view), html, tab->error_uri, NULL);
+    g_free(html);
+}
+
+typedef struct {
+    App *app;
+    Tab *tab;
+    SoupSession *session;
+    SoupMessage *message;
+    char *probe_url;
+    guint token;
+} PortalProbe;
+
+static void portal_probe_free(PortalProbe *probe) {
+    if (probe == NULL) return;
+    if (probe->message != NULL) g_object_unref(probe->message);
+    if (probe->session != NULL) g_object_unref(probe->session);
+    g_free(probe->probe_url);
+    g_free(probe);
+}
+
+static void on_portal_probe_done(GObject *source, GAsyncResult *result, gpointer data) {
+    (void)source;
+    PortalProbe *probe = data;
+    GError *error = NULL;
+    GBytes *bytes = soup_session_send_and_read_finish(SOUP_SESSION(probe->session), result, &error);
+    if (error != NULL) {
+        g_message("search: captive portal probe failed: %s", error->message);
+        g_error_free(error);
+        if (bytes) g_bytes_unref(bytes);
+        portal_probe_free(probe);
+        return;
+    }
+    guint status = probe->message ? soup_message_get_status(probe->message) : 0;
+    const char *location = NULL;
+    if (probe->message != NULL) {
+        SoupMessageHeaders *headers = soup_message_get_response_headers(probe->message);
+        location = headers ? soup_message_headers_get_one(headers, "Location") : NULL;
+    }
+    char *final_uri = NULL;
+    if (probe->message != NULL) {
+        GUri *uri = soup_message_get_uri(probe->message);
+        if (uri != NULL) final_uri = g_uri_to_string(uri);
+    }
+    const char *body = "";
+    gsize length = 0;
+    if (bytes != NULL) body = g_bytes_get_data(bytes, &length);
+    char *body_text = g_strndup(body ? body : "", length);
+    gboolean portal = neterror_probe_looks_like_portal(probe->probe_url, status, location, body_text);
+    const char *effective_location = location;
+    if ((effective_location == NULL || effective_location[0] == '\0') && final_uri != NULL)
+        effective_location = final_uri;
+    char *target = portal ? neterror_probe_target_url(probe->probe_url, effective_location) : NULL;
+    g_message("search: captive portal probe status=%u portal=%d target=%s", status,
+              portal ? 1 : 0, target ? target : "");
+    if (portal && probe->app != NULL && probe->tab != NULL && tab_still_open(probe->app, probe->tab) &&
+        probe->tab->net_token == probe->token) {
+        App *app = probe->app;
+        Tab *tab = probe->tab;
+        if (tab->error_retry_source) {
+            g_source_remove(tab->error_retry_source);
+            tab->error_retry_source = 0;
+        }
+        g_free(app->portal_url);
+        app->portal_url = g_strdup(target);
+        tab->error_kind = NET_ERROR_PORTAL;
+        char *html = neterror_page_html(NET_ERROR_PORTAL, tab->error_uri, NULL, app->portal_url,
+                                        app_theme_is_dark(app), app->style_css, FALSE);
+        const char *main_open = html ? strstr(html, "<main class=\"neterror\">") : NULL;
+        const char *main_close = main_open ? strstr(main_open, "</main>") : NULL;
+        if (main_open != NULL && main_close != NULL && tab->view != NULL) {
+            const char *inner = main_open + strlen("<main class=\"neterror\">");
+            char *fragment = g_strndup(inner, (gsize)(main_close - inner));
+            char *quoted = translate_json_quote(fragment);
+            char *title_quoted = translate_json_quote("Wi-Fi sign-in required");
+            char *class_quoted = translate_json_quote(app_theme_is_dark(app)
+                                                           ? "neterror-body dark"
+                                                           : "neterror-body light");
+            char *script = g_strdup_printf(
+                "(function(){var n=document.querySelector('.neterror');"
+                "if(n)n.innerHTML=%s;document.title=%s;document.body.className=%s;})()",
+                quoted, title_quoted, class_quoted);
+            webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), script, -1, NULL, NULL,
+                                                NULL, NULL, NULL);
+            g_free(script);
+            g_free(class_quoted);
+            g_free(title_quoted);
+            g_free(quoted);
+            g_free(fragment);
+        }
+        g_free(html);
+        netbar_set(app, "Wi-Fi sign-in required", TRUE, TRUE);
+        g_free(target);
+    } else {
+        g_free(target);
+    }
+    g_free(final_uri);
+    g_free(body_text);
+    if (bytes) g_bytes_unref(bytes);
+    portal_probe_free(probe);
+}
+
+static void portal_probe_start(App *app, Tab *tab) {
+    if (app == NULL || tab == NULL) return;
+    if (g_getenv("SEARCH_DISABLE_CAPTIVE_PORTAL") != NULL) return;
+    const char *env = g_getenv("SEARCH_CAPTIVE_PROBE_URL");
+    char *probe_url = g_strdup(env != NULL && env[0] != '\0'
+                                   ? env
+                                   : "http://captive.apple.com/hotspot-detect.html");
+    SoupMessage *message = soup_message_new("GET", probe_url);
+    if (message == NULL) {
+        g_free(probe_url);
+        return;
+    }
+    tab->net_token++;
+    PortalProbe *probe = g_new0(PortalProbe, 1);
+    probe->app = app;
+    probe->tab = tab;
+    probe->probe_url = g_strdup(probe_url);
+    probe->token = tab->net_token;
+    probe->message = message;
+    probe->session = soup_session_new();
+    soup_session_set_timeout(probe->session, 4);
+    soup_session_send_and_read_async(probe->session, message, G_PRIORITY_DEFAULT, NULL,
+                                     on_portal_probe_done, probe);
+    g_free(probe_url);
+}
+
+static gboolean on_view_load_failed(WebKitWebView *view, WebKitLoadEvent event, const char *failing_uri,
+                                    GError *error, gpointer data) {
+    (void)event;
+    Tab *tab = data;
+    if (tab == NULL || tab->view != GTK_WIDGET(view) || tab->app == NULL) return FALSE;
+    if (tab->doc_internal_load || tab->newtab) return FALSE;
+    if (failing_uri == NULL || failing_uri[0] == '\0') return FALSE;
+    NetErrorKind kind = neterror_classify(error);
+    if (!neterror_is_handled(kind)) return FALSE;
+    App *app = tab->app;
+    g_message("search: load failed kind=%s uri=%s error=%s", neterror_kind_name(kind), failing_uri,
+              error ? error->message : "");
+    gboolean same = tab->error_uri != NULL && strcmp(tab->error_uri, failing_uri) == 0;
+    if (tab->error_retry_source) {
+        g_source_remove(tab->error_retry_source);
+        tab->error_retry_source = 0;
+    }
+    if (!same) tab->error_retries = 0;
+    g_free(tab->error_uri);
+    tab->error_uri = g_strdup(failing_uri);
+    tab->error_kind = kind;
+    tab->error_pending_failure = FALSE;
+    tab->net_token++;
+    char *detail = error ? g_strdup(error->message) : NULL;
+    gboolean eligible = kind == NET_ERROR_DNS && !tab->is_private &&
+                        neterror_may_retry_url(failing_uri);
+    guint delay = eligible ? dns_retry_delay_for(tab->error_retries) : 0;
+    gboolean trying = delay > 0;
+    tab_render_error_page(tab, detail, trying);
+    g_free(detail);
+    if (delay > 0) {
+        tab->error_retry_source = g_timeout_add(delay, on_dns_retry_timeout, tab);
+        netbar_set(app, "Couldn't find this site. Trying again\xe2\x80\xa6", FALSE, TRUE);
+    } else {
+        const char *label = "This page didn't load";
+        if (kind == NET_ERROR_DNS) label = "Couldn't find this site";
+        else if (kind == NET_ERROR_OFFLINE) label = "This site can't be reached";
+        else if (kind == NET_ERROR_TIMEOUT) label = "Connection timed out";
+        else if (kind == NET_ERROR_TLS) label = "Secure connection failed";
+        netbar_set(app, label, FALSE, TRUE);
+    }
+    if (kind == NET_ERROR_DNS || kind == NET_ERROR_OFFLINE || kind == NET_ERROR_TIMEOUT ||
+        kind == NET_ERROR_TLS)
+        portal_probe_start(app, tab);
+    return TRUE;
+}
+
 // ── search:// pages ─────────────────────────────────────────────────────────
 
 // Whether the frame is drawn dark: the chosen theme, or the desktop's own
@@ -13910,6 +14804,16 @@ static void doc_request_save(Tab *tab) {
 // is re-read or the remote Markdown refetched instead of reloading about:blank.
 static void doc_reload_tab(Tab *tab) {
     if (tab == NULL) return;
+    if (tab->error_uri != NULL && tab->error_uri[0] != '\0' && tab->view != NULL) {
+        if (tab->error_retry_source) {
+            g_source_remove(tab->error_retry_source);
+            tab->error_retry_source = 0;
+        }
+        char *uri = g_strdup(tab->error_uri);
+        webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), uri);
+        g_free(uri);
+        return;
+    }
     if (tab->doc_mode != DOC_NONE && tab->doc_uri != NULL && tab->doc_uri[0]) {
         char *uri = g_strdup(tab->doc_uri);
         webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), uri);
@@ -14409,7 +15313,7 @@ static void on_top_forward_clicked(GtkButton *button, gpointer data) {
 static void on_top_reload_clicked(GtkButton *button, gpointer data) {
     (void)button;
     App *app = data;
-    if (app->active != NULL) webkit_web_view_reload(WEBKIT_WEB_VIEW(app->active->view));
+    if (app->active != NULL) doc_reload_tab(app->active);
 }
 
 static void update_top_nav(App *app) {
@@ -16078,6 +16982,9 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
         g_bytes_unref(autofill);
     }
     app->autofill = autofill_secrets_new();
+    app->auth_vault = http_auth_vault_new_libsecret(pid);
+    app->auth_prompts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    app->style_css = load_script("/app/search/style.css");
     app->outline_js = load_script("/app/search/outline.js");
     app->find_js = load_script("/app/search/find.js");
     app->autoscroll_js = load_script("/app/search/autoscroll.js");
@@ -16562,6 +17469,38 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_revealer_set_child(GTK_REVEALER(app->popup_revealer), popbar);
     watch_revealer(app->popup_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->popup_revealer);
+
+    // Network error / captive portal bar: friendly message, login and Retry.
+    GtkWidget *netbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(netbar, "netbar");
+    gtk_widget_set_halign(netbar, GTK_ALIGN_CENTER);
+    app->netbar_label = GTK_LABEL(gtk_label_new("Network error"));
+    gtk_widget_add_css_class(GTK_WIDGET(app->netbar_label), "netbar-label");
+    app->netbar_action = gtk_button_new_with_label("Open Login Page");
+    gtk_widget_add_css_class(app->netbar_action, "netbar-choice");
+    gtk_widget_set_focusable(app->netbar_action, FALSE);
+    g_signal_connect(app->netbar_action, "clicked", G_CALLBACK(on_netbar_action_clicked), app);
+    gtk_widget_set_visible(app->netbar_action, FALSE);
+    app->netbar_retry = gtk_button_new_with_label("Retry");
+    gtk_widget_add_css_class(app->netbar_retry, "netbar-choice");
+    gtk_widget_set_focusable(app->netbar_retry, FALSE);
+    g_signal_connect(app->netbar_retry, "clicked", G_CALLBACK(on_netbar_retry_clicked), app);
+    GtkWidget *netbar_close = gtk_button_new_with_label("\xe2\x9c\x95");
+    gtk_widget_add_css_class(netbar_close, "netbar-close");
+    gtk_widget_set_focusable(netbar_close, FALSE);
+    g_signal_connect(netbar_close, "clicked", G_CALLBACK(on_netbar_close_clicked), app);
+    gtk_box_append(GTK_BOX(netbar), GTK_WIDGET(app->netbar_label));
+    gtk_box_append(GTK_BOX(netbar), app->netbar_action);
+    gtk_box_append(GTK_BOX(netbar), app->netbar_retry);
+    gtk_box_append(GTK_BOX(netbar), netbar_close);
+    app->netbar_revealer = gtk_revealer_new();
+    gtk_revealer_set_transition_type(GTK_REVEALER(app->netbar_revealer), GTK_REVEALER_TRANSITION_TYPE_CROSSFADE);
+    gtk_widget_set_halign(app->netbar_revealer, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(app->netbar_revealer, GTK_ALIGN_START);
+    gtk_widget_set_margin_top(app->netbar_revealer, 10);
+    gtk_revealer_set_child(GTK_REVEALER(app->netbar_revealer), netbar);
+    watch_revealer(app->netbar_revealer);
+    gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->netbar_revealer);
 
     // Translation status/error bar over the page.
     GtkWidget *tbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
