@@ -89,6 +89,7 @@ typedef struct {
     gboolean ask_where_to_save;        // a save dialog for every download (off)
     gboolean remember_download_folder; // start that dialog in the last folder (off)
     gboolean always_show_downloads;    // keep the sidebar's Downloads button (off)
+    gboolean download_notifications;   // desktop notification when a download finishes (on)
     char *last_download_dir;           // the folder picked last, empty for none
     gboolean translate_enabled; // page context menu offers Translate to …
     char *translate_target;     // target language code, "en" by default

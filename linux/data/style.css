@@ -304,6 +304,14 @@ row.tab-row:hover .tab-close, row.tab-row.active:hover .tab-close { opacity: 1; 
 .settings-search-title { font-size: 13px; font-weight: 600; }
 .settings-search-page { font-size: 11px; opacity: 0.65; }
 
+/* Settings › Integration */
+.integration-actions { margin-top: 4px; }
+.integration-status {
+  padding: 8px 10px; border-radius: 7px; font-size: 12px;
+}
+.light .integration-status { background-color: #f6f6f6; border: 1px solid #e8e8e8; color: #333333; }
+.dark .integration-status { background-color: #262626; border: 1px solid #333333; color: #dddddd; }
+
 /* Downloads in the panel */
 .download-progress { font-size: 11px; opacity: 0.65; }
 .panel-actions { padding: 0 14px 8px; }

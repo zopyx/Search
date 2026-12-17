@@ -67,7 +67,13 @@ char *internal_page(const char *name, const PageLink *links, guint count) {
                         "ad blocking, saved passwords in the system keyring. Passkeys (WebAuthn) are "
                         "not available on Linux: WebKitGTK 2.54.5 is built without WebAuthn and has "
                         "no GTK passkey API; Apple Passwords and Messages verification codes are "
-                        "macOS-only.</p>");
+                        "macOS-only.</p>"
+                        "<p class=\"url\">macOS-only services are not available on Linux: iCloud sync "
+                        "(folder sync is out of scope; use bookmark/space/settings export and import), "
+                        "Handoff, Messages verification codes, Apple Passwords/Keychain shared groups, "
+                        "the App Store and the Mac auto-updater. Default browser registration uses the "
+                        "freedesktop .desktop entry with xdg-mime and xdg-settings "
+                        "(Settings › Integration).</p>");
     } else if (count == 0) {
         g_string_append(html, "<p class=\"empty\">Nothing here yet.</p>");
     } else {

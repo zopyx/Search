@@ -45,10 +45,12 @@ jobs:
           mkdir -p "dist/${NAME}"
           cp linux/search.bin "dist/${NAME}/search.bin"
           cp linux/search "dist/${NAME}/search"
+          cp linux/search.desktop "dist/${NAME}/search.desktop"
+          cp linux/install-desktop.sh "dist/${NAME}/install-desktop.sh"
           cp linux/README.md "dist/${NAME}/README.md"
           [ -f LICENSE ] && cp LICENSE "dist/${NAME}/LICENSE" || true
           strip "dist/${NAME}/search.bin"
-          chmod +x "dist/${NAME}/search" "dist/${NAME}/search.bin"
+          chmod +x "dist/${NAME}/search" "dist/${NAME}/search.bin" "dist/${NAME}/install-desktop.sh"
           tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
           (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"

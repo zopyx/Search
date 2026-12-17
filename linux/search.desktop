@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Search
+GenericName=Web Browser
+Comment=Small, quiet browser on GTK 4 and WebKitGTK
+Exec=search %U
+Icon=web-browser
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;x-scheme-handler/about;x-scheme-handler/unknown;
+StartupNotify=true
+StartupWMClass=Search
+X-GNOME-UsesNotifications=true

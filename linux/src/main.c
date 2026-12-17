@@ -35,6 +35,7 @@
 #include "archive.h"
 #include "textfile.h"
 #include "docview.h"
+#include "desktop.h"
 
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
@@ -6136,6 +6137,23 @@ static void on_download_received(WebKitDownload *download, guint64 data_length, 
     }
 }
 
+static void notify_download_complete(App *app, DownloadItem *item) {
+    if (app == NULL || app->gapp == NULL || item == NULL) return;
+    if (!app->settings->download_notifications) return;
+    if (g_application_get_dbus_connection(G_APPLICATION(app->gapp)) == NULL) return;
+    GNotification *notification = g_notification_new("Download complete");
+    char *body = g_strdup_printf("%s is in %s",
+                                 item->info.name && item->info.name[0] ? item->info.name : "Download",
+                                 item->info.path && item->info.path[0] ? item->info.path : "Downloads");
+    g_notification_set_body(notification, body);
+    GIcon *icon = g_themed_icon_new("folder-download");
+    g_notification_set_icon(notification, icon);
+    g_object_unref(icon);
+    g_application_send_notification(G_APPLICATION(app->gapp), "download-complete", notification);
+    g_free(body);
+    g_object_unref(notification);
+}
+
 static void on_download_finished(WebKitDownload *download, gpointer ud) {
     (void)download;
     DownloadItem *item = ud;
@@ -6151,6 +6169,7 @@ static void on_download_finished(WebKitDownload *download, gpointer ud) {
     item->info.speed_bps = 0;
     if (item->app->panel_mode == PANEL_DOWNLOADS) render_panel(item->app);
     update_downloads_button(item->app);
+    notify_download_complete(item->app, item);
 }
 
 static void on_download_failed(WebKitDownload *download, GError *error, gpointer ud) {
@@ -7619,6 +7638,13 @@ static void on_always_show_downloads_switch(GObject *sw, GParamSpec *spec, gpoin
     update_downloads_button(app);
 }
 
+static void on_download_notifications_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->download_notifications = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+}
+
 static void on_suggest_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     (void)spec;
     App *app = data;
@@ -7790,6 +7816,9 @@ typedef struct {
     PasswordsUi *passwords;
     AutofillUi *autofill;
     GtkWidget *advanced_status;
+
+    // Integration page
+    GtkWidget *integration_status;
 
     // Privacy page
     GtkWidget *privacy_status;
@@ -8789,6 +8818,133 @@ static GtkWidget *build_general_page(App *app) {
                    settings_label_row("Translate to",
                                       "Target language in the page context menu's Translate to … submenu.",
                                       translate_target));
+
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
+static void integration_set_status(SettingsUi *ui, const char *text) {
+    if (ui != NULL && ui->integration_status != NULL && GTK_IS_LABEL(ui->integration_status))
+        gtk_label_set_text(GTK_LABEL(ui->integration_status), text ? text : "");
+}
+
+static void integration_refresh_status(SettingsUi *ui) {
+    char *status = desktop_status_text();
+    integration_set_status(ui, status);
+    g_free(status);
+}
+
+static void integration_report(SettingsUi *ui, const char *headline, const GError *error) {
+    char *status = desktop_status_text();
+    char *message = error != NULL
+                        ? g_strdup_printf("%s: %s\n%s", headline, error->message, status)
+                        : g_strdup_printf("%s\n%s", headline, status);
+    integration_set_status(ui, message);
+    g_free(message);
+    g_free(status);
+}
+
+static void on_integration_install_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    SettingsUi *ui = data;
+    char *launcher = desktop_launcher_path(NULL);
+    char *path = NULL;
+    GError *error = NULL;
+    if (desktop_install_entry(launcher, &path, &error)) {
+        char *headline = g_strdup_printf("Installed %s.", path);
+        integration_report(ui, headline, NULL);
+        g_free(headline);
+    } else {
+        integration_report(ui, "Could not install the desktop entry", error);
+    }
+    g_clear_error(&error);
+    g_free(path);
+    g_free(launcher);
+}
+
+static void on_integration_default_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    SettingsUi *ui = data;
+    char *launcher = desktop_launcher_path(NULL);
+    char *path = NULL;
+    GError *error = NULL;
+    if (!desktop_install_entry(launcher, &path, &error)) {
+        integration_report(ui, "Could not install the desktop entry", error);
+        g_clear_error(&error);
+        g_free(path);
+        g_free(launcher);
+        return;
+    }
+    g_clear_error(&error);
+    if (!desktop_register_default(&error)) {
+        integration_report(ui, "Could not set Search as the default browser", error);
+    } else {
+        char *headline = g_strdup_printf(
+            "Installed %s and set Search as the default browser (http, https, text/html).", path);
+        integration_report(ui, headline, NULL);
+        g_free(headline);
+    }
+    g_clear_error(&error);
+    g_free(path);
+    g_free(launcher);
+}
+
+static GtkWidget *build_integration_page(SettingsUi *ui) {
+    App *app = ui->app;
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
+
+    GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(actions, "integration-actions");
+    GtkWidget *install_btn = gtk_button_new_with_label("Install Desktop Entry");
+    g_signal_connect(install_btn, "clicked", G_CALLBACK(on_integration_install_clicked), ui);
+    GtkWidget *default_btn = gtk_button_new_with_label("Make Default Browser");
+    gtk_widget_add_css_class(default_btn, "suggested-action");
+    g_signal_connect(default_btn, "clicked", G_CALLBACK(on_integration_default_clicked), ui);
+    gtk_box_append(GTK_BOX(actions), install_btn);
+    gtk_box_append(GTK_BOX(actions), default_btn);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Default browser",
+                                      "Installs the .desktop entry for Search and registers it for "
+                                      "x-scheme-handler/http, x-scheme-handler/https and text/html "
+                                      "through xdg-mime and xdg-settings. The status below also uses "
+                                      "xdg-settings check default-web-browser.",
+                                      actions));
+
+    GtkWidget *status = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(status), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(status), TRUE);
+    gtk_label_set_selectable(GTK_LABEL(status), TRUE);
+    gtk_widget_add_css_class(status, "integration-status");
+    gtk_widget_set_margin_start(status, 16);
+    gtk_widget_set_margin_end(status, 16);
+    gtk_widget_set_margin_bottom(status, 12);
+    ui->integration_status = status;
+    integration_refresh_status(ui);
+    gtk_box_append(GTK_BOX(box), status);
+
+    GtkWidget *notifications = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(notifications), app->settings->download_notifications);
+    g_signal_connect(notifications, "notify::active", G_CALLBACK(on_download_notifications_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Download notifications",
+                                      "Shows a desktop notification through GNotification when a "
+                                      "download finishes. Off stops all Search download notifications.",
+                                      notifications));
+
+    GtkWidget *services = gtk_label_new(
+        "iCloud sync, Handoff, Messages verification codes, Apple Passwords/Keychain shared groups, "
+        "the App Store and the Mac auto-updater are macOS-only and not available on Linux. "
+        "Folder sync is out of scope; move bookmarks, spaces and settings with Export/Import. "
+        "Sign in with the system keyring (libsecret) and clipboard one-time codes instead.");
+    gtk_label_set_xalign(GTK_LABEL(services), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(services), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(services), 80);
+    gtk_widget_add_css_class(services, "hint");
+    gtk_box_append(GTK_BOX(box), settings_label_row("macOS-only services", NULL, services));
 
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
     return scroll;
@@ -11359,6 +11515,7 @@ static GtkWidget *build_search_results_page(SettingsUi *ui) {
 static GtkWidget *settings_page_content(SettingsUi *ui, const char *id) {
     App *app = ui->app;
     if (g_strcmp0(id, "general") == 0) return build_general_page(app);
+    if (g_strcmp0(id, "integration") == 0) return build_integration_page(ui);
     if (g_strcmp0(id, "appearance") == 0) return build_appearance_page(app);
     if (g_strcmp0(id, "layout") == 0) return build_layout_page(app);
     if (g_strcmp0(id, "omnibox") == 0) return build_omnibox_page(ui);
@@ -15861,10 +16018,10 @@ static void on_settings_changed(GObject *settings, GParamSpec *spec, gpointer da
 
 static char **startup_urls = NULL; // links handed to the program on the command line
 
-static void open_startup_urls(App *app) {
-    if (startup_urls == NULL) return;
-    for (int i = 0; startup_urls[i]; i++) {
-        char *url = address_url_from_text(startup_urls[i], settings_engine_template(app->settings->engine));
+static void open_cli_urls(App *app, char **urls) {
+    if (app == NULL || urls == NULL) return;
+    for (int i = 0; urls[i]; i++) {
+        char *url = address_url_from_text(urls[i], settings_engine_template(app->settings->engine));
         if (url == NULL) continue;
         Tab *tab = app->active;
         const char *current = tab ? tab_url(tab) : NULL;
@@ -15877,6 +16034,10 @@ static void open_startup_urls(App *app) {
         }
         g_free(url);
     }
+}
+
+static void open_startup_urls(App *app) {
+    open_cli_urls(app, startup_urls);
 }
 
 static App *app_first_for_profile(Runtime *rt, const char *profile_id) {
@@ -16096,10 +16257,60 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     (void)data;
     Runtime *rt = runtime_of(gapp);
     if (rt == NULL) rt = runtime_create(gapp);
+    if (rt->apps->len > 0 && g_front_app != NULL && g_front_app->window != NULL) {
+        gtk_window_present(GTK_WINDOW(g_front_app->window));
+        return;
+    }
     const char *wanted = g_getenv("SEARCH_PROFILE");
     if (wanted == NULL || profiles_find(rt->profiles, wanted) == NULL) wanted = rt->profiles->active;
     if (wanted == NULL || profiles_find(rt->profiles, wanted) == NULL) wanted = PROFILE_DEFAULT_ID;
     app_new_window(gapp, wanted, TRUE);
+}
+
+// Every invocation reaches the primary process here: a second `search URL`
+// from a desktop link opens in the running browser instead of starting a
+// second process (single instance via the GtkApplication id), and a second
+// `search` with no links opens another window.
+static gint on_command_line(GApplication *application, GApplicationCommandLine *cmdline, gpointer data) {
+    (void)data;
+    GtkApplication *gapp = GTK_APPLICATION(application);
+    Runtime *rt = runtime_of(gapp);
+    if (rt == NULL) rt = runtime_create(gapp);
+    int argc = 0;
+    char **argv = g_application_command_line_get_arguments(cmdline, &argc);
+    GPtrArray *urls = g_ptr_array_new();
+    for (int i = 1; i < argc; i++) {
+        if (argv[i][0] == '-') continue;
+        g_ptr_array_add(urls, argv[i]);
+    }
+    g_ptr_array_add(urls, NULL);
+
+    const char *wanted = g_application_command_line_getenv(cmdline, "SEARCH_PROFILE");
+    if (wanted == NULL || profiles_find(rt->profiles, wanted) == NULL) wanted = rt->profiles->active;
+    if (wanted == NULL || profiles_find(rt->profiles, wanted) == NULL) wanted = PROFILE_DEFAULT_ID;
+
+    if (urls->len > 1) {
+        App *target = NULL;
+        if (g_front_app != NULL && g_front_app->window != NULL &&
+            g_strcmp0(g_front_app->profile_id, wanted) == 0)
+            target = g_front_app;
+        else
+            target = app_first_for_profile(rt, wanted);
+        if (target != NULL) {
+            open_cli_urls(target, (char **)urls->pdata);
+            if (target->window != NULL) gtk_window_present(GTK_WINDOW(target->window));
+        } else {
+            char **saved = startup_urls;
+            startup_urls = (char **)urls->pdata;
+            app_new_window(gapp, wanted, TRUE);
+            startup_urls = saved;
+        }
+    } else {
+        app_new_window(gapp, wanted, TRUE);
+    }
+    g_ptr_array_free(urls, TRUE);
+    g_strfreev(argv);
+    return 0;
 }
 
 static void app_build_window(App *app, gboolean restore) {
@@ -16637,20 +16848,71 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_window_present(GTK_WINDOW(app->window));
 }
 
-int main(int argc, char **argv) {
-    // Addresses on the command line open as tabs: search heise.de, or a link
-    // handed over by another program.
-    static char *urls[64];
-    int count = 0;
-    for (int i = 1; i < argc && count < 63; i++) {
-        if (argv[i][0] == '-') continue;
-        urls[count++] = argv[i];
+static int desktop_cli_main(int argc, char **argv) {
+    gboolean install = FALSE, set_default = FALSE, status = FALSE, print_entry = FALSE;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--install-desktop") == 0) install = TRUE;
+        else if (strcmp(argv[i], "--set-default-browser") == 0) set_default = TRUE;
+        else if (strcmp(argv[i], "--desktop-status") == 0) status = TRUE;
+        else if (strcmp(argv[i], "--print-desktop") == 0) print_entry = TRUE;
     }
-    startup_urls = urls;
-    GtkApplication *gapp = gtk_application_new("app.searchbrowser.SearchLinux", G_APPLICATION_NON_UNIQUE);
+    if (!install && !set_default && !status && !print_entry) return -1;
+    char *launcher = desktop_launcher_path(argv[0]);
+    int rc = 0;
+    if (print_entry) {
+        char *content = desktop_entry_content(launcher);
+        fputs(content, stdout);
+        g_free(content);
+    }
+    if (status && !install && !set_default) {
+        char *text = desktop_status_text();
+        printf("%s\n", text);
+        g_free(text);
+    }
+    if (install || set_default) {
+        char *path = NULL;
+        GError *error = NULL;
+        if (!desktop_install_entry(launcher, &path, &error)) {
+            fprintf(stderr, "search: could not install desktop entry: %s\n",
+                    error ? error->message : "unknown error");
+            rc = 1;
+        } else {
+            printf("Installed %s\n", path);
+            if (set_default) {
+                g_clear_error(&error);
+                if (!desktop_register_default(&error)) {
+                    fprintf(stderr, "search: %s\n", error ? error->message : "registration failed");
+                    rc = 1;
+                } else {
+                    printf("Registered Search for x-scheme-handler/http, x-scheme-handler/https "
+                           "and text/html and set it as default-web-browser.\n");
+                }
+            }
+            g_free(path);
+        }
+        g_clear_error(&error);
+        if (status || set_default) {
+            char *text = desktop_status_text();
+            printf("%s\n", text);
+            g_free(text);
+        }
+    }
+    fflush(stdout);
+    g_free(launcher);
+    return rc;
+}
+
+int main(int argc, char **argv) {
+    int desktop_status = desktop_cli_main(argc, argv);
+    if (desktop_status >= 0) return desktop_status;
+    // Addresses on the command line open as tabs: search heise.de, or a link
+    // handed over by another program. GApplication forwards them to the
+    // primary instance (single instance via the desktop id below).
+    GtkApplication *gapp =
+        gtk_application_new(DESKTOP_APP_ID, G_APPLICATION_HANDLES_COMMAND_LINE | G_APPLICATION_SEND_ENVIRONMENT);
+    g_signal_connect(gapp, "command-line", G_CALLBACK(on_command_line), NULL);
     g_signal_connect(gapp, "activate", G_CALLBACK(on_activate), NULL);
-    // Only our own arguments go to GApplication; addresses were taken above.
-    int status = g_application_run(G_APPLICATION(gapp), 1, argv);
+    int status = g_application_run(G_APPLICATION(gapp), argc, argv);
     g_object_unref(gapp);
     return status;
 }
