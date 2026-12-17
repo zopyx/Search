@@ -23,6 +23,14 @@ int main(void) {
     EXPECT(s->block_ads == TRUE, "block ads on by default");
     EXPECT(s->restore_session == TRUE, "restore session on by default");
     EXPECT(s->sidebar == TRUE, "sidebar shown by default");
+    EXPECT(s->layout == LAYOUT_SIDEBAR, "sidebar layout by default");
+    EXPECT(s->sidebar_icons_only == FALSE, "sidebar expanded by default");
+    EXPECT(s->sidebar_show_newtab == TRUE, "new tab button shown by default");
+    EXPECT(s->sidebar_show_bookmarks == TRUE, "bookmarks button shown by default");
+    EXPECT(s->sidebar_show_downloads == TRUE, "downloads button shown by default");
+    EXPECT(s->sidebar_show_profile == TRUE, "profile button shown by default");
+    EXPECT(s->high_contrast_tabs == FALSE, "normal tab contrast by default");
+    EXPECT(s->roomy_tabs == FALSE, "regular tab density by default");
     EXPECT(s->bookmarks_bar == TRUE, "bookmarks bar shown by default");
     EXPECT(s->bookmarks_bar_icons == FALSE, "bookmarks bar titles by default");
     EXPECT(s->suggest == FALSE, "engine suggestions off by default");
@@ -44,6 +52,14 @@ int main(void) {
     s->block_ads = FALSE;
     s->restore_session = FALSE;
     s->sidebar = FALSE;
+    s->layout = LAYOUT_TOP_TABS;
+    s->sidebar_icons_only = TRUE;
+    s->sidebar_show_newtab = FALSE;
+    s->sidebar_show_bookmarks = FALSE;
+    s->sidebar_show_downloads = FALSE;
+    s->sidebar_show_profile = FALSE;
+    s->high_contrast_tabs = TRUE;
+    s->roomy_tabs = TRUE;
     s->bookmarks_bar = FALSE;
     s->bookmarks_bar_icons = TRUE;
     s->block_popups = FALSE;
@@ -71,6 +87,14 @@ int main(void) {
     EXPECT(again->block_ads == FALSE, "block ads saved");
     EXPECT(again->restore_session == FALSE, "restore saved");
     EXPECT(again->sidebar == FALSE, "sidebar saved");
+    EXPECT(again->layout == LAYOUT_TOP_TABS, "top tabs layout saved");
+    EXPECT(again->sidebar_icons_only == TRUE, "icons-only sidebar saved");
+    EXPECT(again->sidebar_show_newtab == FALSE, "new tab button setting saved");
+    EXPECT(again->sidebar_show_bookmarks == FALSE, "bookmarks button setting saved");
+    EXPECT(again->sidebar_show_downloads == FALSE, "downloads button setting saved");
+    EXPECT(again->sidebar_show_profile == FALSE, "profile button setting saved");
+    EXPECT(again->high_contrast_tabs == TRUE, "high contrast tabs saved");
+    EXPECT(again->roomy_tabs == TRUE, "roomy tabs saved");
     EXPECT(again->bookmarks_bar == FALSE, "bookmarks bar saved");
     EXPECT(again->bookmarks_bar_icons == TRUE, "bookmarks bar style saved");
     EXPECT(again->block_popups == FALSE, "popup blocker saved");
@@ -97,7 +121,19 @@ int main(void) {
     EXPECT(partial->engine == ENGINE_BRAVE, "partial file reads engine");
     EXPECT(partial->suggest == TRUE, "partial file reads suggestions");
     EXPECT(partial->block_ads == TRUE, "partial file keeps block ads default");
+    EXPECT(partial->layout == LAYOUT_SIDEBAR, "partial file keeps sidebar layout default");
+    EXPECT(partial->sidebar_icons_only == FALSE, "partial file keeps collapsed sidebar default");
+    EXPECT(partial->sidebar_show_bookmarks == TRUE, "partial file keeps sidebar button default");
     settings_free(partial);
+
+    // Unknown layout and malformed values fall back to the defaults.
+    g_file_set_contents(path, "[general]\nlayout=diagonal\nsidebar-icons-only=yes\n", -1, NULL);
+    Settings *unknown = settings_open(path);
+    EXPECT(unknown->layout == LAYOUT_SIDEBAR, "unknown layout falls back to sidebar");
+    EXPECT(unknown->sidebar_icons_only == FALSE, "malformed boolean keeps default");
+    settings_free(unknown);
+    EXPECT(strcmp(settings_layout_name(LAYOUT_TOP_TABS), "top") == 0, "layout name top");
+    EXPECT(settings_layout_from_name("top") == LAYOUT_TOP_TABS, "layout from name top");
 
     // An unknown saved language falls back to the default instead of breaking.
     GKeyFile *kf = g_key_file_new();

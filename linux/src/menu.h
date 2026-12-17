@@ -59,6 +59,8 @@ typedef struct {
     gboolean bookmarks_bar;
     gboolean reader;
     gboolean sidebar;
+    gboolean compact_sidebar; // sidebar folded to icons only
+    gboolean top_tabs;        // layout: tabs across the top
     const char *theme; // "system", "light", "dark"
     gboolean block_ads;
     gboolean restore_session;

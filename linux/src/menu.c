@@ -37,6 +37,8 @@ static const MenuItem menu_table[] = {
     // ── View ────────────────────────────────────────────────────────────
     { MENU_VIEW, "show-sidebar", "Show Sidebar", "<Control><Shift>s", MENU_ITEM_CHECK, NULL },
     { MENU_VIEW, "hide-sidebar", "Hide Sidebar", "<Control>s", MENU_ITEM_ACTION, NULL },
+    { MENU_VIEW, "compact-sidebar", "Compact Sidebar (Icons Only)", NULL, MENU_ITEM_CHECK, NULL },
+    { MENU_VIEW, "tabs-on-top", "Tabs Across the Top", NULL, MENU_ITEM_CHECK, NULL },
     { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_VIEW, NULL, "Appearance", NULL, MENU_ITEM_SUBMENU, "appearance" },
     { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
@@ -186,6 +188,7 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
     if (strcmp(a, "new-tab") == 0 || strcmp(a, "new-private-tab") == 0 || strcmp(a, "new-window") == 0 ||
         strcmp(a, "new-space") == 0 || strcmp(a, "open-file") == 0 || strcmp(a, "import-bookmarks") == 0 ||
         strcmp(a, "close-window") == 0 || strcmp(a, "show-sidebar") == 0 || strcmp(a, "hide-sidebar") == 0 ||
+        strcmp(a, "compact-sidebar") == 0 || strcmp(a, "tabs-on-top") == 0 ||
         strcmp(a, "full-screen") == 0 || strcmp(a, "block-ads") == 0 || strcmp(a, "restore-session") == 0 ||
         strcmp(a, "show-bookmarks") == 0 || strcmp(a, "bookmarks-bar") == 0 || strcmp(a, "show-history") == 0 ||
         strcmp(a, "show-downloads") == 0 || strcmp(a, "paste-and-go") == 0 ||
@@ -233,6 +236,8 @@ gboolean menu_item_checked(const MenuItem *item, const MenuContext *ctx) {
     if (item == NULL || ctx == NULL || item->action == NULL) return FALSE;
     const char *a = item->action;
     if (strcmp(a, "show-sidebar") == 0) return ctx->sidebar;
+    if (strcmp(a, "compact-sidebar") == 0) return ctx->compact_sidebar;
+    if (strcmp(a, "tabs-on-top") == 0) return ctx->top_tabs;
     if (strcmp(a, "block-ads") == 0) return ctx->block_ads;
     if (strcmp(a, "restore-session") == 0) return ctx->restore_session;
     if (strcmp(a, "full-screen") == 0) return ctx->full_screen;

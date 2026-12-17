@@ -58,6 +58,19 @@ Theme settings_theme_from_name(const char *name) {
     return THEME_SYSTEM;
 }
 
+const char *settings_layout_name(WindowLayout layout) {
+    switch (layout) {
+    case LAYOUT_SIDEBAR: return "sidebar";
+    case LAYOUT_TOP_TABS: return "top";
+    }
+    return "sidebar";
+}
+
+WindowLayout settings_layout_from_name(const char *name) {
+    if (g_strcmp0(name, "top") == 0) return LAYOUT_TOP_TABS;
+    return LAYOUT_SIDEBAR;
+}
+
 Settings *settings_open(const char *path) {
     Settings *s = g_new0(Settings, 1);
     s->path = g_strdup(path);
@@ -65,6 +78,14 @@ Settings *settings_open(const char *path) {
     s->block_ads = TRUE;
     s->restore_session = TRUE;
     s->sidebar = TRUE;
+    s->layout = LAYOUT_SIDEBAR;
+    s->sidebar_icons_only = FALSE;
+    s->sidebar_show_newtab = TRUE;
+    s->sidebar_show_bookmarks = TRUE;
+    s->sidebar_show_downloads = TRUE;
+    s->sidebar_show_profile = TRUE;
+    s->high_contrast_tabs = FALSE;
+    s->roomy_tabs = FALSE;
     s->bookmarks_bar = TRUE;
     s->bookmarks_bar_icons = FALSE;
     s->block_popups = TRUE;
@@ -96,6 +117,11 @@ Settings *settings_open(const char *path) {
             s->theme = settings_theme_from_name(theme);
             g_free(theme);
         }
+        char *layout = g_key_file_get_string(file, "general", "layout", NULL);
+        if (layout) {
+            s->layout = settings_layout_from_name(layout);
+            g_free(layout);
+        }
         char *proxy = g_key_file_get_string(file, "general", "proxy", NULL);
         if (proxy) {
             g_free(s->proxy);
@@ -125,6 +151,27 @@ Settings *settings_open(const char *path) {
         b = g_key_file_get_boolean(file, "general", "sidebar", &e);
         if (e) g_clear_error(&e);
         else s->sidebar = b;
+        b = g_key_file_get_boolean(file, "general", "sidebar-icons-only", &e);
+        if (e) g_clear_error(&e);
+        else s->sidebar_icons_only = b;
+        b = g_key_file_get_boolean(file, "general", "sidebar-newtab", &e);
+        if (e) g_clear_error(&e);
+        else s->sidebar_show_newtab = b;
+        b = g_key_file_get_boolean(file, "general", "sidebar-bookmarks", &e);
+        if (e) g_clear_error(&e);
+        else s->sidebar_show_bookmarks = b;
+        b = g_key_file_get_boolean(file, "general", "sidebar-downloads", &e);
+        if (e) g_clear_error(&e);
+        else s->sidebar_show_downloads = b;
+        b = g_key_file_get_boolean(file, "general", "sidebar-profile", &e);
+        if (e) g_clear_error(&e);
+        else s->sidebar_show_profile = b;
+        b = g_key_file_get_boolean(file, "general", "high-contrast-tabs", &e);
+        if (e) g_clear_error(&e);
+        else s->high_contrast_tabs = b;
+        b = g_key_file_get_boolean(file, "general", "roomy-tabs", &e);
+        if (e) g_clear_error(&e);
+        else s->roomy_tabs = b;
         b = g_key_file_get_boolean(file, "general", "bookmarks-bar", &e);
         if (e) g_clear_error(&e);
         else s->bookmarks_bar = b;
@@ -181,6 +228,14 @@ void settings_save(Settings *s) {
     g_key_file_set_boolean(file, "general", "block-ads", s->block_ads);
     g_key_file_set_boolean(file, "general", "restore-session", s->restore_session);
     g_key_file_set_boolean(file, "general", "sidebar", s->sidebar);
+    g_key_file_set_string(file, "general", "layout", settings_layout_name(s->layout));
+    g_key_file_set_boolean(file, "general", "sidebar-icons-only", s->sidebar_icons_only);
+    g_key_file_set_boolean(file, "general", "sidebar-newtab", s->sidebar_show_newtab);
+    g_key_file_set_boolean(file, "general", "sidebar-bookmarks", s->sidebar_show_bookmarks);
+    g_key_file_set_boolean(file, "general", "sidebar-downloads", s->sidebar_show_downloads);
+    g_key_file_set_boolean(file, "general", "sidebar-profile", s->sidebar_show_profile);
+    g_key_file_set_boolean(file, "general", "high-contrast-tabs", s->high_contrast_tabs);
+    g_key_file_set_boolean(file, "general", "roomy-tabs", s->roomy_tabs);
     g_key_file_set_boolean(file, "general", "bookmarks-bar", s->bookmarks_bar);
     g_key_file_set_boolean(file, "general", "bookmarks-bar-icons", s->bookmarks_bar_icons);
     g_key_file_set_boolean(file, "general", "warn-download-duplicates", s->warn_download_duplicates);

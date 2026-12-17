@@ -21,6 +21,28 @@ so the frame is rebuilt in GTK.
 - **Tabs in a column** on the left: the open tab marked, close button on hover,
   favicon (letter until the site's icon arrives), `+ New tab` under the last
   row. Right-click a row for **Pin Tab** / **Close Tab**.
+- **Sidebar & Tabs layouts** (Settings › Sidebar & Tabs, also View ›
+  **Tabs Across the Top** / **Compact Sidebar**): the default sidebar on the
+  left can be folded to a narrow **icons-only** strip with favicons/letters
+  (button in the sidebar header, `⇤`/`⇥`), and the alternative **tabs across
+  the top** layout shows a horizontal tab strip with back/forward/reload on the
+  left, tabs in the middle and the menu on the right (the sidebar is hidden).
+  Both choices persist in `settings.ini` (`layout=sidebar|top`,
+  `sidebar-icons-only=true|false`). Sidebar buttons are configurable —
+  **New tab**, **Bookmarks**, **Downloads** and **Profile** (the profile
+  button opens a small local-profile dialog with Settings and New Private Tab)
+  — via checkboxes on the same Settings page (`sidebar-newtab`,
+  `sidebar-bookmarks`, `sidebar-downloads`, `sidebar-profile`). **High-contrast
+  tab titles** and **Roomier tabs** switch CSS classes on the window
+  (`.high-contrast-tabs`, `.roomy-tabs` in `data/style.css`, with
+  `@define-color` values for the contrast colours).
+- **What's playing**: a small panel at the foot of the sidebar lists tabs
+  whose page has an `<audio>`/`<video>` element (or media session metadata).
+  An injected page script reports title, playing and muted state to the GTK
+  side over a `searchmedia` message handler (inline JS in `src/main.c`, no
+  extra resource file); its title activates the tab and its **Play/Pause** and
+  **Mute/Unmute** buttons talk back to the page's media elements over
+  JavaScript. Hidden while the sidebar is folded to icons or hidden.
 - **Spaces**: chips at the top of the column, each its own set of tabs. `+`
   adds one, right-click a chip to rename or delete it. Every space keeps its
   tabs across restarts.
@@ -229,13 +251,16 @@ so the frame is rebuilt in GTK.
   Settings toggle applies.
 - **Addresses on the command line**: `./search heise.de spiegel.de` opens them
   as tabs (also how a link from another program gets here).
-- **Settings** (`Ctrl+,`), eight pages: *General* — search engine (Google,
+- **Settings** (`Ctrl+,`), nine pages: *General* — search engine (Google,
   DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
   (system/light/dark), ad blocking, session restore, live search suggestions
   (off), proxy (empty follows the
   desktop's own), and page translation (target language, endpoint template
   with `{lang}`/`{q}`, enable toggle; default Google Translate gtx endpoint,
-  saved in `settings.ini`); *Bookmarks* — **Bookmarks bar** on/off and bar style
+  saved in `settings.ini`); *Sidebar & Tabs* — layout (sidebar left / tabs
+  across the top), compact sidebar to icons only, configurable sidebar buttons
+  (New tab, Bookmarks, Downloads, Profile), and tab title contrast/density;
+  *Bookmarks* — **Bookmarks bar** on/off and bar style
   (titles / icons only), plus Export HTML, Export Bookmark File and Import;
   Downloads (warn before downloading again, ask where to save each file,
   remember last folder, always show downloads button, all in
@@ -351,6 +376,7 @@ cd linux
 make               # ./search.bin, started by ./search
 make test          # address, history, settings, bookmarks, session, password tools, downloads, filter/adblock/suggest/translate/privacy logic
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
+./tests/ui_sidebar_xvfb.sh     # sidebar/tabs layout UI test (display :66)
 ./search           # start it
 ```
 
@@ -365,6 +391,14 @@ context menu with `/tmp/xdo/usr/bin/xdotool` and checks the translated page,
 status bar, **Show Original** and the failure message; it never uses the
 external network. tesseract, ImageMagick and python3 are used for the
 checks.
+
+`tests/ui_sidebar_xvfb.sh` runs under `Xvfb :66` (`UI_DISPLAY` overrides) with
+local test pages (one with an `<audio>` element) and checks the sidebar
+layout's buttons and **What's playing** panel, its Mute control, folding to
+the icons-only strip and persistence across a restart, hiding the Bookmarks
+button in Settings › Sidebar & Tabs, switching to tabs across the top and its
+persistence, and clicking a tab in the horizontal top strip. Set
+`EVIDENCE_DIR=…` to keep the screenshots and app log.
 
 `setup-dev.sh` needs no root: it fetches the `-dev` packages with
 `apt-get download` and unpacks them under `linux/.sysroot` (about 155 MB),
@@ -418,7 +452,7 @@ WebKit libraries to the helpers.
 | `data/adblock-media.txt` | Built-in ABP list: YouTube and SoundCloud rules |
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-| `tests/` | Unit tests for the logic modules, including a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI test for translation, plus `ui_passwords_test.sh` (Xvfb) |
+| `tests/` | Unit tests for the logic modules, including a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI test for translation, `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display :66), plus `ui_passwords_test.sh` (Xvfb) |
 
 ## Still to port
 
