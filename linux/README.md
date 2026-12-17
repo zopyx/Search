@@ -229,7 +229,7 @@ so the frame is rebuilt in GTK.
   Settings toggle applies.
 - **Addresses on the command line**: `./search heise.de spiegel.de` opens them
   as tabs (also how a link from another program gets here).
-- **Settings** (`Ctrl+,`), eight pages: *General* — search engine (Google,
+- **Settings** (`Ctrl+,`), nine pages: *General* — search engine (Google,
   DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
   (system/light/dark), ad blocking, session restore, live search suggestions
   (off), proxy (empty follows the
@@ -246,7 +246,9 @@ so the frame is rebuilt in GTK.
   the **space number keys** option and the **link peek modifier**; *Site
   permissions* — every host with saved permission decisions or a tracker
   exception, with a summary and **Reset** to remove its site settings;
-  *Passwords* — the password manager (see below); *Developer* — **Web
+  *Passwords* — the password manager (see below); *Autofill* — saved addresses
+  and payment cards (add/edit/delete, masked card numbers, stored in the
+  keyring); *Developer* — **Web
   Inspector** (developer extras + Inspect Element everywhere), **Developer
   Mode on local sites**, and diagnostics (WebKitGTK version, default
   User-Agent, active site's Developer Mode). All persist in
@@ -287,6 +289,21 @@ so the frame is rebuilt in GTK.
   UTF-8 BOM. Invalid or duplicate rows are skipped and reported by line
   number without exposing passwords. Apple Passwords / iCloud shared groups
   have no Linux counterpart; local logins live only in the desktop keyring.
+- **Address and payment-card autofill** (`data/autofill.js`,
+  `src/autofill.c`, `src/autofill_secrets.c`): on address/contact/payment forms
+  (autocomplete tokens and name/id/placeholder/label heuristics), clicking into
+  a field shows a suggestion bar with saved **addresses** (name, email, phone,
+  street, city, ZIP, country) or **payment cards** (cardholder, brand, number,
+  expiry) when one applies. Nothing is filled on its own: picking an entry
+  fills the form's matching fields in one click through the page's own input
+  and change events. Saved entries live only in the desktop keyring (libsecret
+  schema `app.searchbrowser.SearchLinux.Autofill`, generic labels, base64
+  single-line store payloads) and never appear in private tabs (the script and
+  message handler are both gated). **Settings › Autofill** adds, edits and
+  deletes addresses and cards, masks card numbers in the list (`•••• 4242`),
+  detects the card brand from the number, checks card numbers with Luhn and
+  requires cardholder, expiry `MM/YY` and address name/street/city with email
+  and phone shape checks. Card data is never logged or auto-filled.
 - **Light or dark**, the same greys `Design.swift` uses; links that ask for a
   new window open a tab.
 
@@ -349,7 +366,7 @@ is in Settings › Passwords, and Duplicate Tab here is `Ctrl+Shift+D` because
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-make test          # address, history, settings, bookmarks, session, password tools, downloads, filter/adblock/suggest/translate/privacy logic
+make test          # address, history, settings, bookmarks, session, password tools/autofill, downloads, filter/adblock/suggest/translate/privacy logic
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
 ./search           # start it
 ```
@@ -358,6 +375,12 @@ make test          # address, history, settings, bookmarks, session, password to
 (add, reveal, copy, search, edit, CSV import/errors, delete) against an
 isolated keyring under Xvfb `:80`, driven with `xdotool` (the task setup has
 it in `/tmp/xdo`; `EVIDENCE_DIR=…` copies screenshots and the app log).
+
+`tests/ui_autofill_xvfb.sh` is the end-to-end check for Settings › Autofill and
+form filling against `tests/autofill_test_page.html`, an isolated keyring and
+Xvfb `:70` (overridable with `SEARCH_AF_UI_DISPLAY`): add/edit/delete address
+and card, masked card list, keyring contents via `secret-tool`, click-only
+address and card fills, and no full card number in the log or app log.
 
 `tests/ui_translate_xvfb.sh` starts a local mock HTTP endpoint and a local
 test page under `Xvfb :75` (`UI_DISPLAY=:76` overrides), drives the page
@@ -406,8 +429,11 @@ WebKit libraries to the helpers.
 | `src/importer.c` | Netscape bookmark HTML parser (links and folder hierarchy) |
 | `src/sites.c` | Per-site permissions and tracker-blocking overrides (`sites.ini`) |
 | `src/secrets.c` | Saved passwords in the system keyring (libsecret) |
+| `src/autofill.c` | Address/card models, validation, Luhn/brand/expiry, mask, JSON and store payloads |
+| `src/autofill_secrets.c` | Addresses and payment cards in the system keyring (libsecret) |
 | `src/password_tools.c` | Password generator, validation, search matching, CSV import parser |
 | `data/login.js` | Login form detection and filling |
+| `data/autofill.js` | Address/contact/payment field detection and click-only form filling |
 | `src/internal.c` | `search://` pages as HTML |
 | `src/zoom.c` | Zoom levels remembered per site |
 | `data/hide-picker.js` | Element picker for "hide for good" |
@@ -418,7 +444,7 @@ WebKit libraries to the helpers.
 | `data/adblock-media.txt` | Built-in ABP list: YouTube and SoundCloud rules |
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-| `tests/` | Unit tests for the logic modules, including a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI test for translation, plus `ui_passwords_test.sh` (Xvfb) |
+| `tests/` | Unit tests for the logic modules, including a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI test for translation, `test_autofill.c`/`test_autofill_js.js`, plus `ui_passwords_test.sh` and `ui_autofill_xvfb.sh` (Xvfb) |
 
 ## Still to port
 

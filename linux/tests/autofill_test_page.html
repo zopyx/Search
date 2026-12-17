@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Autofill Test Page</title>
+<style>
+  body { font-family: sans-serif; margin: 20px; background: #fff; color: #111; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .cols { display: flex; gap: 32px; align-items: flex-start; }
+  fieldset { border: 1px solid #bbb; padding: 10px 14px 14px; width: 330px; }
+  legend { font-weight: 600; }
+  label { display: block; font-size: 12px; margin: 8px 0 2px; }
+  input { box-sizing: border-box; width: 100%; height: 28px; font-size: 14px; padding: 2px 6px; }
+  #status { margin-top: 14px; font-family: monospace; white-space: pre-wrap; color: #555; }
+</style>
+</head>
+<body>
+<h1>Autofill Test Page</h1>
+<div class="cols">
+  <form id="address-form" autocomplete="on">
+    <fieldset>
+      <legend>Delivery address</legend>
+      <label for="fullname">Full name</label>
+      <input id="fullname" name="fullname" autocomplete="name">
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="email">
+      <label for="phone">Phone</label>
+      <input id="phone" name="phone" type="tel" autocomplete="tel">
+      <label for="street">Street</label>
+      <input id="street" name="street" autocomplete="street-address">
+      <label for="city">City</label>
+      <input id="city" name="city" autocomplete="address-level2">
+      <label for="zip">ZIP</label>
+      <input id="zip" name="zip" autocomplete="postal-code">
+      <label for="country">Country</label>
+      <input id="country" name="country" autocomplete="country">
+    </fieldset>
+  </form>
+  <form id="card-form" autocomplete="on">
+    <fieldset>
+      <legend>Payment card</legend>
+      <label for="cardholder">Cardholder</label>
+      <input id="cardholder" name="cardholder" autocomplete="cc-name">
+      <label for="brand">Brand</label>
+      <input id="brand" name="card_brand">
+      <label for="cardnumber">Card number</label>
+      <input id="cardnumber" name="card_number" autocomplete="cc-number">
+      <label for="expiry">Expiry</label>
+      <input id="expiry" name="card_expiry" autocomplete="cc-exp">
+    </fieldset>
+  </form>
+</div>
+<pre id="status">Nothing filled yet.</pre>
+<script>
+(function () {
+  function val(id) { return document.getElementById(id).value; }
+  function update(which) {
+    var title, status;
+    if (which === 'address') {
+      status = 'address=' + [val('fullname'), val('email'), val('phone'), val('street'),
+                             val('city'), val('zip'), val('country')].join('|');
+      title = 'Autofill Address: ' + [val('fullname'), val('email'), val('phone'), val('street'),
+                                      val('city'), val('zip'), val('country')].join('|');
+    } else {
+      status = 'card=' + [val('cardholder'), val('brand'), val('cardnumber'), val('expiry')].join('|');
+      title = 'Autofill Card: ' + [val('cardholder'), val('brand'), val('cardnumber'), val('expiry')].join('|');
+    }
+    document.getElementById('status').textContent = status;
+    document.title = title;
+  }
+  document.getElementById('address-form').addEventListener('input', function () { update('address'); });
+  document.getElementById('address-form').addEventListener('change', function () { update('address'); });
+  document.getElementById('card-form').addEventListener('input', function () { update('card'); });
+  document.getElementById('card-form').addEventListener('change', function () { update('card'); });
+})();
+</script>
+</body>
+</html>

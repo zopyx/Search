@@ -40,6 +40,10 @@ gboolean privacy_offer_passwords(gboolean is_private) {
     return !is_private;
 }
 
+gboolean privacy_offer_autofill(gboolean is_private) {
+    return !is_private;
+}
+
 gboolean privacy_accept_download(gboolean is_private) {
     return !is_private;
 }

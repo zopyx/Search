@@ -23,8 +23,9 @@ gboolean privacy_persist_zoom(gboolean is_private, const char *host);
 gboolean privacy_apply_saved_zoom(gboolean is_private, const char *host);
 gboolean privacy_persist_hide(gboolean is_private, const char *host, const char *selector);
 
-// Passwords, downloads, pins and tab groups.
+// Passwords, addresses/cards, downloads, pins and tab groups.
 gboolean privacy_offer_passwords(gboolean is_private);
+gboolean privacy_offer_autofill(gboolean is_private);
 gboolean privacy_accept_download(gboolean is_private);
 gboolean privacy_allow_pin(gboolean is_private);
 gboolean privacy_allow_group(gboolean is_private);
