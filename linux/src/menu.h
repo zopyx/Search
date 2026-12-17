@@ -27,8 +27,9 @@ typedef enum {
     MENU_WINDOW,
     MENU_HELP,
     MENU_TOP,       // entries directly in the root menu (Settings, Quit)
-    MENU_APPEARANCE, // View › Appearance
-    MENU_GOTO_TAB,   // Tabs › Go to Tab
+    MENU_APPEARANCE,  // View › Appearance
+    MENU_GOTO_TAB,    // Tabs › Go to Tab
+    MENU_GOTO_SPACE,  // Tabs › Go to Space
 } MenuSection;
 
 typedef struct {
@@ -50,7 +51,9 @@ typedef struct {
     gboolean closed_tabs;
     gboolean in_split; // the active tab is part of a split view
     guint tab_count;
-    guint tab_index; // 1-based active tab, 0 when there is none
+    guint tab_index;   // 1-based active tab, 0 when there is none
+    guint space_count; // spaces in the window
+    guint space_index; // 1-based active space, 0 when there is none
     gboolean bookmarked;
     gboolean reader;
     gboolean sidebar;

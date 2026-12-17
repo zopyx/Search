@@ -102,6 +102,9 @@ int main(void) {
         "reader", "hide-elements", "full-screen", "block-ads", "restore-session",
         "theme",
         "split-view", "separate-split", "previous-tab", "next-tab", "switch-tab", "goto-tab-1",
+        "goto-space-1", "duplicate-tab", "copy-address", "paste-and-go",
+        "focus-left-pane", "focus-right-pane", "close-pane",
+        "new-window", "hide-sidebar", "hidden-on-site",
         "bookmark-this-page", "show-bookmarks", "back", "forward", "show-history", "show-downloads",
         "minimize", "zoom-window", "shortcuts", "about", "settings", "quit",
     };
@@ -121,7 +124,13 @@ int main(void) {
     EXPECT(!menu_item_enabled(menu_item_find("hide-elements"), &ctx), "hide off without a page");
     EXPECT(!menu_item_enabled(menu_item_find("find"), &ctx), "find off without a page");
     EXPECT(menu_item_enabled(menu_item_find("new-tab"), &ctx), "new tab always");
+    EXPECT(menu_item_enabled(menu_item_find("new-window"), &ctx), "new window always");
+    EXPECT(menu_item_enabled(menu_item_find("hide-sidebar"), &ctx), "hide sidebar always");
+    EXPECT(menu_item_enabled(menu_item_find("paste-and-go"), &ctx), "paste and go always");
     EXPECT(!menu_item_enabled(menu_item_find("open-address"), &ctx), "open address needs a tab");
+    EXPECT(!menu_item_enabled(menu_item_find("duplicate-tab"), &ctx), "duplicate needs a tab");
+    EXPECT(!menu_item_enabled(menu_item_find("copy-address"), &ctx), "copy address needs a tab");
+    EXPECT(!menu_item_enabled(menu_item_find("hidden-on-site"), &ctx), "hidden needs a web page");
 
     ctx.has_tab = TRUE;
     ctx.web_page = TRUE;
@@ -129,6 +138,9 @@ int main(void) {
     ctx.tab_index = 1;
     ctx.theme = "system";
     EXPECT(menu_item_enabled(menu_item_find("open-address"), &ctx), "open address with a tab");
+    EXPECT(menu_item_enabled(menu_item_find("duplicate-tab"), &ctx), "duplicate with a tab");
+    EXPECT(menu_item_enabled(menu_item_find("copy-address"), &ctx), "copy address with a tab");
+    EXPECT(menu_item_enabled(menu_item_find("hidden-on-site"), &ctx), "hidden on a web page");
     EXPECT(menu_item_enabled(menu_item_find("reader"), &ctx), "reader on a web page");
     EXPECT(menu_item_enabled(menu_item_find("bookmark-this-page"), &ctx), "bookmark on a web page");
     EXPECT(menu_item_enabled(menu_item_find("hide-elements"), &ctx), "hide on a web page");
@@ -159,8 +171,22 @@ int main(void) {
     EXPECT(menu_item_enabled(menu_item_find("goto-tab-2"), &ctx), "tab 2 exists");
     EXPECT(!menu_item_enabled(menu_item_find("goto-tab-3"), &ctx), "tab 3 still missing");
     EXPECT(!menu_item_enabled(menu_item_find("separate-split"), &ctx), "nothing to separate yet");
+    EXPECT(!menu_item_enabled(menu_item_find("focus-left-pane"), &ctx), "no pane to focus yet");
+    EXPECT(!menu_item_enabled(menu_item_find("close-pane"), &ctx), "no pane to close yet");
     ctx.in_split = TRUE;
     EXPECT(menu_item_enabled(menu_item_find("separate-split"), &ctx), "separate split inside one");
+    EXPECT(menu_item_enabled(menu_item_find("focus-left-pane"), &ctx), "left pane inside a split");
+    EXPECT(menu_item_enabled(menu_item_find("focus-right-pane"), &ctx), "right pane inside a split");
+    EXPECT(menu_item_enabled(menu_item_find("close-pane"), &ctx), "close pane inside a split");
+
+    // Spaces: as many number entries as there are spaces, never more.
+    EXPECT(!menu_item_enabled(menu_item_find("goto-space-1"), &ctx), "no space yet");
+    ctx.space_count = 1;
+    EXPECT(menu_item_enabled(menu_item_find("goto-space-1"), &ctx), "first space exists");
+    EXPECT(!menu_item_enabled(menu_item_find("goto-space-2"), &ctx), "second space missing");
+    ctx.space_count = 3;
+    EXPECT(menu_item_enabled(menu_item_find("goto-space-3"), &ctx), "third space exists");
+    EXPECT(!menu_item_enabled(menu_item_find("goto-space-4"), &ctx), "fourth space missing");
 
     // Reopen only once something was closed.
     EXPECT(!menu_item_enabled(menu_item_find("reopen-tab"), &ctx), "reopen empty");
@@ -227,10 +253,12 @@ int main(void) {
     GArray *flat = g_array_new(FALSE, TRUE, sizeof(Flat));
     flat_add(model, flat);
     gboolean found_sidebar = FALSE, found_newtab = FALSE, found_quit = FALSE;
-    gboolean found_themes = FALSE;
+    gboolean found_themes = FALSE, found_space = FALSE;
     for (guint i = 0; i < flat->len; i++) {
         Flat *f = &g_array_index(flat, Flat, i);
         EXPECT(f->label != NULL && f->label[0], "shown entry has a label");
+        if (g_strcmp0(f->label, "Space 1") == 0 && g_strcmp0(f->action, "win.goto-space-1") == 0)
+            found_space = TRUE;
         if (g_strcmp0(f->label, "New Tab") == 0 && i == 0) {
             found_newtab = TRUE;
             EXPECT(g_strcmp0(f->action, "win.new-tab") == 0, "first action is win.new-tab");
@@ -253,6 +281,7 @@ int main(void) {
     EXPECT(found_newtab, "New Tab is the first entry of File");
     EXPECT(found_sidebar, "View has Show Sidebar");
     EXPECT(found_themes, "View has the theme radios");
+    EXPECT(found_space, "Tabs has the Go to Space submenu");
     EXPECT(found_quit, "Quit is in the root");
     flat_clear(flat);
     g_array_free(flat, TRUE);

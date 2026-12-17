@@ -13,6 +13,7 @@
 #include "internal.h"
 #include "zoom.h"
 #include "menu.h"
+#include "shortcuts.h"
 
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
@@ -151,12 +152,15 @@ struct App {
     History *history;
     Bookmarks *bookmarks;
     Settings *settings;
+    Shortcuts *shortcuts;
     GtkWidget *settings_window;
+    gpointer settings_ui; // SettingsUi, NULL while the dialog is closed
 
     WebKitUserContentFilter *filter;
     WebKitUserContentFilterStore *filter_store;
     char *reader_js;
     char *login_js;
+    char *peek_js;
     GtkWidget *add_space_button;
     Hides *hides;
     Secrets *secrets;
@@ -230,6 +234,11 @@ static void separate_split(App *app, Tab *tab);
 static void cycle_tab(App *app, int delta);
 static void open_file_dialog(App *app);
 static void on_fullscreen_changed(GObject *window, GParamSpec *spec, gpointer data);
+static void shortcuts_apply_accels(App *app);
+static void install_content_scripts(App *app, Tab *tab);
+static void apply_peek_modifier(App *app);
+static void open_hidden_dialog(App *app);
+static gboolean shortcut_combo_from_event(guint keyval, GdkModifierType state, KeyCombo *out);
 
 static char *config_path(const char *name) {
     return g_build_filename(g_get_user_config_dir(), "search-linux", name, NULL);
@@ -757,6 +766,47 @@ static void on_row_right_click(GtkGestureClick *gesture, int n_press, double x, 
     gtk_popover_popup(GTK_POPOVER(pop));
 }
 
+// The page scripts every tab carries: the login-form watcher and the link
+// peek, whose modifier comes from Settings › Keyboard & Mouse. Added again
+// when the peek choice changes.
+static char *build_peek_script(App *app) {
+    if (app->peek_js == NULL || app->shortcuts == NULL) return NULL;
+    const char *modifier = shortcuts_peek_modifier_name(shortcuts_peek_modifier(app->shortcuts));
+    return g_strdup_printf("window.__searchPeekModifier = \"%s\";\n%s", modifier, app->peek_js);
+}
+
+static void install_content_scripts(App *app, Tab *tab) {
+    if (tab == NULL || tab->view == NULL) return;
+    WebKitUserContentManager *manager =
+        webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view));
+    webkit_user_content_manager_remove_all_scripts(manager);
+    if (app->login_js != NULL && !tab->is_private) {
+        WebKitUserScript *login_script =
+            webkit_user_script_new(app->login_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                   WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
+        webkit_user_content_manager_add_script(manager, login_script);
+        webkit_user_script_unref(login_script);
+    }
+    char *peek = build_peek_script(app);
+    if (peek != NULL) {
+        WebKitUserScript *peek_script =
+            webkit_user_script_new(peek, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                   WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
+        webkit_user_content_manager_add_script(manager, peek_script);
+        webkit_user_script_unref(peek_script);
+        g_free(peek);
+    }
+}
+
+static void apply_peek_modifier(App *app) {
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            install_content_scripts(app, g_ptr_array_index(space->tabs, j));
+        }
+    }
+}
+
 static Tab *app_open_tab_in(App *app, Space *space, const char *uri, gboolean lazy, const char *title) {
     return app_open_tab_ex(app, space, uri, lazy, title, FALSE, FALSE);
 }
@@ -809,13 +859,7 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     webkit_user_content_manager_register_script_message_handler(manager, "searchhide", NULL);
     g_signal_connect(manager, "script-message-received::searchlogin", G_CALLBACK(on_login_message), tab);
     webkit_user_content_manager_register_script_message_handler(manager, "searchlogin", NULL);
-    if (app->login_js != NULL && !is_private) {
-        WebKitUserScript *login_script =
-            webkit_user_script_new(app->login_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
-                                   WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
-        webkit_user_content_manager_add_script(manager, login_script);
-        webkit_user_script_unref(login_script);
-    }
+    install_content_scripts(app, tab);
 
     // The row in the column: favicon, title, close.
     tab->row = gtk_list_box_row_new();
@@ -2266,10 +2310,254 @@ static void on_restore_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     menu_refresh(app);
 }
 
+static void shortcuts_apply_accels(App *app) {
+    gsize count = 0;
+    const MenuItem *items = menu_items(&count);
+    for (gsize i = 0; i < count; i++) {
+        const MenuItem *item = &items[i];
+        if (item->action == NULL) continue;
+        if (item->kind != MENU_ITEM_ACTION && item->kind != MENU_ITEM_CHECK) continue;
+        const ShortcutSpec *spec = shortcuts_spec_find(item->action);
+        if (spec == NULL) continue;
+        char *full = g_strdup_printf("win.%s", item->action);
+        char *accel = keycombo_to_accel(shortcuts_combo(app->shortcuts, spec));
+        if (accel != NULL) {
+            const char *accels[] = {accel, NULL};
+            gtk_application_set_accels_for_action(app->gapp, full, accels);
+        } else {
+            const char *none[] = {NULL};
+            gtk_application_set_accels_for_action(app->gapp, full, none);
+        }
+        g_free(accel);
+        g_free(full);
+    }
+}
+
+// ── settings: Keyboard & Mouse › Shortcuts ──────────────────────────────────
+
+// What is held while hovering a link to peek, in the order the drop-down
+// lists them.
+static const PeekModifier peek_choices[] = {PEEK_SHIFT, PEEK_ALT, PEEK_CTRL, PEEK_SUPER, PEEK_NONE};
+
+typedef struct {
+    const ShortcutSpec *spec;
+    GtkWidget *key_button;
+    GtkWidget *reset_button;
+} ShortcutRow;
+
+typedef struct {
+    App *app;
+    GtkWidget *window;
+    GtkWidget *space_drop;
+    GtkWidget *peek_drop;
+    GArray *rows; // ShortcutRow
+    gboolean updating; // set while refresh() fills the widgets back in
+} SettingsUi;
+
+static void settings_ui_refresh(SettingsUi *ui);
+static void open_capture(SettingsUi *ui, const ShortcutSpec *spec);
+
+static void settings_ui_free(gpointer data) {
+    SettingsUi *ui = data;
+    if (ui == NULL) return;
+    if (ui->rows != NULL) g_array_free(ui->rows, TRUE);
+    g_free(ui);
+}
+
+static void on_space_numbers_changed(GObject *drop, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    SettingsUi *ui = data;
+    if (ui->updating) return;
+    gboolean on_ctrl = gtk_drop_down_get_selected(GTK_DROP_DOWN(drop)) == 1;
+    shortcuts_set_space_numbers_on_ctrl(ui->app->shortcuts, on_ctrl);
+    shortcuts_save(ui->app->shortcuts);
+    shortcuts_apply_accels(ui->app);
+    settings_ui_refresh(ui);
+    menu_refresh(ui->app);
+}
+
+static void on_peek_changed(GObject *drop, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    SettingsUi *ui = data;
+    if (ui->updating) return;
+    guint index = gtk_drop_down_get_selected(GTK_DROP_DOWN(drop));
+    if (index >= G_N_ELEMENTS(peek_choices)) return;
+    shortcuts_set_peek_modifier(ui->app->shortcuts, peek_choices[index]);
+    shortcuts_save(ui->app->shortcuts);
+    apply_peek_modifier(ui->app);
+}
+
+static void on_shortcuts_reset_all(GtkButton *button, gpointer data) {
+    (void)button;
+    SettingsUi *ui = data;
+    App *app = ui->app;
+    shortcuts_reset_all(app->shortcuts);
+    shortcuts_save(app->shortcuts);
+    shortcuts_apply_accels(app);
+    apply_peek_modifier(app);
+    settings_ui_refresh(ui);
+    menu_refresh(app);
+}
+
+static void on_shortcut_key_clicked(GtkButton *button, gpointer data) {
+    SettingsUi *ui = data;
+    const ShortcutSpec *spec = g_object_get_data(G_OBJECT(button), "shortcut-spec");
+    open_capture(ui, spec);
+}
+
+static void on_shortcut_reset_clicked(GtkButton *button, gpointer data) {
+    SettingsUi *ui = data;
+    const ShortcutSpec *spec = g_object_get_data(G_OBJECT(button), "shortcut-spec");
+    App *app = ui->app;
+    shortcuts_reset(app->shortcuts, spec);
+    shortcuts_save(app->shortcuts);
+    shortcuts_apply_accels(app);
+    settings_ui_refresh(ui);
+    menu_refresh(app);
+}
+
+static void settings_ui_refresh(SettingsUi *ui) {
+    for (guint i = 0; i < ui->rows->len; i++) {
+        ShortcutRow *row = &g_array_index(ui->rows, ShortcutRow, i);
+        KeyCombo combo = shortcuts_combo(ui->app->shortcuts, row->spec);
+        char *text = keycombo_display(combo);
+        gtk_button_set_label(GTK_BUTTON(row->key_button), text);
+        g_free(text);
+        gtk_widget_set_sensitive(row->reset_button,
+                                 shortcuts_is_changed(ui->app->shortcuts, row->spec));
+    }
+    ui->updating = TRUE;
+    if (ui->space_drop != NULL) {
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(ui->space_drop),
+                                   shortcuts_space_numbers_on_ctrl(ui->app->shortcuts) ? 1 : 0);
+    }
+    if (ui->peek_drop != NULL) {
+        PeekModifier peek = shortcuts_peek_modifier(ui->app->shortcuts);
+        for (guint i = 0; i < G_N_ELEMENTS(peek_choices); i++) {
+            if (peek_choices[i] == peek) {
+                gtk_drop_down_set_selected(GTK_DROP_DOWN(ui->peek_drop), i);
+                break;
+            }
+        }
+    }
+    ui->updating = FALSE;
+}
+
+// Recording a key: the dialog takes the next combo, checks it against the
+// other commands and stores it. Esc cancels, Backspace clears the key.
+typedef struct {
+    SettingsUi *ui;
+    const ShortcutSpec *spec;
+    GtkWidget *window;
+    GtkLabel *status;
+} CaptureCtx;
+
+static void on_capture_closed(GtkWindow *window, gpointer data) {
+    (void)window;
+    g_free(data);
+}
+
+static gboolean on_capture_key(GtkEventControllerKey *controller, guint keyval, guint keycode,
+                               GdkModifierType state, gpointer data) {
+    (void)controller;
+    (void)keycode;
+    CaptureCtx *ctx = data;
+    App *app = ctx->ui->app;
+    gboolean mods = (state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK)) != 0;
+
+    if (!mods && keyval == GDK_KEY_Escape) {
+        gtk_window_destroy(GTK_WINDOW(ctx->window));
+        return TRUE;
+    }
+    if (!mods && (keyval == GDK_KEY_BackSpace || keyval == GDK_KEY_Delete)) {
+        shortcuts_clear_combo(app->shortcuts, ctx->spec);
+        shortcuts_save(app->shortcuts);
+        shortcuts_apply_accels(app);
+        settings_ui_refresh(ctx->ui);
+        menu_refresh(app);
+        gtk_window_destroy(GTK_WINDOW(ctx->window));
+        return TRUE;
+    }
+    KeyCombo combo;
+    if (!shortcut_combo_from_event(keyval, state, &combo)) return TRUE; // a modifier on its own
+    char *shown = keycombo_display(combo);
+    if (!keycombo_usable(combo)) {
+        char *msg = g_strdup_printf("%s is typing on its own. Add Ctrl, Alt or Super, or use a function key.",
+                                    shown);
+        gtk_label_set_text(ctx->status, msg);
+        g_free(msg);
+        g_free(shown);
+        return TRUE;
+    }
+    const ShortcutSpec *other = shortcuts_conflict(app->shortcuts, ctx->spec, combo);
+    if (other != NULL && other != ctx->spec) {
+        char *msg = g_strdup_printf("%s is already used by %s.", shown, other->title);
+        gtk_label_set_text(ctx->status, msg);
+        g_free(msg);
+        g_free(shown);
+        return TRUE;
+    }
+    if (!shortcuts_set_combo(app->shortcuts, ctx->spec, combo)) {
+        gtk_label_set_text(ctx->status, "That key cannot be used.");
+        g_free(shown);
+        return TRUE;
+    }
+    shortcuts_save(app->shortcuts);
+    shortcuts_apply_accels(app);
+    settings_ui_refresh(ctx->ui);
+    menu_refresh(app);
+    g_free(shown);
+    gtk_window_destroy(GTK_WINDOW(ctx->window));
+    return TRUE;
+}
+
+static void open_capture(SettingsUi *ui, const ShortcutSpec *spec) {
+    if (spec == NULL || ui == NULL || ui->window == NULL) return;
+    App *app = ui->app;
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), "Record Shortcut");
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(ui->window));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 440, -1);
+    gtk_window_set_resizable(GTK_WINDOW(win), FALSE);
+
+    CaptureCtx *ctx = g_new0(CaptureCtx, 1);
+    ctx->ui = ui;
+    ctx->spec = spec;
+    ctx->window = win;
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_add_css_class(box, "settings-box");
+    char *title = g_strdup_printf("Shortcut for %s", spec->title);
+    GtkWidget *heading = gtk_label_new(title);
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "heading");
+    gtk_box_append(GTK_BOX(box), heading);
+    g_free(title);
+    char *now = keycombo_display(shortcuts_combo(app->shortcuts, spec));
+    char *hint = g_strdup_printf("Now %s. Press the new keys. Esc cancels, Backspace clears the key.", now);
+    g_free(now);
+    ctx->status = GTK_LABEL(gtk_label_new(hint));
+    g_free(hint);
+    gtk_label_set_wrap(ctx->status, TRUE);
+    gtk_label_set_xalign(ctx->status, 0.0f);
+    gtk_widget_add_css_class(GTK_WIDGET(ctx->status), "hint");
+    gtk_box_append(GTK_BOX(box), GTK_WIDGET(ctx->status));
+    gtk_window_set_child(GTK_WINDOW(win), box);
+
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(on_capture_key), ctx);
+    gtk_widget_add_controller(win, keys);
+    g_signal_connect(win, "destroy", G_CALLBACK(on_capture_closed), ctx);
+    gtk_window_present(GTK_WINDOW(win));
+}
+
 static void on_settings_closed(GtkWindow *window, gpointer data) {
     (void)window;
     App *app = data;
     app->settings_window = NULL;
+    app->settings_ui = NULL;
 }
 
 static void on_settings_close_clicked(GtkButton *button, gpointer data) {
@@ -2299,19 +2587,7 @@ static GtkWidget *settings_label_row(const char *heading, const char *hint, GtkW
     return row;
 }
 
-static void open_settings(App *app) {
-    if (app->settings_window) {
-        gtk_window_present(GTK_WINDOW(app->settings_window));
-        return;
-    }
-    GtkWidget *dlg = gtk_window_new();
-    app->settings_window = dlg;
-    gtk_window_set_title(GTK_WINDOW(dlg), "Settings");
-    gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(app->window));
-    gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
-    gtk_window_set_default_size(GTK_WINDOW(dlg), 420, -1);
-    g_signal_connect(dlg, "destroy", G_CALLBACK(on_settings_closed), app);
-
+static GtkWidget *build_general_page(App *app) {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(box, "settings-box");
 
@@ -2339,19 +2615,148 @@ static void open_settings(App *app) {
     GtkWidget *ads = gtk_switch_new();
     gtk_switch_set_active(GTK_SWITCH(ads), app->settings->block_ads);
     g_signal_connect(ads, "notify::active", G_CALLBACK(on_adblock_switch), app);
-    gtk_box_append(GTK_BOX(box), settings_label_row("Block trackers and ads", "Stops known ad and tracker hosts at the network level.", ads));
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Block trackers and ads", "Stops known ad and tracker hosts at the network level.", ads));
 
     GtkWidget *restore = gtk_switch_new();
     gtk_switch_set_active(GTK_SWITCH(restore), app->settings->restore_session);
     g_signal_connect(restore, "notify::active", G_CALLBACK(on_restore_switch), app);
-    gtk_box_append(GTK_BOX(box), settings_label_row("Restore tabs and spaces", "Bring back the last run's tabs when Search starts.", restore));
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Restore tabs and spaces", "Bring back the last run's tabs when Search starts.", restore));
+    return box;
+}
+
+static GtkWidget *build_keyboard_page(SettingsUi *ui) {
+    App *app = ui->app;
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
+
+    static const char *space_names[] = {
+        "Alt+1–9 for spaces (Ctrl+1–9 for tabs)",
+        "Ctrl+1–9 for spaces (Alt+1–9 for tabs)",
+        NULL,
+    };
+    GtkWidget *space_drop = gtk_drop_down_new_from_strings(space_names);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(space_drop),
+                               shortcuts_space_numbers_on_ctrl(app->shortcuts) ? 1 : 0);
+    g_signal_connect(space_drop, "notify::selected", G_CALLBACK(on_space_numbers_changed), ui);
+    ui->space_drop = space_drop;
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Space number keys", "What the number row jumps to while its modifier is held.",
+                                      space_drop));
+
+    static const char *peek_names[] = {"Shift", "Alt (Option)", "Ctrl", "Super", "Off", NULL};
+    GtkWidget *peek_drop = gtk_drop_down_new_from_strings(peek_names);
+    PeekModifier peek = shortcuts_peek_modifier(app->shortcuts);
+    for (guint i = 0; i < G_N_ELEMENTS(peek_choices); i++) {
+        if (peek_choices[i] == peek) gtk_drop_down_set_selected(GTK_DROP_DOWN(peek_drop), i);
+    }
+    g_signal_connect(peek_drop, "notify::selected", G_CALLBACK(on_peek_changed), ui);
+    ui->peek_drop = peek_drop;
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Link peek modifier", "Hold it over a link to see where it goes.", peek_drop));
+
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Shortcuts",
+        "Click a shortcut to record a new one. Reset puts its default key back. "
+        "Saved in ~/.config/search-linux/shortcuts.ini.",
+        NULL));
+
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 8);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 4);
+    MenuSection last = MENU_NONE;
+    gsize count = shortcuts_specs_count();
+    const ShortcutSpec *specs = shortcuts_specs();
+    int row = 0;
+    for (gsize i = 0; i < count; i++) {
+        const ShortcutSpec *spec = &specs[i];
+        if (spec->section != last) {
+            last = spec->section;
+            GtkWidget *heading = gtk_label_new(shortcuts_section_title(last));
+            gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+            gtk_widget_add_css_class(heading, "heading");
+            gtk_widget_set_margin_top(heading, row == 0 ? 4 : 14);
+            gtk_grid_attach(GTK_GRID(grid), heading, 0, row, 3, 1);
+            row++;
+        }
+        GtkWidget *name = gtk_label_new(spec->title);
+        gtk_label_set_xalign(GTK_LABEL(name), 0.0f);
+        gtk_widget_set_hexpand(name, TRUE);
+        GtkWidget *key_button = gtk_button_new_with_label("None");
+        gtk_widget_add_css_class(key_button, "shortcut-key");
+        g_object_set_data(G_OBJECT(key_button), "shortcut-spec", (gpointer)spec);
+        g_signal_connect(key_button, "clicked", G_CALLBACK(on_shortcut_key_clicked), ui);
+        GtkWidget *reset = gtk_button_new_with_label("Reset");
+        gtk_widget_add_css_class(reset, "shortcut-reset");
+        g_object_set_data(G_OBJECT(reset), "shortcut-spec", (gpointer)spec);
+        g_signal_connect(reset, "clicked", G_CALLBACK(on_shortcut_reset_clicked), ui);
+        ShortcutRow r = {spec, key_button, reset};
+        g_array_append_val(ui->rows, r);
+        gtk_grid_attach(GTK_GRID(grid), name, 0, row, 1, 1);
+        gtk_grid_attach(GTK_GRID(grid), key_button, 1, row, 1, 1);
+        gtk_grid_attach(GTK_GRID(grid), reset, 2, row, 1, 1);
+        row++;
+    }
+    gtk_box_append(GTK_BOX(box), grid);
+
+    GtkWidget *reset_all = gtk_button_new_with_label("Reset All to Defaults");
+    gtk_widget_set_halign(reset_all, GTK_ALIGN_START);
+    gtk_widget_set_margin_top(reset_all, 14);
+    g_signal_connect(reset_all, "clicked", G_CALLBACK(on_shortcuts_reset_all), ui);
+    gtk_box_append(GTK_BOX(box), reset_all);
+
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
+static void open_settings(App *app) {
+    if (app->settings_window) {
+        gtk_window_present(GTK_WINDOW(app->settings_window));
+        return;
+    }
+    GtkWidget *dlg = gtk_window_new();
+    app->settings_window = dlg;
+    gtk_window_set_title(GTK_WINDOW(dlg), "Settings");
+    gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 540, 640);
+    g_signal_connect(dlg, "destroy", G_CALLBACK(on_settings_closed), app);
+
+    SettingsUi *ui = g_new0(SettingsUi, 1);
+    ui->app = app;
+    ui->window = dlg;
+    ui->rows = g_array_new(FALSE, FALSE, sizeof(ShortcutRow));
+    app->settings_ui = ui;
+    g_object_set_data_full(G_OBJECT(dlg), "settings-ui", ui, settings_ui_free);
+
+    GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    GtkWidget *switcher = gtk_stack_switcher_new();
+    GtkWidget *stack = gtk_stack_new();
+    gtk_widget_set_vexpand(stack, TRUE);
+    gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(switcher), GTK_STACK(stack));
+    gtk_widget_set_halign(switcher, GTK_ALIGN_CENTER);
+    gtk_widget_set_margin_top(switcher, 8);
+    gtk_widget_set_margin_bottom(switcher, 4);
+    gtk_box_append(GTK_BOX(outer), switcher);
+
+    gtk_stack_add_titled(GTK_STACK(stack), build_general_page(app), "general", "General");
+    gtk_stack_add_titled(GTK_STACK(stack), build_keyboard_page(ui), "keyboard", "Keyboard & Mouse");
+    gtk_box_append(GTK_BOX(outer), stack);
 
     GtkWidget *close = gtk_button_new_with_label("Close");
     gtk_widget_set_halign(close, GTK_ALIGN_END);
+    gtk_widget_set_margin_top(close, 8);
+    gtk_widget_set_margin_bottom(close, 12);
+    gtk_widget_set_margin_end(close, 12);
     g_signal_connect(close, "clicked", G_CALLBACK(on_settings_close_clicked), app);
-    gtk_box_append(GTK_BOX(box), close);
+    gtk_box_append(GTK_BOX(outer), close);
 
-    gtk_window_set_child(GTK_WINDOW(dlg), box);
+    gtk_window_set_child(GTK_WINDOW(dlg), outer);
+    settings_ui_refresh(ui);
     gtk_window_present(GTK_WINDOW(dlg));
 }
 
@@ -2539,8 +2944,8 @@ static void apply_css_now(Tab *tab) {
     if (host == NULL) return;
     char *css = hides_css_for(tab->app->hides, host);
     g_free(host);
-    if (css == NULL) return;
-    char *quoted = js_quote(css);
+    // An empty sheet takes the rules back out when the last one was removed.
+    char *quoted = js_quote(css ? css : "");
     g_free(css);
     char *js = g_strdup_printf(
         "(function(){var s=document.getElementById('search-hidden-css');"
@@ -2550,6 +2955,134 @@ static void apply_css_now(Tab *tab) {
     g_free(quoted);
     webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), js, -1, NULL, NULL, NULL, NULL, NULL);
     g_free(js);
+}
+
+// ── Hidden on This Site: what the hide picker saved for the page's host ─────
+
+typedef struct {
+    App *app;
+    char *host;
+    GtkWidget *window;
+    GtkWidget *list;
+} HiddenUi;
+
+static void hidden_dialog_fill(HiddenUi *ui);
+static void on_hidden_remove_clicked(GtkButton *button, gpointer data);
+
+static void hidden_dialog_fill(HiddenUi *ui) {
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(ui->list)) != NULL) {
+        gtk_box_remove(GTK_BOX(ui->list), child);
+    }
+    GPtrArray *selectors = hides_list(ui->app->hides, ui->host);
+    if (selectors->len == 0) {
+        GtkWidget *empty = gtk_label_new("Nothing is hidden on this site.");
+        gtk_label_set_xalign(GTK_LABEL(empty), 0.0f);
+        gtk_widget_add_css_class(empty, "hint");
+        gtk_box_append(GTK_BOX(ui->list), empty);
+    }
+    for (guint i = 0; i < selectors->len; i++) {
+        const char *selector = g_ptr_array_index(selectors, i);
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        GtkWidget *name = gtk_label_new(selector);
+        gtk_label_set_xalign(GTK_LABEL(name), 0.0f);
+        gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_END);
+        gtk_label_set_selectable(GTK_LABEL(name), TRUE);
+        gtk_widget_set_hexpand(name, TRUE);
+        GtkWidget *remove = gtk_button_new_with_label("Show Again");
+        g_object_set_data_full(G_OBJECT(remove), "hidden-selector", g_strdup(selector), g_free);
+        g_signal_connect(remove, "clicked", G_CALLBACK(on_hidden_remove_clicked), ui);
+        gtk_box_append(GTK_BOX(row), name);
+        gtk_box_append(GTK_BOX(row), remove);
+        gtk_box_append(GTK_BOX(ui->list), row);
+    }
+    hides_selectors_free(selectors);
+}
+
+static void on_hidden_remove_clicked(GtkButton *button, gpointer data) {
+    HiddenUi *ui = data;
+    const char *selector = g_object_get_data(G_OBJECT(button), "hidden-selector");
+    if (selector == NULL) return;
+    hides_remove(ui->app->hides, ui->host, selector);
+    // Take the rule out of every open tab of that host, live.
+    for (guint i = 0; i < ui->app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(ui->app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            char *host = host_of(tab_url(tab));
+            gboolean same = host != NULL && strcmp(host, ui->host) == 0;
+            g_free(host);
+            if (!same) continue;
+            apply_hide_rules(tab);
+            apply_css_now(tab);
+        }
+    }
+    hidden_dialog_fill(ui);
+}
+
+static void on_hidden_close_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    gtk_window_destroy(GTK_WINDOW(data));
+}
+
+static void on_hidden_closed(GtkWindow *window, gpointer data) {
+    (void)window;
+    HiddenUi *ui = data;
+    g_free(ui->host);
+    g_free(ui);
+}
+
+static void open_hidden_dialog(App *app) {
+    Tab *tab = app->active;
+    if (tab == NULL) return;
+    char *host = host_of(tab_url(tab));
+    if (host == NULL || host[0] == '\0') {
+        g_free(host);
+        return;
+    }
+    HiddenUi *ui = g_new0(HiddenUi, 1);
+    ui->app = app;
+    ui->host = host;
+    GtkWidget *win = gtk_window_new();
+    ui->window = win;
+    gtk_window_set_title(GTK_WINDOW(win), "Hidden on This Site");
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 480, 320);
+    g_signal_connect(win, "destroy", G_CALLBACK(on_hidden_closed), ui);
+
+    GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_add_css_class(box, "settings-box");
+    gtk_widget_set_vexpand(box, TRUE);
+    char *title = g_strdup_printf("Hidden on %s", host);
+    GtkWidget *heading = gtk_label_new(title);
+    g_free(title);
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "heading");
+    gtk_box_append(GTK_BOX(box), heading);
+    GtkWidget *hint = gtk_label_new("Saved in ~/.config/search-linux/hides.ini. "
+                                    "Show Again removes the rule and takes it out of the open pages.");
+    gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+    gtk_widget_add_css_class(hint, "hint");
+    gtk_box_append(GTK_BOX(box), hint);
+    ui->list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_set_margin_top(ui->list, 6);
+    gtk_box_append(GTK_BOX(box), ui->list);
+    gtk_box_append(GTK_BOX(outer), box);
+
+    GtkWidget *close = gtk_button_new_with_label("Close");
+    gtk_widget_set_halign(close, GTK_ALIGN_END);
+    gtk_widget_set_margin_top(close, 8);
+    gtk_widget_set_margin_bottom(close, 12);
+    gtk_widget_set_margin_end(close, 12);
+    g_signal_connect(close, "clicked", G_CALLBACK(on_hidden_close_clicked), win);
+    gtk_box_append(GTK_BOX(outer), close);
+
+    gtk_window_set_child(GTK_WINDOW(win), outer);
+    hidden_dialog_fill(ui);
+    gtk_window_present(GTK_WINDOW(win));
 }
 
 static void on_hide_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
@@ -3056,7 +3589,11 @@ static void menu_fill_context(App *app, MenuContext *ctx) {
     }
     ctx->find_open = find_open(app);
     ctx->closed_tabs = app->closed->len > 0;
+    ctx->space_count = app->spaces->len;
     if (app->active_space != NULL) {
+        guint space_index = 0;
+        if (g_ptr_array_find(app->spaces, app->active_space, &space_index))
+            ctx->space_index = space_index + 1;
         ctx->tab_count = app->active_space->tabs->len;
         if (tab != NULL) {
             guint index = 0;
@@ -3126,6 +3663,59 @@ static void menu_editing_command(App *app, const char *command) {
     webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(app->active->view), command);
 }
 
+// A new window is a second Search process: the app runs G_APPLICATION_NON_UNIQUE,
+// so the copy has its own spaces, session and settings and nothing shared to
+// get out of step.
+static void open_new_window(void) {
+    char *exe = g_file_read_link("/proc/self/exe", NULL);
+    if (exe == NULL) return;
+    char *argv[] = {exe, NULL};
+    GError *error = NULL;
+    if (!g_spawn_async(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, &error)) {
+        g_warning("search: could not open a new window: %s", error->message);
+        g_error_free(error);
+    }
+    g_free(exe);
+}
+
+static void focus_split_pane(App *app, gboolean left) {
+    Tab *tab = app->active;
+    if (tab == NULL || tab->split_id == 0) return;
+    Split *split = split_find(tab->space, tab->split_id);
+    if (split == NULL || split->tabs->len < 2) return;
+    Tab *target = left ? g_ptr_array_index(split->tabs, 0)
+                       : g_ptr_array_index(split->tabs, split->tabs->len - 1);
+    if (target == tab) return;
+    activate_tab(app, target);
+    if (target->view != NULL) gtk_widget_grab_focus(target->view);
+}
+
+static void close_focused_pane(App *app) {
+    Tab *tab = app->active;
+    if (tab == NULL || tab->split_id == 0) return;
+    Split *split = split_find(tab->space, tab->split_id);
+    if (split == NULL || split->tabs->len < 2) return;
+    close_tab(app, tab);
+}
+
+static void on_clipboard_paste_go(GObject *source, GAsyncResult *res, gpointer data) {
+    App *app = data;
+    GError *error = NULL;
+    char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), res, &error);
+    if (text != NULL) {
+        g_strstrip(text);
+        if (text[0] != '\0') app_open_tab(app, text);
+        g_free(text);
+    }
+    if (error != NULL) g_error_free(error);
+}
+
+static void paste_and_go(App *app) {
+    GdkClipboard *clipboard = gtk_widget_get_clipboard(app->window);
+    if (clipboard == NULL) return;
+    gdk_clipboard_read_text_async(clipboard, NULL, on_clipboard_paste_go, app);
+}
+
 static void menu_perform(App *app, const char *id, GVariant *value) {
     if (id == NULL) return;
     gboolean state = value != NULL && g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN)
@@ -3140,6 +3730,8 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
         app_open_tab(app, NULL);
     } else if (strcmp(id, "new-private-tab") == 0) {
         app_open_tab_ex(app, app->active_space, NULL, FALSE, NULL, TRUE, FALSE);
+    } else if (strcmp(id, "new-window") == 0) {
+        open_new_window();
     } else if (strcmp(id, "new-space") == 0) {
         char *name = unique_space_name(app);
         Space *space = add_space_ui(app, name, FALSE);
@@ -3197,6 +3789,12 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
         app->settings->sidebar = state;
         settings_save(app->settings);
         menu_apply_sidebar(app);
+    } else if (strcmp(id, "hide-sidebar") == 0) {
+        app->settings->sidebar = !app->settings->sidebar;
+        settings_save(app->settings);
+        menu_apply_sidebar(app);
+    } else if (strcmp(id, "hidden-on-site") == 0) {
+        open_hidden_dialog(app);
     } else if (strcmp(id, "theme") == 0) {
         app->settings->theme = settings_theme_from_name(text ? text : "system");
         settings_save(app->settings);
@@ -3245,10 +3843,32 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
         cycle_tab(app, 1);
     } else if (strcmp(id, "switch-tab") == 0) {
         open_switcher(app);
+    } else if (strcmp(id, "duplicate-tab") == 0) {
+        if (tab != NULL) {
+            const char *url = tab_url(tab);
+            if (url != NULL) app_open_tab(app, url);
+        }
+    } else if (strcmp(id, "copy-address") == 0) {
+        if (tab != NULL) {
+            const char *url = tab_url(tab);
+            GdkClipboard *clipboard = gtk_widget_get_clipboard(app->window);
+            if (url != NULL && clipboard != NULL) gdk_clipboard_set_text(clipboard, url);
+        }
+    } else if (strcmp(id, "paste-and-go") == 0) {
+        paste_and_go(app);
+    } else if (strcmp(id, "focus-left-pane") == 0) {
+        focus_split_pane(app, TRUE);
+    } else if (strcmp(id, "focus-right-pane") == 0) {
+        focus_split_pane(app, FALSE);
+    } else if (strcmp(id, "close-pane") == 0) {
+        close_focused_pane(app);
     } else if (g_str_has_prefix(id, "goto-tab-") && id[9] >= '1' && id[9] <= '9') {
         guint index = (guint)(id[9] - '1');
         if (app->active_space != NULL && index < app->active_space->tabs->len)
             activate_tab(app, g_ptr_array_index(app->active_space->tabs, index));
+    } else if (g_str_has_prefix(id, "goto-space-") && id[11] >= '1' && id[11] <= '9') {
+        guint index = (guint)(id[11] - '1');
+        if (index < app->spaces->len) switch_space(app, g_ptr_array_index(app->spaces, index));
     } else if (strcmp(id, "bookmark-this-page") == 0) {
         if (tab != NULL && is_web_uri(tab_url(tab))) {
             gboolean have = bookmarks_contains(app->bookmarks, tab_url(tab));
@@ -3337,13 +3957,11 @@ static void menu_register_actions(App *app) {
             g_signal_connect(action, "activate", G_CALLBACK(on_menu_action), app);
         g_action_map_add_action(G_ACTION_MAP(app->window), G_ACTION(action));
         g_object_unref(action);
-        if (it->accel != NULL) {
-            char *full = g_strdup_printf("win.%s", it->action);
-            const char *accels[] = {it->accel, NULL};
-            gtk_application_set_accels_for_action(app->gapp, full, accels);
-            g_free(full);
-        }
     }
+    // The keys the menus show come from the shortcut table, so a key the
+    // person recorded in Settings › Keyboard & Mouse is the one the menu
+    // prints and the one the handler matches.
+    shortcuts_apply_accels(app);
 }
 
 static void menu_toggle(App *app) {
@@ -3434,14 +4052,6 @@ static void on_shortcuts_closed(GtkWindow *window, gpointer data) {
     app->shortcuts_window = NULL;
 }
 
-static const char *shortcuts_heading(MenuSection section) {
-    const char *title = menu_section_title(section);
-    if (title != NULL) return title;
-    if (section == MENU_GOTO_TAB) return "Tabs · Go to Tab";
-    if (section == MENU_TOP) return "Application";
-    return NULL;
-}
-
 static void on_shortcuts_close_clicked(GtkButton *button, gpointer data) {
     (void)button;
     App *app = data;
@@ -3457,7 +4067,7 @@ static void open_shortcuts(App *app) {
     app->shortcuts_window = win;
     gtk_window_set_title(GTK_WINDOW(win), "Keyboard Shortcuts");
     gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(app->window));
-    gtk_window_set_default_size(GTK_WINDOW(win), 400, 560);
+    gtk_window_set_default_size(GTK_WINDOW(win), 460, 600);
     g_signal_connect(win, "destroy", G_CALLBACK(on_shortcuts_closed), app);
 
     GtkWidget *scroll = gtk_scrolled_window_new();
@@ -3465,6 +4075,12 @@ static void open_shortcuts(App *app) {
     gtk_widget_set_vexpand(scroll, TRUE);
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(box, "settings-box");
+    GtkWidget *note = gtk_label_new("Change these, or record new ones, in Settings › Keyboard & Mouse.");
+    gtk_label_set_xalign(GTK_LABEL(note), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(note), TRUE);
+    gtk_widget_add_css_class(note, "hint");
+    gtk_widget_set_margin_bottom(note, 10);
+    gtk_box_append(GTK_BOX(box), note);
     GtkWidget *grid = gtk_grid_new();
     gtk_grid_set_column_spacing(GTK_GRID(grid), 24);
     gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
@@ -3472,32 +4088,26 @@ static void open_shortcuts(App *app) {
 
     int row = 0;
     MenuSection last = MENU_NONE;
-    gsize count = 0;
-    const MenuItem *items = menu_items(&count);
+    gsize count = shortcuts_specs_count();
+    const ShortcutSpec *specs = shortcuts_specs();
     for (gsize i = 0; i < count; i++) {
-        const MenuItem *it = &items[i];
-        if (it->action == NULL || it->accel == NULL || it->kind == MENU_ITEM_SUBMENU) continue;
-        if (it->section != last) {
-            last = it->section;
-            const char *heading = shortcuts_heading(last);
-            if (heading != NULL) {
-                GtkWidget *h = gtk_label_new(heading);
-                gtk_label_set_xalign(GTK_LABEL(h), 0.0f);
-                gtk_widget_add_css_class(h, "heading");
-                gtk_widget_set_margin_top(h, row == 0 ? 0 : 10);
-                gtk_grid_attach(GTK_GRID(grid), h, 0, row, 2, 1);
-                row++;
-            }
+        const ShortcutSpec *spec = &specs[i];
+        if (spec->section != last) {
+            last = spec->section;
+            const char *heading = shortcuts_section_title(last);
+            GtkWidget *h = gtk_label_new(heading);
+            gtk_label_set_xalign(GTK_LABEL(h), 0.0f);
+            gtk_widget_add_css_class(h, "heading");
+            gtk_widget_set_margin_top(h, row == 0 ? 0 : 10);
+            gtk_grid_attach(GTK_GRID(grid), h, 0, row, 2, 1);
+            row++;
         }
-        guint key = 0;
-        GdkModifierType mods = 0;
-        gchar *display = NULL;
-        gtk_accelerator_parse(it->accel, &key, &mods);
-        if (key != 0) display = gtk_accelerator_get_label(key, mods);
-        GtkWidget *name = gtk_label_new(it->label);
+        KeyCombo combo = shortcuts_combo(app->shortcuts, spec);
+        char *display = keycombo_display(combo);
+        GtkWidget *name = gtk_label_new(spec->title);
         gtk_label_set_xalign(GTK_LABEL(name), 0.0f);
         gtk_widget_set_hexpand(name, TRUE);
-        GtkWidget *keys = gtk_label_new(display ? display : it->accel);
+        GtkWidget *keys = gtk_label_new(display);
         gtk_label_set_xalign(GTK_LABEL(keys), 1.0f);
         gtk_widget_add_css_class(keys, "hint");
         g_free(display);
@@ -3527,6 +4137,45 @@ static void on_fullscreen_changed(GObject *window, GParamSpec *spec, gpointer da
 
 // ── keys ────────────────────────────────────────────────────────────────────
 
+// The combo a key event means, read through the same parser shortcuts.ini
+// uses: GDK's keyval names (Left, comma, ISO_Left_Tab, braceleft, …) map to
+// the canonical names, and Shift says nothing about "+" and "-".
+static gboolean shortcut_combo_from_event(guint keyval, GdkModifierType state, KeyCombo *out) {
+    const char *name = gdk_keyval_name(keyval);
+    if (name == NULL) return FALSE;
+    GString *text = g_string_new(NULL);
+    if (state & GDK_CONTROL_MASK) g_string_append(text, "Ctrl+");
+    if (state & GDK_ALT_MASK) g_string_append(text, "Alt+");
+    if (state & GDK_SHIFT_MASK) g_string_append(text, "Shift+");
+    if (state & GDK_SUPER_MASK) g_string_append(text, "Super+");
+    g_string_append(text, name);
+    gboolean ok = keycombo_parse(text->str, out);
+    g_string_free(text, TRUE);
+    return ok;
+}
+
+static gboolean focus_is_text(App *app) {
+    GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(app->window));
+    return focus != NULL && (GTK_IS_EDITABLE(focus) || GTK_IS_TEXT(focus));
+}
+
+// Runs a command the way its menu entry would: a check entry toggles, the
+// others act.
+static void run_shortcut(App *app, const ShortcutSpec *spec) {
+    if (spec == NULL) return;
+    const MenuItem *item = menu_item_find(spec->id);
+    if (item != NULL && item->kind == MENU_ITEM_CHECK) {
+        MenuContext ctx;
+        menu_fill_context(app, &ctx);
+        GVariant *value = g_variant_ref_sink(g_variant_new_boolean(!menu_item_checked(item, &ctx)));
+        menu_perform(app, spec->id, value);
+        g_variant_unref(value);
+    } else {
+        menu_perform(app, spec->id, NULL);
+    }
+    menu_refresh(app);
+}
+
 static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, guint keycode,
                                GdkModifierType state, gpointer data) {
     (void)controller;
@@ -3535,19 +4184,19 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
     gboolean ctrl = (state & GDK_CONTROL_MASK) != 0;
     gboolean alt = (state & GDK_ALT_MASK) != 0;
     gboolean shift = (state & GDK_SHIFT_MASK) != 0;
-    guint lower = gdk_keyval_to_lower(keyval);
+    gboolean super = (state & GDK_SUPER_MASK) != 0;
 
-    if (keyval == GDK_KEY_F10 && !ctrl) {
+    if (keyval == GDK_KEY_F10 && !ctrl && !alt && !super) {
         menu_toggle_from_key(app);
         return TRUE;
     }
     if (keyval == GDK_KEY_Alt_L || keyval == GDK_KEY_Alt_R) {
-        if (!ctrl && !shift) app->alt_alone = TRUE;
+        if (!ctrl && !shift && !super) app->alt_alone = TRUE;
         return FALSE;
     }
     app->alt_alone = FALSE;
 
-    if (!ctrl && !alt) {
+    if (!ctrl && !alt && !super) {
         if (keyval == GDK_KEY_Escape) {
             if (switcher_open(app)) {
                 close_switcher(app);
@@ -3573,103 +4222,39 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
             return TRUE;
         }
     }
-    if (alt && !ctrl) {
-        if (keyval == GDK_KEY_Left && app->active) {
-            webkit_web_view_go_back(WEBKIT_WEB_VIEW(app->active->view));
-            return TRUE;
-        }
-        if (keyval == GDK_KEY_Right && app->active) {
-            webkit_web_view_go_forward(WEBKIT_WEB_VIEW(app->active->view));
-            return TRUE;
-        }
-        return FALSE;
-    }
-    if (!ctrl || alt) return FALSE;
 
-    switch (lower) {
-    case GDK_KEY_t:
-        if (shift) reopen_closed_tab(app);
-        else app_open_tab(app, NULL);
-        return TRUE;
-    case GDK_KEY_w:
-        if (app->active) close_tab(app, app->active);
-        return TRUE;
-    case GDK_KEY_l:
-        if (app->active) {
-            const char *uri = webkit_web_view_get_uri(WEBKIT_WEB_VIEW(app->active->view));
-            gtk_editable_set_text(GTK_EDITABLE(app->entry), uri ? uri : "");
-            show_entry(app, FALSE);
-        }
-        return TRUE;
-    case GDK_KEY_r:
-        if (shift) toggle_reader(app);
-        else if (app->active) webkit_web_view_reload(WEBKIT_WEB_VIEW(app->active->view));
-        return TRUE;
-    case GDK_KEY_f:
-        open_find(app);
-        return TRUE;
-    case GDK_KEY_k:
-        open_switcher(app);
-        return TRUE;
-    case GDK_KEY_d:
-        toggle_bookmark(app);
-        return TRUE;
-    case GDK_KEY_y:
-        toggle_panel(app, PANEL_HISTORY);
-        return TRUE;
-    case GDK_KEY_j:
-        toggle_panel(app, PANEL_DOWNLOADS);
-        return TRUE;
-    case GDK_KEY_b:
-        if (shift) toggle_panel(app, PANEL_BOOKMARKS);
-        return TRUE;
-    case GDK_KEY_h:
-        if (shift) start_hide_picker(app);
-        return TRUE;
-    case GDK_KEY_i:
-        if (shift) start_bookmark_import(app);
-        return TRUE;
-    case GDK_KEY_comma:
-        open_settings(app);
-        return TRUE;
-    case GDK_KEY_q:
-        g_application_quit(G_APPLICATION(app->gapp));
-        return TRUE;
-    case GDK_KEY_plus:
-    case GDK_KEY_equal:
-    case GDK_KEY_KP_Add:
-        if (app->active) apply_zoom(app, app->active->zoom * 1.1);
-        return TRUE;
-    case GDK_KEY_minus:
-    case GDK_KEY_underscore:
-    case GDK_KEY_KP_Subtract:
-        if (app->active) apply_zoom(app, app->active->zoom / 1.1);
-        return TRUE;
-    case GDK_KEY_0:
-    case GDK_KEY_KP_0:
-        apply_zoom(app, 1.0);
-        return TRUE;
-    case GDK_KEY_Tab:
-    case GDK_KEY_ISO_Left_Tab:
-        if (app->active_space && app->active_space->tabs->len > 1) {
-            Space *space = app->active_space;
-            guint index = 0;
-            g_ptr_array_find(space->tabs, app->active, &index);
-            guint next;
-            if (shift) next = (index + space->tabs->len - 1) % space->tabs->len;
-            else next = (index + 1) % space->tabs->len;
-            activate_tab(app, g_ptr_array_index(space->tabs, next));
-        }
-        return TRUE;
-    default:
-        if (lower >= GDK_KEY_1 && lower <= GDK_KEY_9 && app->active_space) {
-            guint index = lower - GDK_KEY_1;
-            if (index < app->active_space->tabs->len)
-                activate_tab(app, g_ptr_array_index(app->active_space->tabs, index));
+    // Every command key comes from the shortcut table — the same table the
+    // menus print and Settings › Keyboard & Mouse edits.
+    KeyCombo combo;
+    if (shortcut_combo_from_event(keyval, state, &combo)) {
+        const ShortcutSpec *spec = shortcuts_lookup(app->shortcuts, combo);
+        if (spec != NULL) {
+            // Cut, Copy, Paste … stay with the field while the caret is in one.
+            if (spec->role == SHORTCUT_ROLE_TEXT_EDIT && focus_is_text(app)) return FALSE;
+            run_shortcut(app, spec);
             return TRUE;
         }
-        return FALSE;
+        // Fixed aliases beside the table, used only while no command holds the
+        // combo: Mac's ⌥←/→ and ⌃Tab, which were here before the table.
+        if (!ctrl && alt && !super && !shift) {
+            if (keyval == GDK_KEY_Left) {
+                menu_perform(app, "back", NULL);
+                menu_refresh(app);
+                return TRUE;
+            }
+            if (keyval == GDK_KEY_Right) {
+                menu_perform(app, "forward", NULL);
+                menu_refresh(app);
+                return TRUE;
+            }
+        }
+        if (ctrl && !alt && !super && (keyval == GDK_KEY_Tab || keyval == GDK_KEY_ISO_Left_Tab)) {
+            menu_perform(app, shift ? "previous-tab" : "switch-tab", NULL);
+            menu_refresh(app);
+            return TRUE;
+        }
     }
+    return FALSE;
 }
 
 // Alt pressed and released on its own opens the menu; any other key in
@@ -3781,6 +4366,9 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     path = config_path("zooms.ini");
     app->zooms = zoom_open(path);
     g_free(path);
+    path = config_path("shortcuts.ini");
+    app->shortcuts = shortcuts_open(path);
+    g_free(path);
 
     GBytes *reader = g_resources_lookup_data("/app/search/reader.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
     if (reader) {
@@ -3795,6 +4383,13 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
         const char *data_js = g_bytes_get_data(login, &size);
         app->login_js = g_strndup(data_js, size);
         g_bytes_unref(login);
+    }
+    GBytes *peek = g_resources_lookup_data("/app/search/peek.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+    if (peek) {
+        gsize size = 0;
+        const char *data_js = g_bytes_get_data(peek, &size);
+        app->peek_js = g_strndup(data_js, size);
+        g_bytes_unref(peek);
     }
     app->secrets = secrets_new();
 

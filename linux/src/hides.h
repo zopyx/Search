@@ -20,4 +20,12 @@ guint hides_count(Hides *hides);
 // !important; }\n" for each selector, or NULL when the host has none.
 char *hides_css_for(Hides *hides, const char *host);
 
+// The selectors hidden for a host, in the order they were added (char*, free
+// with hides_selectors_free()).
+GPtrArray *hides_list(const Hides *hides, const char *host);
+void hides_selectors_free(GPtrArray *selectors);
+
+// Removes a selector for a host. FALSE when it was not there.
+gboolean hides_remove(Hides *hides, const char *host, const char *selector);
+
 #endif

@@ -46,6 +46,27 @@ int main(void) {
     g_free(css2);
     hides_free(again);
 
+    // What the hide picker saved, listed and removed again for "Hidden on This Site".
+    Hides *list = hides_open(path);
+    GPtrArray *selectors = hides_list(list, "example.com");
+    EXPECT(selectors->len == 2, "two selectors listed");
+    EXPECT(selectors->len == 2 && strcmp(g_ptr_array_index(selectors, 0), ".cookie-banner") == 0,
+           "selectors keep their order");
+    hides_selectors_free(selectors);
+    EXPECT(hides_list(list, "nowhere.test")->len == 0, "nothing listed for another host");
+    EXPECT(!hides_remove(list, "example.com", ".not-there"), "unknown selector not removed");
+    EXPECT(hides_remove(list, "example.com", ".cookie-banner"), "selector removed");
+    EXPECT(hides_count(list) == 2, "one selector gone");
+    char *css3 = hides_css_for(list, "example.com");
+    EXPECT(css3 != NULL && strstr(css3, ".cookie-banner") == NULL, "removed rule gone from css");
+    EXPECT(css3 != NULL && strstr(css3, "#sidebar") != NULL, "other rule stays");
+    g_free(css3);
+    hides_free(list);
+
+    Hides *after = hides_open(path);
+    EXPECT(hides_count(after) == 2, "removal saved");
+    hides_free(after);
+
     g_remove(path);
     g_rmdir(dir);
     g_free(path);

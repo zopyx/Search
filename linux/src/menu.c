@@ -6,6 +6,7 @@ static const MenuItem menu_table[] = {
     // ── File ────────────────────────────────────────────────────────────
     { MENU_FILE, "new-tab", "New Tab", "<Control>t", MENU_ITEM_ACTION, NULL },
     { MENU_FILE, "new-private-tab", "New Private Tab", "<Control><Shift>n", MENU_ITEM_ACTION, NULL },
+    { MENU_FILE, "new-window", "New Window", "<Control>n", MENU_ITEM_ACTION, NULL },
     { MENU_FILE, "new-space", "New Space", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_FILE, "reopen-tab", "Reopen Closed Tab", "<Control><Shift>t", MENU_ITEM_ACTION, NULL },
     { MENU_FILE, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
@@ -25,7 +26,7 @@ static const MenuItem menu_table[] = {
     { MENU_EDIT, "cut", "Cut", "<Control>x", MENU_ITEM_ACTION, NULL },
     { MENU_EDIT, "copy", "Copy", "<Control>c", MENU_ITEM_ACTION, NULL },
     { MENU_EDIT, "paste", "Paste", "<Control>v", MENU_ITEM_ACTION, NULL },
-    { MENU_EDIT, "paste-match", "Paste and Match Style", "<Control><Shift>v", MENU_ITEM_ACTION, NULL },
+    { MENU_EDIT, "paste-match", "Paste and Match Style", "<Control><Alt><Shift>v", MENU_ITEM_ACTION, NULL },
     { MENU_EDIT, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_EDIT, "select-all", "Select All", "<Control>a", MENU_ITEM_ACTION, NULL },
     { MENU_EDIT, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
@@ -35,6 +36,7 @@ static const MenuItem menu_table[] = {
 
     // ── View ────────────────────────────────────────────────────────────
     { MENU_VIEW, "show-sidebar", "Show Sidebar", "<Control><Shift>s", MENU_ITEM_CHECK, NULL },
+    { MENU_VIEW, "hide-sidebar", "Hide Sidebar", "<Control>s", MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_VIEW, NULL, "Appearance", NULL, MENU_ITEM_SUBMENU, "appearance" },
     { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
@@ -46,6 +48,7 @@ static const MenuItem menu_table[] = {
     { MENU_VIEW, "reload-origin", "Reload Page From Origin", "<Control><Alt>r", MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, "reader", "Reading Mode", "<Control><Shift>r", MENU_ITEM_CHECK, NULL },
     { MENU_VIEW, "hide-elements", "Hide Elements…", "<Control><Shift>h", MENU_ITEM_ACTION, NULL },
+    { MENU_VIEW, "hidden-on-site", "Hidden on This Site…", "<Control><Shift>u", MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_VIEW, "full-screen", "Full Screen", "F11", MENU_ITEM_CHECK, NULL },
     { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
@@ -60,11 +63,20 @@ static const MenuItem menu_table[] = {
     { MENU_TABS, "split-view", "Open in Split View", "<Control><Alt>n", MENU_ITEM_ACTION, NULL },
     { MENU_TABS, "separate-split", "Separate Split Tabs", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_TABS, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
-    { MENU_TABS, "previous-tab", "Previous Tab", "<Control><Shift>Tab", MENU_ITEM_ACTION, NULL },
-    { MENU_TABS, "next-tab", "Next Tab", "<Control>Tab", MENU_ITEM_ACTION, NULL },
+    { MENU_TABS, "previous-tab", "Previous Tab", "<Control><Shift>bracketleft", MENU_ITEM_ACTION, NULL },
+    { MENU_TABS, "next-tab", "Next Tab", "<Control><Shift>bracketright", MENU_ITEM_ACTION, NULL },
     { MENU_TABS, "switch-tab", "Switch to Tab…", "<Control>k", MENU_ITEM_ACTION, NULL },
     { MENU_TABS, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
+    { MENU_TABS, "duplicate-tab", "Duplicate Tab", "<Control><Shift>d", MENU_ITEM_ACTION, NULL },
+    { MENU_TABS, "copy-address", "Copy Address", "<Control><Shift>c", MENU_ITEM_ACTION, NULL },
+    { MENU_TABS, "paste-and-go", "Paste and Go", "<Control><Shift>v", MENU_ITEM_ACTION, NULL },
+    { MENU_TABS, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
+    { MENU_TABS, "focus-left-pane", "Focus Left Pane", "<Control><Alt>Left", MENU_ITEM_ACTION, NULL },
+    { MENU_TABS, "focus-right-pane", "Focus Right Pane", "<Control><Alt>Right", MENU_ITEM_ACTION, NULL },
+    { MENU_TABS, "close-pane", "Close Focused Pane", "<Control><Alt>w", MENU_ITEM_ACTION, NULL },
+    { MENU_TABS, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_TABS, NULL, "Go to Tab", NULL, MENU_ITEM_SUBMENU, "goto-tab" },
+    { MENU_TABS, NULL, "Go to Space", NULL, MENU_ITEM_SUBMENU, "goto-space" },
 
     { MENU_GOTO_TAB, "goto-tab-1", "Tab 1", "<Control>1", MENU_ITEM_ACTION, NULL },
     { MENU_GOTO_TAB, "goto-tab-2", "Tab 2", "<Control>2", MENU_ITEM_ACTION, NULL },
@@ -76,13 +88,23 @@ static const MenuItem menu_table[] = {
     { MENU_GOTO_TAB, "goto-tab-8", "Tab 8", "<Control>8", MENU_ITEM_ACTION, NULL },
     { MENU_GOTO_TAB, "goto-tab-9", "Tab 9", "<Control>9", MENU_ITEM_ACTION, NULL },
 
+    { MENU_GOTO_SPACE, "goto-space-1", "Space 1", "<Alt>1", MENU_ITEM_ACTION, NULL },
+    { MENU_GOTO_SPACE, "goto-space-2", "Space 2", "<Alt>2", MENU_ITEM_ACTION, NULL },
+    { MENU_GOTO_SPACE, "goto-space-3", "Space 3", "<Alt>3", MENU_ITEM_ACTION, NULL },
+    { MENU_GOTO_SPACE, "goto-space-4", "Space 4", "<Alt>4", MENU_ITEM_ACTION, NULL },
+    { MENU_GOTO_SPACE, "goto-space-5", "Space 5", "<Alt>5", MENU_ITEM_ACTION, NULL },
+    { MENU_GOTO_SPACE, "goto-space-6", "Space 6", "<Alt>6", MENU_ITEM_ACTION, NULL },
+    { MENU_GOTO_SPACE, "goto-space-7", "Space 7", "<Alt>7", MENU_ITEM_ACTION, NULL },
+    { MENU_GOTO_SPACE, "goto-space-8", "Space 8", "<Alt>8", MENU_ITEM_ACTION, NULL },
+    { MENU_GOTO_SPACE, "goto-space-9", "Space 9", "<Alt>9", MENU_ITEM_ACTION, NULL },
+
     // ── Bookmarks ───────────────────────────────────────────────────────
     { MENU_BOOKMARKS, "bookmark-this-page", "Bookmark This Page", "<Control>d", MENU_ITEM_CHECK, NULL },
     { MENU_BOOKMARKS, "show-bookmarks", "Show Bookmarks", "<Control><Shift>b", MENU_ITEM_CHECK, NULL },
 
     // ── History ─────────────────────────────────────────────────────────
-    { MENU_HISTORY, "back", "Back", "<Alt>Left", MENU_ITEM_ACTION, NULL },
-    { MENU_HISTORY, "forward", "Forward", "<Alt>Right", MENU_ITEM_ACTION, NULL },
+    { MENU_HISTORY, "back", "Back", "<Control>bracketleft", MENU_ITEM_ACTION, NULL },
+    { MENU_HISTORY, "forward", "Forward", "<Control>bracketright", MENU_ITEM_ACTION, NULL },
     { MENU_HISTORY, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_HISTORY, "show-history", "Show History", "<Control>y", MENU_ITEM_CHECK, NULL },
     { MENU_HISTORY, "show-downloads", "Show Downloads", "<Control>j", MENU_ITEM_CHECK, NULL },
@@ -143,24 +165,36 @@ static gboolean tab_number(const char *action) {
     return FALSE;
 }
 
+static gboolean space_number(const char *action) {
+    // "goto-space-N" -> N (1..9)
+    if (g_str_has_prefix(action, "goto-space-") && action[11] >= '1' && action[11] <= '9' &&
+        action[12] == '\0')
+        return TRUE;
+    return FALSE;
+}
+
 gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
     if (item == NULL || ctx == NULL || item->action == NULL) return FALSE;
     const char *a = item->action;
-    if (strcmp(a, "new-tab") == 0 || strcmp(a, "new-private-tab") == 0 || strcmp(a, "new-space") == 0 ||
-        strcmp(a, "open-file") == 0 || strcmp(a, "import-bookmarks") == 0 || strcmp(a, "close-window") == 0 ||
-        strcmp(a, "show-sidebar") == 0 || strcmp(a, "full-screen") == 0 || strcmp(a, "block-ads") == 0 ||
-        strcmp(a, "restore-session") == 0 || strcmp(a, "show-bookmarks") == 0 ||
-        strcmp(a, "show-history") == 0 || strcmp(a, "show-downloads") == 0 ||
+    if (strcmp(a, "new-tab") == 0 || strcmp(a, "new-private-tab") == 0 || strcmp(a, "new-window") == 0 ||
+        strcmp(a, "new-space") == 0 || strcmp(a, "open-file") == 0 || strcmp(a, "import-bookmarks") == 0 ||
+        strcmp(a, "close-window") == 0 || strcmp(a, "show-sidebar") == 0 || strcmp(a, "hide-sidebar") == 0 ||
+        strcmp(a, "full-screen") == 0 || strcmp(a, "block-ads") == 0 || strcmp(a, "restore-session") == 0 ||
+        strcmp(a, "show-bookmarks") == 0 || strcmp(a, "show-history") == 0 ||
+        strcmp(a, "show-downloads") == 0 || strcmp(a, "paste-and-go") == 0 ||
         strcmp(a, "minimize") == 0 || strcmp(a, "zoom-window") == 0 ||
         strcmp(a, "shortcuts") == 0 || strcmp(a, "about") == 0 || strcmp(a, "settings") == 0 ||
         strcmp(a, "quit") == 0)
         return TRUE;
     if (strcmp(a, "reopen-tab") == 0) return ctx->closed_tabs;
-    if (strcmp(a, "open-address") == 0 || strcmp(a, "close-tab") == 0) return ctx->has_tab;
+    if (strcmp(a, "open-address") == 0 || strcmp(a, "close-tab") == 0 || strcmp(a, "duplicate-tab") == 0 ||
+        strcmp(a, "copy-address") == 0)
+        return ctx->has_tab;
     if (strcmp(a, "print") == 0 || strcmp(a, "undo") == 0 || strcmp(a, "redo") == 0 ||
         strcmp(a, "cut") == 0 || strcmp(a, "copy") == 0 || strcmp(a, "paste") == 0 ||
         strcmp(a, "paste-match") == 0 || strcmp(a, "select-all") == 0 || strcmp(a, "find") == 0 ||
-        strcmp(a, "reader") == 0 || strcmp(a, "hide-elements") == 0 || strcmp(a, "bookmark-this-page") == 0)
+        strcmp(a, "reader") == 0 || strcmp(a, "hide-elements") == 0 || strcmp(a, "hidden-on-site") == 0 ||
+        strcmp(a, "bookmark-this-page") == 0)
         return is_web(ctx);
     if (strcmp(a, "find-next") == 0 || strcmp(a, "find-previous") == 0) return is_web(ctx) && ctx->find_open;
     if (strcmp(a, "zoom-in") == 0 || strcmp(a, "zoom-out") == 0 || strcmp(a, "actual-size") == 0 ||
@@ -169,9 +203,13 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
     if (strcmp(a, "reload-origin") == 0) return is_web(ctx);
     if (strcmp(a, "split-view") == 0) return ctx->tab_count >= 2;
     if (strcmp(a, "separate-split") == 0) return ctx->in_split;
+    if (strcmp(a, "focus-left-pane") == 0 || strcmp(a, "focus-right-pane") == 0 ||
+        strcmp(a, "close-pane") == 0)
+        return ctx->in_split;
     if (strcmp(a, "previous-tab") == 0 || strcmp(a, "next-tab") == 0) return ctx->tab_count > 1;
     if (strcmp(a, "switch-tab") == 0) return ctx->tab_count > 0;
     if (tab_number(a)) return (guint)(a[9] - '0') <= ctx->tab_count;
+    if (space_number(a)) return (guint)(a[11] - '0') <= ctx->space_count;
     if (strcmp(a, "back") == 0) return ctx->has_tab && ctx->can_back;
     if (strcmp(a, "forward") == 0) return ctx->has_tab && ctx->can_forward;
     if (strcmp(a, "theme") == 0) return TRUE;
@@ -200,6 +238,7 @@ gboolean menu_item_checked(const MenuItem *item, const MenuContext *ctx) {
 static MenuSection submenu_section(const char *target) {
     if (g_strcmp0(target, "appearance") == 0) return MENU_APPEARANCE;
     if (g_strcmp0(target, "goto-tab") == 0) return MENU_GOTO_TAB;
+    if (g_strcmp0(target, "goto-space") == 0) return MENU_GOTO_SPACE;
     return MENU_NONE;
 }
 

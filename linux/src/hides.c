@@ -128,3 +128,34 @@ char *hides_css_for(Hides *hides, const char *host) {
     }
     return g_string_free(css, FALSE);
 }
+
+GPtrArray *hides_list(const Hides *hides, const char *host) {
+    GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
+    if (hides == NULL || host == NULL) return out;
+    HostRules *h = host_find((Hides *)hides, host, FALSE);
+    if (h == NULL) return out;
+    for (guint i = 0; i < h->selectors->len; i++) {
+        g_ptr_array_add(out, g_strdup(g_ptr_array_index(h->selectors, i)));
+    }
+    return out;
+}
+
+void hides_selectors_free(GPtrArray *selectors) {
+    if (selectors != NULL) g_ptr_array_unref(selectors);
+}
+
+gboolean hides_remove(Hides *hides, const char *host, const char *selector) {
+    if (hides == NULL || host == NULL || host[0] == '\0' || selector == NULL ||
+        selector[0] == '\0')
+        return FALSE;
+    HostRules *h = host_find(hides, host, FALSE);
+    if (h == NULL) return FALSE;
+    for (guint i = 0; i < h->selectors->len; i++) {
+        if (strcmp(g_ptr_array_index(h->selectors, i), selector) == 0) {
+            g_ptr_array_remove_index(h->selectors, i);
+            save(hides);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}

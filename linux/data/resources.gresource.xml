@@ -6,5 +6,6 @@
     <file>trackers.json</file>
     <file>hide-picker.js</file>
     <file>login.js</file>
+    <file>peek.js</file>
   </gresource>
 </gresources>

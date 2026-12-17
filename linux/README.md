@@ -82,9 +82,28 @@ so the frame is rebuilt in GTK.
   in a small dialog before the page gets them.
 - **Addresses on the command line**: `./search heise.de spiegel.de` opens them
   as tabs (also how a link from another program gets here).
-- **Settings** (`Ctrl+,`): search engine (Google, DuckDuckGo, Bing, Ecosia,
-  Startpage, Kagi, Brave, Qwant), theme (system/light/dark), ad blocking,
-  session restore, proxy (empty follows the desktop's own).
+- **Settings** (`Ctrl+,`), two pages: *General* — search engine (Google,
+  DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
+  (system/light/dark), ad blocking, session restore, proxy (empty follows the
+  desktop's own); *Keyboard & Mouse* — the **Shortcuts** editor (see below),
+  the **space number keys** option and the **link peek modifier**.
+- **Keyboard shortcuts** (`src/shortcuts.c`): every default of the Mac app,
+  mapped to Linux (`⌘` → `Ctrl`, `⌥` → `Alt`), shown in the menus and listed
+  under Help › Keyboard Shortcuts. Settings › Keyboard & Mouse › Shortcuts
+  lists every command with its key: click a key and press the new combo
+  (conflicts are refused with the command that has it, Backspace clears it,
+  Esc cancels); Reset and Reset All to Defaults put the defaults back. Only
+  changes are saved, in `~/.config/search-linux/shortcuts.ini` (`[shortcuts]`
+  `new-tab=Ctrl+Shift+Y`, `close-tab=none` for a cleared key; `[general]`
+  `peek-modifier=` and `space-numbers-on-ctrl=`). The menu entries print the
+  key in force and the handler matches the same table, so a recorded key
+  works at once.
+- **Space number keys**: `Alt+1`…`Alt+9` jump to spaces and `Ctrl+1`…`Ctrl+9`
+  to tabs; the option swaps the two (`Ctrl+1–9` for spaces, `Alt+1–9` for
+  tabs), as the Mac's Spaces switch does.
+- **Link peek**: hold the configured modifier (Shift by default; Alt, Ctrl,
+  Super or Off) over a link and a small badge shows where it goes
+  (`data/peek.js`).
 - **Passwords in the keyring** (libsecret / Secret Service, system keyring):
   clicking into a login form shows a small "Sign in as" bar with saved
   accounts for the site; picking one fills the form (through the page's own
@@ -96,31 +115,51 @@ so the frame is rebuilt in GTK.
 
 ## Keys
 
+Every shortcut below is a default of the Mac app (`Sources/Search/Shortcuts.swift`),
+mapped to Linux: `⌘` → `Ctrl`, `⌥` → `Alt`. All of them are editable in
+Settings › Keyboard & Mouse › Shortcuts (stored in
+`~/.config/search-linux/shortcuts.ini`); the menus print whatever key is in force.
+
 | Key | Does |
 |---|---|
-| `Ctrl+T` / `Ctrl+Shift+T` | New tab / reopen closed tab |
+| `Ctrl+N` / `Ctrl+T` | New window / new tab |
 | `Ctrl+Shift+N` | New private tab |
-| `Ctrl+W` | Close tab |
+| `Ctrl+Shift+T` | Reopen closed tab |
+| `Ctrl+W` / `Ctrl+Shift+W` | Close tab / close window |
 | `Ctrl+L` | Edit the address (Enter goes, Esc closes the field) |
 | `Ctrl+O` | Open a local file in a new tab |
-| `Ctrl+R` / `Ctrl+Shift+R` | Reload / reader mode |
-| `Ctrl+Alt+R` | Reload from origin |
-| `Alt+←` / `Alt+→` | Back / forward |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
-| `Ctrl+1` … `Ctrl+9` | Switch to tab |
-| `Ctrl+K` | Tab switcher |
+| `Ctrl+R` / `Ctrl+Alt+R` / `Ctrl+Shift+R` | Reload / reload from origin / reader mode |
+| `Ctrl+[` / `Ctrl+]` | Back / forward (`Alt+←` / `Alt+→` stay as aliases) |
+| `Ctrl+Shift+[` / `Ctrl+Shift+]` | Previous / next tab (`Ctrl+Shift+Tab` stays as alias) |
+| `Ctrl+Tab` | Tab switcher (`Ctrl+K` opens the filterable switcher too) |
+| `Alt+1` … `Alt+9` | Jump to space (see Space number keys; `Ctrl+1–9` with the option) |
+| `Ctrl+1` … `Ctrl+9` | Jump to tab (see Space number keys; `Alt+1–9` with the option) |
+| `Ctrl+Shift+D` | Duplicate tab |
+| `Ctrl+Shift+C` | Copy address |
+| `Ctrl+Shift+V` | Paste and go |
+| `Ctrl+Alt+W` | Close the focused pane of a split view |
+| `Ctrl+Alt+←` / `Ctrl+Alt+→` | Focus the left / right pane |
 | `Ctrl+F` / `Ctrl+G` / `Ctrl+Shift+G` | Find in page / next / previous |
 | `Ctrl+D` | Bookmark the page |
 | `Ctrl+Shift+B` / `Ctrl+Y` / `Ctrl+J` | Bookmarks / history / downloads panel |
 | `Ctrl+Shift+H` | Hide an element on this site for good (click it, Esc cancels) |
+| `Ctrl+Shift+U` | Hidden on This Site… — list what is hidden here, Show Again |
 | `Ctrl+Shift+I` | Import bookmarks from an HTML export |
+| `Ctrl+S` / `Ctrl+Shift+S` | Hide the sidebar / show the sidebar |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
-| `Ctrl+Shift+S` | Show or hide the sidebar |
 | `Ctrl+Alt+N` | Open the active tab in split view |
+| `Ctrl+P` | Print |
 | `F10` / `Alt` | Open the main menu |
 | `F11` | Full screen |
 | `Ctrl+,` | Settings |
 | `Ctrl+Q` | Quit |
+
+The Edit entries (`Ctrl+Z/X/C/V/A`, `Ctrl+Shift+Z`, `Ctrl+Alt+Shift+V` for
+paste-and-match-style) stand aside while the caret is in a text field, as in
+the Mac app. The Mac's `⇧⌘P` (float video), `⌥⌘L` (passwords window) and
+`⌘D` duplicate-tab has no Linux counterpart yet — floating video and the
+passwords window are still to port, and Duplicate Tab here is
+`Ctrl+Shift+D` because `Ctrl+D` bookmarks the page.
 
 ## Building
 
@@ -158,6 +197,7 @@ WebKit libraries to the helpers.
 | `src/history.c` | History file, JSON-lines, suggestions |
 | `src/bookmarks.c` | Bookmarks key file |
 | `src/settings.c` | Settings key file, search engines (`Engine.swift`) |
+| `src/shortcuts.c` | Shortcut table (defaults from the menu), combo parser, conflicts, `shortcuts.ini` |
 | `src/session.c` | Session model: spaces, tabs, pins, closed tabs |
 | `src/hides.c` | Per-host hidden-element rules |
 | `src/importer.c` | Bookmarks HTML export parser |
@@ -166,6 +206,7 @@ WebKit libraries to the helpers.
 | `src/internal.c` | `search://` pages as HTML |
 | `src/zoom.c` | Zoom levels remembered per site |
 | `data/hide-picker.js` | Element picker for "hide for good" |
+| `data/peek.js` | Link peek badge under the configured modifier |
 | `data/style.css` | Colours and spacing (`Design.swift`) |
 | `data/reader.js` | Reader mode extraction |
 | `data/trackers.json` | Tracker/ad blocking list |
