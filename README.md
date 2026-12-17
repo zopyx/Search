@@ -19,6 +19,72 @@ This fork also carries a native **Linux port** of Search in [`linux/`](linux/) �
 - **Build:** `make -C linux` and run `./linux/search`; tests: `make -C linux test`. See [`linux/README.md`](linux/README.md) for the full feature list, shortcuts, configuration paths, and how to build WebKitGTK 2.54.5 from source.
 - **Parity:** browser features are ported progressively (tabs/spaces/pins/split view, bookmarks bar and folders, history/downloads, reader, site card, passwords/autofill, privacy & ad-block lists, live suggestions, DevTools/Inspect Element everywhere, Google page translation, themes, profiles, multiple windows, Markdown/archives, …). macOS-only services are not available: iCloud sync, Handoff, Messages verification codes, Apple Passwords/Keychain, Passkeys/WebAuthn (WebKitGTK has no public WebAuthn API), Chrome extensions and the Sparkle/Office Commun auto-updater are still on the to-do list.
 
+#### Feature parity: macOS vs. Linux
+
+Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in progress, see branch) · ➖ macOS-only / not available on Linux.
+
+| Feature | macOS (Search) | Linux port | Notes |
+|---|---|---|---|
+| Main menu bar (File/Edit/View/Tabs/Bookmarks/History/Window/Help) | ✅ native menu bar | ✅ | `GtkPopoverMenu`/`GMenu`, `☰` button, `F10`/Alt; entries enable/tick from context |
+| Keyboard shortcuts + editor | ✅ full macOS key map, Settings editor | ✅ | Mac defaults mapped to Ctrl/Alt, editable in Settings › Keyboard & Mouse › Shortcuts |
+| One-field address bar / omnibox | ✅ history completion, engine suggestions | ✅ | History/books/suggestions completion, IDN, email-typo, fuzzy, clean links, `@keyword`, commands |
+| Tabs, Spaces, pins, session restore | ✅ | ✅ | Lazy restore, spaces, pins, closed tabs, drag reorder, duplicate/mute |
+| Private tabs | ✅ dedicated cookie jar, nothing kept | ✅ | Ephemeral `WebKitNetworkSession`, Ctrl+Shift+N, excluded from history/session/passwords |
+| Split View (up to 4 panes) | ✅ drag dividers, focus outline, shortcuts | ✅ | Draggable `GtkPaned` dividers, focus outline, Ctrl+Alt+N/Shift+N, Ctrl+Alt+←/→, pane size in session |
+| Tab groups | ✅ groups, headers, rename/delete | ✅ | Group header/collapse, New/Move/Leave Group, persisted |
+| Tab memory / Keep Site Awake | ✅ | ✅ | Sleep after idle/limit, restore URL+scroll+history; per-tab/pin Keep Awake |
+| Peek / hover tab previews | ✅ | ✅ | Delayed WebKit snapshot popover on tab rows (pins: tooltip/folder only) |
+| Unread badges, tab offers | ✅ | 🟡 | Unread dot/count implemented; tab offers not ported |
+| Pinned folders / live folders | ✅ | ✅ | Named pin folders, collapsible headers, Keep Awake persisted |
+| Sidebar layouts / tabs across the top / icons only | ✅ | ✅ | Layout sidebar/top, compact icons-only strip, configurable buttons; top layout hides sidebar |
+| What's playing | ✅ | ✅ | JS media bridge: Play/Pause/Mute/go to tab in sidebar foot |
+| Bookmarks bar + folders + manager | ✅ | ✅ | Bar (titles/icons), folders, context menus, manager, HTML/INI export/import; ordering via ↑/↓ (no drag) |
+| Bookmarks import from browsers | ✅ Chrome/Arc/Firefox/Zen/Safari etc. | 🟡 | Netscape HTML + folders; broader formats in import card |
+| History panel / cleanup / export | ✅ searchable, export, clear | ✅ | Delete entry/host/all, HTML/JSON export, time-range clear |
+| Downloads panel | ✅ speed, ask-save, duplicate warn, open/show, screenshots | ✅ | Speed, cancel/resume/retry, open/show/remove, duplicate warn, save dialogs; screenshot list missing |
+| Site card / per-site settings | ✅ | ✅ | ⓘ button/View › Site Settings: per-site adblock, permissions, hide rules, clear site data |
+| Site permissions management | ✅ | ✅ | Camera/mic/notifications remembered per host; geolocation uses generic dialog |
+| Passwords: save/fill keyring | ✅ macOS Keychain/Apple Passwords | ✅ | libsecret Secret Service, click-only “Sign in as”, save dialog, keyring store |
+| Passwords: manager/import/generator | ✅ Chrome/Arc/… import, generator | ✅ | Settings › Passwords, search/edit/delete, generator+entropy, CSV import; shared/Apple sign-ins not applicable |
+| Passkeys / WebAuthn | ✅ Apple Passwords | ❌ | WebKitGTK 2.54.5 has no public WebAuthn API (`ENABLE_WEB_AUTHN=OFF`); documented |
+| Verification codes / one-time codes | ✅ Messages codes | 🟡 | Clipboard OTP offer (click to fill); no Messages integration on Linux |
+| Autofill addresses / payment cards | ✅ | ✅ | Keyring storage, field detection, click-only suggestion bar, Settings › Autofill; no capture prompt yet |
+| Forms hardening / secure input | ✅ SecureInput/Vault | 🟡 | Passwords in keyring; history/session plain files (at-rest encryption pending) |
+| Privacy: clear browsing data | ✅ | ✅ | History/cache/cookies/site data/downloads, time ranges, confirmation |
+| Popup blocker | ✅ | ✅ | Toggle + “Popup blocked” bar with show blocked popups |
+| Custom filters / filter lists | ✅ EasyList/uBlock style + updates | ✅ | ABP subset parser → WebKit content rules; local/URL lists, pause per site, diagnostics |
+| Ad blocker (network level) | ✅ pre-network, YouTube/SoundCloud JS | ✅ | ABP lists compiled to content rules, YouTube/SoundCloud rules; per-site pause; no hit counters |
+| Live search suggestions | ✅ opt-in, privacy filtered | ✅ | libsoup async, 8 engines, debounce/cancel, privacy filter, off in private |
+| Hide anything for good | ✅ | ✅ | Picker + per-host CSS selectors, applied before paint; edit/show-again in site card |
+| Reader mode | ✅ typography, source, theme | ✅ | Options (size/width/theme/source), safe HTML, reload |
+| Page outline / find rail / scroll memory / wheel zoom / autoscroll | ✅ | ✅ | Outline panel Ctrl+Shift+O, find count+rail, per-tab scroll memory (live tabs), Ctrl+Wheel zoom, AutoScroll |
+| Translate page | ✅ Apple Translation framework | ✅ | Google Translate endpoint (configurable), “Translate to…”, in-place text nodes, Show Original, cache |
+| DevTools / Web Inspector | ✅ | ✅ | Developer extras, View/context Inspect Element everywhere, Ctrl+Shift+I/J/C, Developer Mode; no Chrome color skin |
+| AI / Agent / MCP / Scripting | ✅ local AI engine, page questions, MCP | ❌ | In progress (`wt3/ai-agent`); OpenAI-compatible panel slice planned |
+| Picture-in-Picture / media keys | ✅ always-on-top video window | ❌ | In progress (`wt3/pip-video`); no floating PiP yet |
+| Chrome extensions | ✅ WebKit extension engine + shims | ❌ | In progress (`wt3/extensions`); WebKitGTK has no public WebExtensions engine — documented |
+| Profiles | ✅ | ✅ | Profile switcher, separate config/data/keyring namespace |
+| Multiple windows | ✅ | ✅ | Ctrl+N / Ctrl+Shift+W, shared profile stores; geometry restore absent |
+| Spaces extras (colours, gradients, export) | ✅ | ✅ | Space Settings colour/gradient/icon, Spaces export/import JSON |
+| Themes / new-tab background | ✅ murals, sticker packs, gradients, own image | ✅ | Colour/gradient/mural CSS presets, own image (copied to config), `search://newtab`; sticker packs not ported |
+| Darken light pages | ✅ | 🟡 | CSS filter setting; WebKitGTK limits (cross-origin frames, fixed elements) |
+| Settings: multi-page, search, transfer, reset | ✅ ~40 sections | ✅ | Sidebar pages, live search, export/import settings+shortcuts, reset; some Mac-only sections absent |
+| Omnibox commands / keywords / clean links | ✅ | ✅ | `@keyword` searches, `priv tab`, `hide el`, fuzzy, email typo, CleanLink open/copy, IDN; Go-to-Selection absent |
+| Local files: Markdown preview/editor | ✅ local + remote | ✅ | Safe Markdown renderer, Edit/Ctrl+S save, remote fetch/reload |
+| Text viewer / archives / PDF | ✅ | ✅ | Encoding detection, ZIP/TAR list + safe extract, PDF via WebKit; no ZIP64/encrypted ZIP |
+| Import / export / welcome / what's new | ✅ all browsers + passwords + extensions | 🟡 | Bookmarks HTML + CSV passwords exist; broader import/export/welcome in progress (`wt3/import-export`) |
+| Auto-updater / About / relaunch | ✅ signed Office Commun updates | 🟡 | Version/About exists; GitHub release check/banner/relaunch in progress (`wt3/updater`) |
+| HTTP auth / proxy auth / client certificates | ✅ | 🟡 | In progress (`wt3/http-auth`); Basic/Digest dialog + keyring planned |
+| DNS retry / captive portal | ✅ | ❌ | In progress with `wt3/http-auth` |
+| Fullscreen / motion / scrollbar / transparency polish | ✅ | 🟡 | F11 exists; reduced motion/scrollbars/glass/pointer lock/screenshot in progress (`wt3/ui-polish`) |
+| Default browser / `.desktop` / desktop notifications / single instance | ✅ system integration | ❌ | In progress (`wt3/linux-integration`); CLI URLs and launcher work today |
+| Accessibility / high contrast / i18n / TidyTitles | ✅ | 🟡 | Light/dark themes + settings; accessibility page, TidyTitles, a11y audit in progress (`wt3/a11y`) |
+| iCloud sync | ✅ | ➖ | No Linux counterpart; folder-sync alternative documented in integration card |
+| Handoff / Messages codes / Apple Passwords / Safari apps / AppleScript automation | ✅ | ➖ | macOS-only services; documented as unavailable on Linux |
+| App Store / notarized auto-update | ✅ | ➖ | No Linux counterpart; GitHub Releases tarball instead |
+
+_Tracked as 33 cards on the local Kanban board `search-linux-parity`; status is checked in as features are ported._
+
 ---
 
 ## What it is
