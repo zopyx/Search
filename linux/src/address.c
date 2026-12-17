@@ -1,4 +1,5 @@
 #include "address.h"
+#include "omnibox.h"
 
 #include <glib.h>
 #include <string.h>
@@ -129,6 +130,48 @@ static char *search_for(const char *words, const char *template) {
     return url;
 }
 
+// A typed URL whose host has non-ASCII letters gets the punycode host the
+// window and the network expect, with the path, query and port untouched.
+static char *normalize_idn_url(const char *url) {
+    if (url == NULL) return NULL;
+    gboolean http = g_ascii_strncasecmp(url, "http://", 7) == 0;
+    gboolean https = g_ascii_strncasecmp(url, "https://", 8) == 0;
+    if (!http && !https) return g_strdup(url);
+    const char *authority = strstr(url, "://") + 3;
+    const char *authority_end = authority;
+    while (*authority_end && *authority_end != '/' && *authority_end != '?' &&
+           *authority_end != '#')
+        authority_end++;
+    const char *host_start = authority;
+    for (const char *p = authority; p < authority_end; p++) {
+        if (*p == '@') host_start = p + 1;
+    }
+    if (host_start != authority) return g_strdup(url);
+    const char *host_end = host_start;
+    if (host_end < authority_end && *host_end == '[') return g_strdup(url);
+    while (host_end < authority_end && *host_end != ':') host_end++;
+    char *host = g_strndup(host_start, (size_t)(host_end - host_start));
+    gboolean non_ascii = FALSE;
+    for (const char *p = host; *p; p++) {
+        if ((unsigned char)*p >= 0x80) {
+            non_ascii = TRUE;
+            break;
+        }
+    }
+    if (!non_ascii) {
+        g_free(host);
+        return g_strdup(url);
+    }
+    char *ascii = idn_ascii_host(host);
+    g_free(host);
+    if (ascii == NULL) return g_strdup(url);
+    GString *out = g_string_new_len(url, (gssize)(host_start - url));
+    g_string_append(out, ascii);
+    g_string_append(out, host_end);
+    g_free(ascii);
+    return g_string_free(out, FALSE);
+}
+
 char *address_url_from_text(const char *typed, const char *template) {
     if (typed == NULL) return NULL;
     char *text = g_strstrip(g_strdup(typed));
@@ -141,7 +184,7 @@ char *address_url_from_text(const char *typed, const char *template) {
     // Written with a scheme, it is taken at its word if the window can show it.
     if (strstr(text, "://") != NULL || g_ascii_strncasecmp(text, "about:", 6) == 0 ||
         g_ascii_strncasecmp(text, "data:", 5) == 0) {
-        if (is_ours_scheme(text)) result = g_strdup(text);
+        if (is_ours_scheme(text)) result = normalize_idn_url(text);
         g_free(text);
         if (result) return result;
         return search_for(typed, template);
@@ -185,12 +228,31 @@ char *address_url_from_text(const char *typed, const char *template) {
                 // Port, if any, is not part of the host.
                 char *colon = strrchr(head, ':');
                 char *host = colon ? g_strndup(head, (size_t)(colon - head)) : g_strdup(head);
-                char *lower = g_ascii_strdown(host, -1);
-                if (looks_like_host(lower, strlen(lower))) {
-                    gboolean local = is_local_host(lower);
-                    result = g_strdup_printf("%s%s", local ? "http://" : "https://", text);
+                gboolean non_ascii = FALSE;
+                for (const char *p = host; *p; p++) {
+                    if ((unsigned char)*p >= 0x80) {
+                        non_ascii = TRUE;
+                        break;
+                    }
                 }
-                g_free(lower);
+                if (non_ascii) {
+                    char *ascii = idn_ascii_host(host);
+                    if (ascii != NULL && looks_like_host(ascii, strlen(ascii))) {
+                        GString *out = g_string_new(is_local_host(ascii) ? "http://" : "https://");
+                        g_string_append(out, ascii);
+                        g_string_append(out, head + strlen(host));
+                        g_string_append(out, text + head_len);
+                        result = g_string_free(out, FALSE);
+                    }
+                    g_free(ascii);
+                } else {
+                    char *lower = g_ascii_strdown(host, -1);
+                    if (looks_like_host(lower, strlen(lower))) {
+                        gboolean local = is_local_host(lower);
+                        result = g_strdup_printf("%s%s", local ? "http://" : "https://", text);
+                    }
+                    g_free(lower);
+                }
                 g_free(host);
             }
             g_free(head);

@@ -75,6 +75,7 @@ static const MenuItem menu_table[] = {
     { MENU_TABS, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_TABS, "duplicate-tab", "Duplicate Tab", "<Control><Shift>d", MENU_ITEM_ACTION, NULL },
     { MENU_TABS, "copy-address", "Copy Address", "<Control><Shift>c", MENU_ITEM_ACTION, NULL },
+    { MENU_TABS, "copy-clean-link", "Copy Clean Link", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_TABS, "paste-and-go", "Paste and Go", "<Control><Shift>v", MENU_ITEM_ACTION, NULL },
     { MENU_TABS, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_TABS, "focus-left-pane", "Focus Left Pane", "<Control><Alt>Left", MENU_ITEM_ACTION, NULL },
@@ -195,7 +196,7 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
         return TRUE;
     if (strcmp(a, "reopen-tab") == 0) return ctx->closed_tabs;
     if (strcmp(a, "open-address") == 0 || strcmp(a, "close-tab") == 0 || strcmp(a, "duplicate-tab") == 0 ||
-        strcmp(a, "copy-address") == 0)
+        strcmp(a, "copy-address") == 0 || strcmp(a, "copy-clean-link") == 0)
         return ctx->has_tab;
     if (strcmp(a, "print") == 0 || strcmp(a, "undo") == 0 || strcmp(a, "redo") == 0 ||
         strcmp(a, "cut") == 0 || strcmp(a, "copy") == 0 || strcmp(a, "paste") == 0 ||

@@ -1,4 +1,5 @@
 #include "bookmarks.h"
+#include "omnibox.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -309,16 +310,31 @@ GPtrArray *bookmarks_suggest(Bookmarks *bookmarks, const char *text, guint limit
     GPtrArray *out = g_ptr_array_new_with_free_func(bookmark_free);
     if (bookmarks == NULL) return out;
     char *needle = g_utf8_strdown(text ? text : "", -1);
-    for (guint i = 0; i < bookmarks->entries->len && out->len < limit; i++) {
-        Bookmark *b = g_ptr_array_index(bookmarks->entries, i);
-        char *url = g_utf8_strdown(b->url, -1);
-        char *title = g_utf8_strdown(b->title, -1);
-        if (strstr(url, needle) != NULL || strstr(title, needle) != NULL) {
-            g_ptr_array_add(out, bookmark_new(b->url, b->title, b->time, b->folder));
+    GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
+    // Exact words first, then rows one typo away.
+    for (int pass = 0; pass < 2 && out->len < limit; pass++) {
+        for (guint i = 0; i < bookmarks->entries->len && out->len < limit; i++) {
+            Bookmark *b = g_ptr_array_index(bookmarks->entries, i);
+            if (g_hash_table_contains(seen, b)) continue;
+            char *url = g_utf8_strdown(b->url, -1);
+            char *title = g_utf8_strdown(b->title, -1);
+            gboolean match;
+            if (pass == 0) {
+                match = strstr(url, needle) != NULL || strstr(title, needle) != NULL;
+            } else {
+                match = needle[0] != '\0' &&
+                        (fuzzy_match_score(needle, url) >= 0 ||
+                         fuzzy_match_score(needle, title) >= 0);
+            }
+            g_free(url);
+            g_free(title);
+            if (match) {
+                g_hash_table_add(seen, b);
+                g_ptr_array_add(out, bookmark_new(b->url, b->title, b->time, b->folder));
+            }
         }
-        g_free(url);
-        g_free(title);
     }
+    g_hash_table_unref(seen);
     g_free(needle);
     return out;
 }

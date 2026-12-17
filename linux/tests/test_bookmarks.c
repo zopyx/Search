@@ -40,6 +40,14 @@ int main(void) {
     bookmarks_entries_free(found);
     EXPECT(bookmarks_suggest(b, "nope", 10)->len == 0, "no match");
     bookmarks_entries_free(bookmarks_suggest(b, "nope", 10));
+    // A swapped pair of letters still finds the bookmark.
+    GPtrArray *typo = bookmarks_suggest(b, "heies", 10);
+    EXPECT(typo->len == 1, "fuzzy typo finds bookmark");
+    if (typo->len == 1) {
+        EXPECT(strcmp(((Bookmark *)g_ptr_array_index(typo, 0))->title, "heise online") == 0,
+               "fuzzy matched title");
+    }
+    bookmarks_entries_free(typo);
 
     // Newest first.
     bookmarks_toggle(b, "https://www.spiegel.de/", "DER SPIEGEL");

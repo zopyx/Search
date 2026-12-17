@@ -155,6 +155,19 @@ static void test_merge(void) {
     EXPECT(merged->len == 2, "merge without engine");
     g_ptr_array_unref(merged);
 
+    // A typo still ranks below an exact/prefix match.
+    GPtrArray *typo_rows = suggest_rows_new();
+    add_row(typo_rows, "https://cofee.example/exact", "Cofee Shop", SUGGEST_SOURCE_HISTORY);
+    add_row(typo_rows, "https://example.com/coffee", "Coffee", SUGGEST_SOURCE_HISTORY);
+    merged = suggest_merge("cofee", typo_rows, NULL, NULL, 8);
+    EXPECT(merged->len == 2, "merge keeps typo row");
+    if (merged->len == 2) {
+        SuggestRow *first = g_ptr_array_index(merged, 0);
+        EXPECT(g_strcmp0(first->text, "https://cofee.example/exact") == 0, "prefix beats typo");
+    }
+    g_ptr_array_unref(merged);
+    g_ptr_array_unref(typo_rows);
+
     g_ptr_array_unref(history);
     g_ptr_array_unref(bookmarks);
     g_ptr_array_unref(engine);

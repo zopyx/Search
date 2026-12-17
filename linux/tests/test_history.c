@@ -50,6 +50,11 @@ int main(void) {
     }
     history_entries_free(found);
 
+    // One typo in a word still finds the history row.
+    GPtrArray *typo = history_suggest(history, "exmple", 10);
+    EXPECT(typo->len >= 1, "fuzzy typo finds history");
+    history_entries_free(typo);
+
     EXPECT(history_suggest(history, "nothing-here", 10)->len == 0, "no match");
     GPtrArray *limited = history_suggest(history, "example", 1);
     EXPECT(limited->len == 1, "limit is respected");

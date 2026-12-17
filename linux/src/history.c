@@ -1,4 +1,5 @@
 #include "history.h"
+#include "omnibox.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -191,15 +192,32 @@ GPtrArray *history_suggest(History *history, const char *text, guint limit) {
     GPtrArray *found = g_ptr_array_new_with_free_func(entry_free);
     if (history == NULL) return found;
     char *needle = g_utf8_strdown(text ? text : "", -1);
-    for (guint i = 0; i < history->entries->len && found->len < limit; i++) {
-        HistoryEntry *e = g_ptr_array_index(history->entries, i);
-        char *url = g_utf8_strdown(e->url, -1);
-        char *title = g_utf8_strdown(e->title, -1);
-        gboolean match = e->url[0] != '\0' && (strstr(url, needle) != NULL || strstr(title, needle) != NULL);
-        g_free(url);
-        g_free(title);
-        if (match) g_ptr_array_add(found, entry_new(e->url, e->title, e->time));
+    GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
+    // Exact words first, then rows one typo away, both newest first.
+    for (int pass = 0; pass < 2 && found->len < limit; pass++) {
+        for (guint i = 0; i < history->entries->len && found->len < limit; i++) {
+            HistoryEntry *e = g_ptr_array_index(history->entries, i);
+            if (g_hash_table_contains(seen, e)) continue;
+            char *url = g_utf8_strdown(e->url, -1);
+            char *title = g_utf8_strdown(e->title, -1);
+            gboolean match;
+            if (pass == 0) {
+                match = e->url[0] != '\0' &&
+                        (strstr(url, needle) != NULL || strstr(title, needle) != NULL);
+            } else {
+                match = e->url[0] != '\0' && needle[0] != '\0' &&
+                        (fuzzy_match_score(needle, url) >= 0 ||
+                         fuzzy_match_score(needle, title) >= 0);
+            }
+            g_free(url);
+            g_free(title);
+            if (match) {
+                g_hash_table_add(seen, e);
+                g_ptr_array_add(found, entry_new(e->url, e->title, e->time));
+            }
+        }
     }
+    g_hash_table_unref(seen);
     g_free(needle);
     return found;
 }

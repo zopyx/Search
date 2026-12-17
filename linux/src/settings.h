@@ -33,6 +33,8 @@ typedef struct {
     gboolean block_popups;    // stop script-opened popups (on by default)
     gboolean custom_filters;  // apply the person's own filter rules (on)
     gboolean suggest;         // live suggestions from the search engine (off by default)
+    gboolean clean_links;     // strip tracking parameters from opened/copied links (on)
+    gboolean omnibox_commands; // words like "priv tab" or "hide el" run commands (on)
     gboolean web_inspector;   // WebKit developer extras: Inspect Element everywhere (on)
     gboolean developer_local; // Developer Mode on local sites by itself (on)
     Theme theme;

@@ -33,6 +33,47 @@ so the frame is rebuilt in GTK.
   `https://` unless the host is local (`localhost`, `*.local`, `*.lan`,
   private ranges, `127.0.0.1`, `0.0.0.0`, `[::1]`), a path that exists opens as
   `file://`, a dotted thing with a numeric TLD or an email is a search.
+- **Address field extras** (`src/omnibox.c`, `Settings › Omnibox`):
+  - **Keywords / site searches**: add a word and a search address with `%s`
+    once (e.g. `yt` → `https://www.youtube.com/results?search_query=%s`) in
+    Settings › Omnibox; typing `@yt cats` in the field searches YouTube,
+    case-insensitive, saved in `~/.config/search-linux/keywords.ini`. A site
+    address typed without `https://` gets it added; the `%s` must be in the
+    path, query or fragment, never in the host or before an `@`.
+  - **Fuzzy completion**: history and bookmark rows still match a word with a
+    letter wrong, missing or swapped (`exmple` finds `example`, `heies` finds
+    `heise`) — up to one typo in words of 4–7 letters and two in longer ones,
+    ranked below exact and prefix matches.
+  - **E-mail typo suggestion**: an address like `ana@gmial.com` gets a
+    `Did you mean …?` completion row with the corrected domain
+    (`gmail.com`, `icloud.com`, `outlook.com`, `hotmail.com`, `yahoo.com`,
+    common TLD slips; real providers such as `mail.com` are left alone). It is
+    never corrected without picking the row.
+  - **Clean Link**: tracking parameters (`utm_*`, `fbclid`, `gclid`, `dclid`,
+    `gbraid`, `wbraid`, `msclkid`, `yclid`, `twclid`, `ttclid`, `mc_eid`,
+    `igshid`, `igsh`, `_hsenc`, `_hsmi`, `mkt_tok`, plus `si` on
+    youtube.com/youtu.be/spotify.com) are removed when opening a link from its
+    context menu, when opening a typed address, and when copying an address
+    with the setting on; signed URLs (`X-Amz-Signature`, `signature`, `sig`, …)
+    stay untouched, as do fragments and parameter order. Link right-click also
+    has **Copy Clean Link** (also Tabs › Copy Clean Link) which always cleans.
+    The switch is **Settings › Omnibox › Clean links** (on by default).
+  - **IDN / punycode**: hosts typed in their own letters (`münchen.de`,
+    `例え.jp`) are sent as punycode (`https://xn--mnchen-3ya.de`), and
+    punycode hosts in completion rows are shown in Unicode only when every
+    label uses a script that cannot pass for Latin (Latin accents, CJK, Hangul,
+    Arabic, Hebrew, Thai, Devanagari); Cyrillic/Greek look-alikes stay in
+    punycode.
+  - **Address bar commands** (Settings › Omnibox, on by default): whole words
+    in the field run app commands — `priv tab` / `private tab` / `new private
+    tab`, `hide el` / `hide elements`, `hidden on this site`, `settings` /
+    `preferences`, `new tab`, `new window`, `new space`, `bookmarks`,
+    `history`, `downloads`, `site settings`, `reading mode` / `reader`,
+    `web inspector`, `developer mode`, `find on page`, `copy address`,
+    `copy clean link`, `paste and go`, `print`, `keyboard shortcuts`,
+    `about search`, `full screen`, `quit`. Word beginnings from three letters
+    work too (`hist`, `down`), and matching commands are offered in the
+    completion list; anything else still searches.
 - **History** and **bookmarks** in `~/.local/share/search-linux/history.jsonl`
   and `~/.config/search-linux/bookmarks.ini`; the field completes from both;
   `Ctrl+D` toggles a bookmark for the page.
@@ -235,7 +276,9 @@ so the frame is rebuilt in GTK.
   (off), proxy (empty follows the
   desktop's own), and page translation (target language, endpoint template
   with `{lang}`/`{q}`, enable toggle; default Google Translate gtx endpoint,
-  saved in `settings.ini`); *Bookmarks* — **Bookmarks bar** on/off and bar style
+  saved in `settings.ini`); *Omnibox* — address bar commands toggle, Clean
+  links toggle, and the keyword book (add word + search address with `%s`,
+  list and Remove; saved in `keywords.ini`); *Bookmarks* — **Bookmarks bar** on/off and bar style
   (titles / icons only), plus Export HTML, Export Bookmark File and Import;
   Downloads (warn before downloading again, ask where to save each file,
   remember last folder, always show downloads button, all in
@@ -433,7 +476,8 @@ is in Settings › Passwords, and Duplicate Tab here is `Ctrl+Shift+D` because
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-make test          # address, history, settings, bookmarks, session, password tools/autofill, downloads, filter/adblock/suggest/translate/privacy logic
+make test          # address, omnibox, history, settings, bookmarks, session, password tools/autofill, downloads, filter/adblock/suggest/translate/privacy logic
+./tests/ui_omnibox_xvfb.sh      # optional Xvfb UI test (display :69): keywords, commands, e-mail typo, Clean Link, IDN
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
 ./search           # start it
 ```
@@ -479,7 +523,8 @@ WebKit libraries to the helpers.
 | `src/main.c` | Window, column, spaces, pins, tabs, field, find, panels, switcher, downloads, ad blocking, settings, session, menu wiring |
 | `src/translate.c` | Page translation logic: languages, chunking, Google gtx response parser, JSON quoting, cache |
 | `src/menu.c` | The main menu table: entries, keys, enable/tick rules, `GMenuModel` |
-| `src/address.c` | Typed text → URL or search (`Address.swift`, `Engine.swift`) |
+| `src/address.c` | Typed text → URL or search (`Address.swift`, `Engine.swift`), IDN hosts to punycode |
+| `src/omnibox.c` | Keywords, fuzzy matching, e-mail typo correction, Clean Link, IDN display, address bar commands |
 | `src/history.c` | History file, JSON-lines, suggestions, delete/clear, JSON/HTML export |
 | `src/downloads.c` | Download rows: state, speed, duplicates, unique paths |
 | `src/suggest.c` | Search-engine suggestions: endpoints, privacy filter, parsing, ranking, async libsoup client |
@@ -511,7 +556,7 @@ WebKit libraries to the helpers.
 | `data/adblock-media.txt` | Built-in ABP list: YouTube and SoundCloud rules |
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-| `tests/` | Unit tests for the logic modules, including a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI test for translation, `test_autofill.c`/`test_autofill_js.js`, plus `ui_passwords_test.sh` and `ui_autofill_xvfb.sh` (Xvfb) |
+| `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, plus `ui_passwords_test.sh` and `ui_autofill_xvfb.sh` (Xvfb) |
 
 ## Still to port
 
