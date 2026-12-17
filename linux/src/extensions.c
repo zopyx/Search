@@ -1223,6 +1223,10 @@ gboolean extension_storage_clear(ExtensionStorage *storage, const char *ext_id) 
     return extension_storage_save(storage, NULL);
 }
 
+static gint extension_key_compare(gconstpointer a, gconstpointer b) {
+    return g_strcmp0(*(const char *const *)a, *(const char *const *)b);
+}
+
 char **extension_storage_keys(ExtensionStorage *storage, const char *ext_id) {
     if (storage == NULL || ext_id == NULL) {
         return g_new0(char *, 1);
@@ -1237,7 +1241,7 @@ char **extension_storage_keys(ExtensionStorage *storage, const char *ext_id) {
         if (decoded != NULL) g_ptr_array_add(keys, decoded);
     }
     g_strfreev(encoded);
-    g_ptr_array_sort(keys, (GCompareFunc)g_strcmp0);
+    g_ptr_array_sort(keys, extension_key_compare);
     g_ptr_array_add(keys, NULL);
     return (char **)g_ptr_array_free(keys, FALSE);
 }
