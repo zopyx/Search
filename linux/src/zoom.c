@@ -50,6 +50,8 @@ void zoom_set(ZoomLevels *levels, const char *host, double zoom) {
     if (!g_file_set_contents(levels->path, data, -1, &error)) {
         g_warning("search: could not save zoom levels: %s", error->message);
         g_error_free(error);
+    } else {
+        g_chmod(levels->path, 0600);
     }
     g_free(data);
 }

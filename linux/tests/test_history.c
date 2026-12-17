@@ -1,9 +1,11 @@
 #include "history.h"
 #include "migration.h"
+#include "atrest.h"
 
 #include <glib/gstdio.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static int failures = 0;
 
@@ -144,6 +146,58 @@ int main(void) {
     History *empty = history_open(path);
     EXPECT(history_count(empty) == 0, "clear all persisted");
     history_free(empty);
+
+    g_remove(path);
+    g_rmdir(dir);
+    g_free(path);
+    g_free(dir);
+
+    // At-rest encryption: sealed history does not reveal URLs, reloads with the
+    // key, stays 0600 and can be migrated back to plain text and sealed again.
+    dir = g_dir_make_tmp("search-history-atrest-XXXXXX", NULL);
+    path = g_build_filename(dir, "history.jsonl", NULL);
+    guint8 key[ATREST_KEY_SIZE];
+    for (guint i = 0; i < ATREST_KEY_SIZE; i++) key[i] = (guint8)(i + 11);
+    History *secure = history_open_ex(path, key, TRUE);
+    history_add(secure, "https://secret.example.test/page", "Secret Page", 7000000);
+    EXPECT(history_count(secure) == 1, "encrypted history has entry");
+    history_free(secure);
+
+    GStatBuf st;
+    EXPECT(g_stat(path, &st) == 0 && (st.st_mode & 0777) == 0600, "encrypted history mode 0600");
+    char *sealed_raw = NULL;
+    gsize sealed_raw_len = 0;
+    EXPECT(g_file_get_contents(path, &sealed_raw, &sealed_raw_len, NULL), "read sealed history raw");
+    EXPECT(atrest_is_encrypted((const guint8 *)sealed_raw, sealed_raw_len), "history file is sealed");
+    EXPECT(strstr(sealed_raw, "secret.example.test") == NULL, "history file hides url and title");
+    g_free(sealed_raw);
+
+    History *reopened = history_open_ex(path, key, TRUE);
+    EXPECT(history_count(reopened) == 1, "encrypted history reloads");
+    GPtrArray *secret_rows = history_suggest(reopened, "secret", 10);
+    EXPECT(secret_rows->len == 1, "encrypted history searchable");
+    history_entries_free(secret_rows);
+
+    // Turning encryption off rewrites the file as plain text with 0600.
+    history_set_encryption(reopened, NULL, FALSE);
+    sealed_raw = NULL;
+    sealed_raw_len = 0;
+    EXPECT(g_file_get_contents(path, &sealed_raw, &sealed_raw_len, NULL), "read plain history raw");
+    EXPECT(!atrest_is_encrypted((const guint8 *)sealed_raw, sealed_raw_len), "history plain after migration");
+    EXPECT(strstr(sealed_raw, "secret.example.test") != NULL, "plain history shows url again");
+    g_free(sealed_raw);
+    EXPECT(g_stat(path, &st) == 0 && (st.st_mode & 0777) == 0600, "plain migrated history mode 0600");
+
+    // Plain legacy file opened with encryption on still reads and seals on save.
+    history_free(reopened);
+    History *legacy = history_open_ex(path, key, TRUE);
+    EXPECT(history_count(legacy) == 1, "legacy plain history loads with encryption on");
+    history_add(legacy, "https://second.example.test/", "Second", 8000000);
+    history_free(legacy);
+    sealed_raw = NULL;
+    EXPECT(g_file_get_contents(path, &sealed_raw, &sealed_raw_len, NULL), "read migrated sealed history");
+    EXPECT(atrest_is_encrypted((const guint8 *)sealed_raw, sealed_raw_len), "legacy history sealed on save");
+    g_free(sealed_raw);
 
     g_remove(path);
     g_rmdir(dir);

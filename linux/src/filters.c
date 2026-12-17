@@ -367,6 +367,7 @@ gboolean custom_filters_save(CustomFilters *filters, GError **error) {
     g_mkdir_with_parents(dir, 0700);
     g_free(dir);
     gboolean ok = g_file_set_contents(filters->path, out->str, (gssize)out->len, error);
+    if (ok) g_chmod(filters->path, 0600);
     g_string_free(out, TRUE);
     return ok;
 }

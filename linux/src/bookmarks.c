@@ -128,6 +128,8 @@ static void save(Bookmarks *bookmarks) {
     if (!g_file_set_contents(bookmarks->path, data, (gssize)len, &error)) {
         g_warning("search: could not save bookmarks to %s: %s", bookmarks->path, error->message);
         g_error_free(error);
+    } else {
+        g_chmod(bookmarks->path, 0600);
     }
     g_free(data);
 }

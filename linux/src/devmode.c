@@ -135,6 +135,8 @@ void devmode_save(DevMode *devmode) {
     if (!g_file_set_contents(devmode->path, data, (gssize)len, &error)) {
         g_warning("search: could not save developer mode to %s: %s", devmode->path, error->message);
         g_error_free(error);
+    } else {
+        g_chmod(devmode->path, 0600);
     }
     g_free(data);
     g_key_file_free(file);

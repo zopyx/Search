@@ -31,11 +31,34 @@
 
   // Classifies one field from its attributes/label text. Plain object input
   // makes the heuristic testable outside a browser.
+  function hardenPasswordField(el) {
+    if (!el || !el.tagName || el.tagName !== 'INPUT') return;
+    if (String(el.type || '').toLowerCase() !== 'password') return;
+    var ac = String((el.getAttribute && el.getAttribute('autocomplete')) || el.autocomplete || '').toLowerCase();
+    if (!ac || ac === 'on') {
+      if (el.setAttribute) el.setAttribute('autocomplete', 'current-password');
+    }
+    if (el.setAttribute) {
+      el.setAttribute('autocapitalize', 'off');
+      el.setAttribute('autocorrect', 'off');
+      el.setAttribute('spellcheck', 'false');
+    }
+    var form = el.form || (el.closest ? el.closest('form') : null);
+    if (form && form.getAttribute && !form.getAttribute('autocomplete')) {
+      form.setAttribute('autocomplete', 'off');
+    }
+  }
+
   function classifyDescriptor(d) {
     if (!d) return '';
     var ac = norm(d.autocomplete).trim();
     var tokens = ac ? ac.split(/\s+/) : [];
     function hasAc(name) { return tokens.indexOf(name) !== -1; }
+
+    // Passwords and one-time codes are handled by login.js/the password bar,
+    // never by address/card autofill (and are never logged here).
+    if (norm(d.type) === 'password' || hasAc('current-password') || hasAc('new-password') ||
+        hasAc('one-time-code')) return '';
 
     if (hasAc('cc-number') || hasAc('cc-csc')) return hasAc('cc-number') ? 'cardnumber' : '';
     if (hasAc('cc-exp') || hasAc('cc-exp-month') || hasAc('cc-exp-year')) return 'expiry';
@@ -128,6 +151,10 @@
     if (filling) return;
     var el = e.target;
     if (!el) return;
+    if (String(el.type || '').toLowerCase() === 'password') {
+      hardenPasswordField(el);
+      return; // never classify, fill or report password fields
+    }
     var kind = classifyElement(el);
     if (!kind) return;
     var form = formFor(el);
@@ -250,6 +277,7 @@
     classifyElement: classifyElement,
     categoryOf: categoryOf,
     fillAddress: fillAddress,
-    fillCard: fillCard
+    fillCard: fillCard,
+    hardenPasswordField: hardenPasswordField
   };
 })();

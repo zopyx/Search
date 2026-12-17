@@ -221,6 +221,8 @@ void keyword_book_save(KeywordBook *book) {
     if (!g_file_set_contents(book->path, data, (gssize)len, &error)) {
         g_warning("search: could not save keywords to %s: %s", book->path, error->message);
         g_error_free(error);
+    } else {
+        g_chmod(book->path, 0600);
     }
     g_free(data);
     g_key_file_free(file);

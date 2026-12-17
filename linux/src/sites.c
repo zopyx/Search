@@ -72,6 +72,8 @@ static void save(Sites *sites) {
     if (!g_file_set_contents(sites->path, data, -1, &error)) {
         g_warning("search: could not save site settings to %s: %s", sites->path, error->message);
         g_error_free(error);
+    } else {
+        g_chmod(sites->path, 0600);
     }
     g_free(data);
     g_key_file_free(file);

@@ -19,6 +19,10 @@ assert(af && typeof af.classifyDescriptor === 'function', 'autofill.js exports c
 
 const cases = [
   // [descriptor, expected]
+  [{ type: 'password' }, ''],
+  [{ autocomplete: 'current-password' }, ''],
+  [{ autocomplete: 'new-password' }, ''],
+  [{ autocomplete: 'one-time-code' }, ''],
   [{ autocomplete: 'given-name' }, 'name'],
   [{ autocomplete: 'name' }, 'name'],
   [{ name: 'fullname' }, 'name'],

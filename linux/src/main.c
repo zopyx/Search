@@ -18,6 +18,7 @@
 #include "migration.h"
 #include "devmode.h"
 #include "secrets.h"
+#include "atrest.h"
 #include "autofill_secrets.h"
 #include "password_tools.h"
 #include "internal.h"
@@ -482,6 +483,10 @@ typedef struct {
     CustomFilters *custom;
     TranslateCache *translate_cache;
     AiSecrets *ai_secrets;
+    guint8 atrest_key[ATREST_KEY_SIZE];
+    gboolean atrest_key_ready;
+    gboolean atrest_key_from_keyring;
+    gboolean atrest_key_from_file;
 } Shared;
 
 // Per-GtkApplication state: the profile registry, the shared stores opened so
@@ -709,6 +714,8 @@ static void update_schedule_next(App *app, guint delay_seconds);
 static void update_set_status(App *app, const char *text);
 static void update_hide_banner(App *app);
 static void start_update_download(App *app);
+static Shared *app_shared(App *app);
+static gboolean shared_atrest_key_ensure(Runtime *rt, Shared *shared, const char *profile_id);
 
 typedef void (*BmPromptCb)(App *app, const char *text, const char *key);
 static void open_bookmark_prompt(App *app, const char *title, const char *hint, const char *initial,
@@ -8034,6 +8041,129 @@ static void on_restore_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     menu_refresh(app);
 }
 
+// ── Security: at-rest encryption and vault/security status ─────────────────
+typedef struct {
+    App *app;
+    GtkWidget *enc_status;
+    GtkWidget *key_status;
+} SecurityUi;
+
+static void security_ui_update(SecurityUi *sui) {
+    if (sui == NULL || sui->app == NULL) return;
+    App *app = sui->app;
+    Shared *sh = app_shared(app);
+    gboolean on = app->settings->encrypt_at_rest;
+
+    if (sui->enc_status != NULL) {
+        gtk_label_set_text(GTK_LABEL(sui->enc_status),
+                           on ? "At-rest encryption: On — history, session and closed tabs are sealed with AES-256-GCM."
+                              : "At-rest encryption: Off — history and session are stored as plain text (permissions 0600).");
+        gtk_widget_remove_css_class(sui->enc_status, "security-on");
+        gtk_widget_remove_css_class(sui->enc_status, "security-off");
+        gtk_widget_add_css_class(sui->enc_status, on ? "security-on" : "security-off");
+    }
+    if (sui->key_status != NULL) {
+        const char *text;
+        if (sh != NULL && sh->atrest_key_ready && sh->atrest_key_from_keyring) {
+            text = "Key storage: desktop keyring (libsecret)";
+        } else if (sh != NULL && sh->atrest_key_ready && sh->atrest_key_from_file) {
+            text = "Key storage: key file (0600 fallback; no keyring service available)";
+        } else {
+            text = "Key storage: not created yet — the 256-bit key is created when encryption is enabled";
+        }
+        gtk_label_set_text(GTK_LABEL(sui->key_status), text);
+    }
+}
+
+static void on_atrest_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    gboolean want = gtk_switch_get_active(GTK_SWITCH(sw));
+    Shared *sh = app_shared(app);
+    Runtime *rt = app_runtime(app);
+    SecurityUi *sui = g_object_get_data(G_OBJECT(sw), "security-ui");
+    gboolean key_ok = TRUE;
+    if (want) key_ok = sh != NULL && rt != NULL && shared_atrest_key_ensure(rt, sh, app->profile_id);
+    if (want && !key_ok) {
+        // No key and no writable fallback: do not pretend the data is sealed.
+        app->settings->encrypt_at_rest = FALSE;
+        settings_save(app->settings);
+        g_signal_handlers_block_by_func(sw, on_atrest_switch, app);
+        gtk_switch_set_active(GTK_SWITCH(sw), FALSE);
+        g_signal_handlers_unblock_by_func(sw, on_atrest_switch, app);
+        if (sui && sui->enc_status != NULL)
+            gtk_label_set_text(GTK_LABEL(sui->enc_status),
+                               "At-rest encryption: Off — no encryption key could be created.");
+        return;
+    }
+    app->settings->encrypt_at_rest = want;
+    settings_save(app->settings);
+    if (sh != NULL) history_set_encryption(sh->history, want ? sh->atrest_key : NULL, want);
+    save_session_now(app); // rewrite session.ini (and closed tabs) sealed or plain, 0600
+    security_ui_update(sui);
+}
+
+static GtkWidget *build_security_page(App *app) {
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
+
+    SecurityUi *sui = g_new0(SecurityUi, 1);
+    sui->app = app;
+
+    GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_add_css_class(card, "security-card");
+    GtkWidget *heading = gtk_label_new("Vault & Security Status");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "security-heading");
+    gtk_box_append(GTK_BOX(card), heading);
+
+    sui->enc_status = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(sui->enc_status), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(sui->enc_status), TRUE);
+    gtk_widget_add_css_class(sui->enc_status, "security-status");
+    gtk_box_append(GTK_BOX(card), sui->enc_status);
+
+    sui->key_status = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(sui->key_status), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(sui->key_status), TRUE);
+    gtk_widget_add_css_class(sui->key_status, "security-status");
+    gtk_box_append(GTK_BOX(card), sui->key_status);
+
+    static const char *static_rows[] = {
+        "File permissions: config and data folders 0700, files 0600",
+        "Saved passwords and autofill cards: desktop keyring (libsecret), not written to disk",
+        "Form security: password fields hardened (autocomplete=off / current-password), no plaintext input logging",
+        "Limits: bookmarks and settings.ini stay plain text with 0600 permissions; keyring strength depends on the desktop's Secret Service",
+        NULL,
+    };
+    for (int i = 0; static_rows[i] != NULL; i++) {
+        GtkWidget *row_label = gtk_label_new(static_rows[i]);
+        gtk_label_set_xalign(GTK_LABEL(row_label), 0.0f);
+        gtk_label_set_wrap(GTK_LABEL(row_label), TRUE);
+        gtk_widget_add_css_class(row_label, "security-detail");
+        gtk_box_append(GTK_BOX(card), row_label);
+    }
+    gtk_box_append(GTK_BOX(box), card);
+
+    GtkWidget *toggle = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(toggle), app->settings->encrypt_at_rest);
+    g_object_set_data_full(G_OBJECT(toggle), "security-ui", sui, g_free);
+    g_signal_connect(toggle, "notify::active", G_CALLBACK(on_atrest_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Encrypt history and session at rest",
+                                      "Seals history.jsonl, session.ini and the closed-tab list with AES-256-GCM. "
+                                      "The key lives in the desktop keyring (or a 0600 key file fallback). "
+                                      "Existing plain files are migrated on the next save; turning it off writes them back as plain text (0600).",
+                                      toggle));
+    security_ui_update(sui);
+
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
 static void on_tab_sleep_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     (void)spec;
     App *app = data;
@@ -13211,6 +13341,7 @@ static GtkWidget *settings_page_content(SettingsUi *ui, const char *id) {
     if (g_strcmp0(id, "privacy") == 0) return build_privacy_page(ui);
     if (g_strcmp0(id, "passwords") == 0) return build_passwords_page(ui);
     if (g_strcmp0(id, "ai") == 0) return build_ai_page(app);
+    if (g_strcmp0(id, "security") == 0) return build_security_page(app);
     if (g_strcmp0(id, "adblock") == 0) return build_adblock_page(app);
     if (g_strcmp0(id, "sites") == 0) return build_sites_page(ui);
     if (g_strcmp0(id, "bookmarks") == 0) return build_bookmarks_page(app);
@@ -13405,11 +13536,12 @@ static void save_session_now(App *app) {
     char *text = session_to_text(session);
     session_free(session);
     char *path = app_config_path(app, "session.ini");
-    char *dir = g_path_get_dirname(path);
-    g_mkdir_with_parents(dir, 0700);
-    g_free(dir);
+    Shared *sh = app_shared(app);
+    Runtime *rt = app_runtime(app);
+    gboolean encrypt = app->settings->encrypt_at_rest && sh != NULL && rt != NULL &&
+                       shared_atrest_key_ensure(rt, sh, app->profile_id);
     GError *error = NULL;
-    if (!g_file_set_contents(path, text, -1, &error)) {
+    if (!atrest_write_text(path, text, -1, encrypt ? sh->atrest_key : NULL, encrypt, &error)) {
         g_warning("search: could not save session: %s", error->message);
         g_error_free(error);
     }
@@ -13434,7 +13566,18 @@ static void schedule_save(App *app) {
 static gboolean restore_session(App *app) {
     char *path = app_config_path(app, "session.ini");
     char *text = NULL;
-    gboolean have = g_file_get_contents(path, &text, NULL, NULL);
+    Shared *sh = app_shared(app);
+    Runtime *rt = app_runtime(app);
+    gboolean decrypt = app->settings->encrypt_at_rest && sh != NULL && rt != NULL &&
+                       shared_atrest_key_ensure(rt, sh, app->profile_id);
+    GError *read_error = NULL;
+    gboolean have = atrest_read_text(path, decrypt ? sh->atrest_key : NULL, decrypt, &text, NULL, &read_error);
+    if (!have && read_error != NULL) {
+        if (!g_error_matches(read_error, G_FILE_ERROR, G_FILE_ERROR_NOENT) &&
+            !g_error_matches(read_error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
+            g_warning("search: could not read session: %s", read_error->message);
+        g_error_free(read_error);
+    }
     g_free(path);
     if (!have) return FALSE;
     Session *session = session_from_text(text);
@@ -20732,6 +20875,10 @@ static Runtime *runtime_create(GtkApplication *gapp) {
     rt->config_root = config_root;
     rt->data_root = data_root;
     rt->profiles = profiles_open(config_root, data_root);
+    // Existing config/data trees may have been created with a permissive
+    // umask; tighten them to 0700 directories and 0600 files at start-up.
+    atrest_secure_tree(config_root);
+    atrest_secure_tree(data_root);
     rt->shared = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     rt->apps = g_ptr_array_new();
     g_object_set_data(G_OBJECT(gapp), "search-runtime", rt);
@@ -20743,11 +20890,14 @@ static Shared *shared_for_profile(Runtime *rt, const char *profile_id) {
     if (shared != NULL) return shared;
     shared = g_new0(Shared, 1);
     char *path;
-    path = profile_data_path(rt->profiles, profile_id, "history.jsonl");
-    shared->history = history_open(path);
-    g_free(path);
     path = profile_config_path(rt->profiles, profile_id, "settings.ini");
     shared->settings = settings_open(path);
+    g_free(path);
+    shared->secrets = secrets_new_for_profile(profile_id);
+    gboolean encrypt = shared->settings->encrypt_at_rest &&
+                       shared_atrest_key_ensure(rt, shared, profile_id);
+    path = profile_data_path(rt->profiles, profile_id, "history.jsonl");
+    shared->history = history_open_ex(path, encrypt ? shared->atrest_key : NULL, encrypt);
     g_free(path);
     path = profile_config_path(rt->profiles, profile_id, "keywords.ini");
     shared->keywords = keyword_book_open(path);
@@ -20773,11 +20923,81 @@ static Shared *shared_for_profile(Runtime *rt, const char *profile_id) {
     path = profile_config_path(rt->profiles, profile_id, "devmode.ini");
     shared->devmode = devmode_open(path);
     g_free(path);
-    shared->secrets = secrets_new_for_profile(profile_id);
     shared->translate_cache = translate_cache_new();
     shared->ai_secrets = ai_secrets_new();
     g_hash_table_insert(rt->shared, g_strdup(profile_id), shared);
     return shared;
+}
+
+static Shared *app_shared(App *app) {
+    if (app == NULL) return NULL;
+    Runtime *rt = app_runtime(app);
+    if (rt == NULL) return NULL;
+    return g_hash_table_lookup(rt->shared, app->profile_id);
+}
+
+// Loads (or creates) the per-profile 256-bit at-rest key. The desktop keyring
+// is preferred; a 0600 key file is the fallback when no Secret Service runs.
+static gboolean shared_atrest_key_ensure(Runtime *rt, Shared *shared, const char *profile_id) {
+    if (rt == NULL || shared == NULL) return FALSE;
+    if (shared->atrest_key_ready) return TRUE;
+
+    char *b64 = secrets_vault_key_load(shared->secrets, profile_id);
+    if (b64 != NULL) {
+        if (atrest_key_from_base64(b64, shared->atrest_key)) {
+            g_free(b64);
+            shared->atrest_key_ready = TRUE;
+            shared->atrest_key_from_keyring = TRUE;
+            return TRUE;
+        }
+        g_free(b64);
+    }
+
+    char *keyfile = profile_config_path(rt->profiles, profile_id, "atrest.key");
+    if (g_file_test(keyfile, G_FILE_TEST_EXISTS)) {
+        GError *error = NULL;
+        if (atrest_key_load_or_create(keyfile, shared->atrest_key, NULL, &error)) {
+            shared->atrest_key_ready = TRUE;
+            shared->atrest_key_from_file = TRUE;
+            g_free(keyfile);
+            return TRUE;
+        }
+        if (error != NULL) {
+            g_warning("search: could not read the at-rest key file: %s", error->message);
+            g_error_free(error);
+        }
+        g_free(keyfile);
+        return FALSE;
+    }
+
+    GError *error = NULL;
+    if (!atrest_key_generate(shared->atrest_key, &error)) {
+        if (error != NULL) {
+            g_warning("search: could not create the at-rest key: %s", error->message);
+            g_error_free(error);
+        }
+        g_free(keyfile);
+        return FALSE;
+    }
+    char *new_b64 = atrest_key_to_base64(shared->atrest_key);
+    if (secrets_vault_key_store(shared->secrets, profile_id, new_b64)) {
+        shared->atrest_key_from_keyring = TRUE;
+    } else if (atrest_key_save_file(keyfile, shared->atrest_key, &error)) {
+        shared->atrest_key_from_file = TRUE;
+    } else {
+        if (error != NULL) {
+            g_warning("search: could not save the at-rest key: %s", error->message);
+            g_error_free(error);
+        }
+        g_free(new_b64);
+        g_free(keyfile);
+        memset(shared->atrest_key, 0, sizeof shared->atrest_key);
+        return FALSE;
+    }
+    g_free(new_b64);
+    g_free(keyfile);
+    shared->atrest_key_ready = TRUE;
+    return TRUE;
 }
 
 static char *load_script(const char *resource) {

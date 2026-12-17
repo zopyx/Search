@@ -31,7 +31,7 @@ int main(void) {
     // Pages are all present, described, and in the sidebar's order.
     static const char *wanted_pages[] = {
         "general", "appearance", "layout", "omnibox", "profiles", "tabs",
-        "downloads", "updates", "privacy", "passwords", "ai", "adblock", "sites", "bookmarks",
+        "downloads", "updates", "privacy", "passwords", "ai", "security", "adblock", "sites", "bookmarks",
         "keyboard", "autofill", "developer", "extensions", "advanced",
     };
     gsize page_count = 0;
@@ -103,6 +103,15 @@ int main(void) {
 
     hits = settings_index_search("fullscreen");
     EXPECT(results_contain(hits, "layout.fullscreen-hide-sidebar"), "search fullscreen sidebar");
+    g_ptr_array_unref(hits);
+
+    hits = settings_index_search("vault");
+    EXPECT(results_contain(hits, "security.at-rest"), "search vault encryption");
+    EXPECT(results_contain(hits, "security.status"), "search vault status");
+    g_ptr_array_unref(hits);
+
+    hits = settings_index_search("encrypt");
+    EXPECT(results_contain(hits, "security.at-rest"), "search encrypt at rest");
     g_ptr_array_unref(hits);
 
     hits = settings_index_search("zzzznotathing");
