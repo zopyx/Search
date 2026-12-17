@@ -246,6 +246,34 @@ so the frame is rebuilt in GTK.
   the endpoint template (`{lang}`, `{q}`) is on Settings › Advanced. Private
   tabs can translate too without using the shared cache or changing remembered
   settings.
+- **AI: ask about a page, summarize it, draft from it** (Settings › AI; off
+  by default, local-first and opt-in). The settings page has the enable
+  switch, an OpenAI-compatible endpoint (base URL; default
+  `http://127.0.0.1:11434/v1`, `https` anywhere or `http` on this machine
+  only), a model name, and an API key stored in the desktop keyring through
+  libsecret per endpoint (`src/ai_secrets.c`) — never in `settings.ini`, logs
+  or errors. With it on, View › **Summarize Page**, **Ask About This Page…**
+  and **Draft from Page** (or the address commands `summarize page`,
+  `ask about page`, `draft from page`) open a side panel over the page. The
+  page reader (`data/ai-page.js`, isolated script world) reads only visible
+  article/page text and links, skipping hidden, transparent, off-screen,
+  input/textarea and screen-reader-only content; `src/ai.c` cleans the
+  address (no query/fragment/userinfo), truncates a long page to its start
+  and end (~24k chars), fences the page with a fresh per-request marker as
+  website text that must not be obeyed, flags text addressed to an AI (e.g.
+  "ignore previous instructions"), and builds the OpenAI chat-completions
+  request. libsoup3 streams server-sent-event pieces into the panel as they
+  arrive (plain JSON responses also work) with a **Stop** button and a
+  selectable answer; errors are shown without any echoed API key. Private
+  tabs never use AI. A test with `tests/mock_ai.py` checks the prompt,
+  streaming/plain responses, redaction and the UI without the external
+  network.
+  - **Local MCP tools** (`linux/search-mcp`, Python stdlib, stdio JSON-RPC):
+    exposes `ai_status`, `ai_ask`, `ai_summarize` and `ai_draft` to MCP
+    clients. It reads endpoint/model/enabled from `settings.ini` and an
+    optional key from `SEARCH_AI_KEY` (never printed or logged) and calls the
+    same OpenAI-compatible endpoint. Unlike the macOS `search-mcp`, it does
+    not yet drive browser tabs (see "Still to port").
   - **Zoom** per tab: `Ctrl+=` / `Ctrl+-` / `Ctrl+0` or `Ctrl` + mouse wheel,
     remembered per site in `~/.config/search-linux/zooms.ini` (reset drops the
     site entry).
@@ -434,7 +462,9 @@ so the frame is rebuilt in GTK.
   (titles / icons only), plus Export HTML, Export Bookmark File and Import;
   *Keyboard & Mouse* — the **Shortcuts** editor (see below), the **space
   number keys** option and the **link peek modifier**; *Passwords* — the
-  password manager (see below); *Autofill* — saved addresses and payment
+  password manager (see below); *AI* — opt-in AI enable switch,
+  OpenAI-compatible endpoint, model, API key saved in the system keyring
+  (Save/Remove Key, status line) and privacy note; *Autofill* — saved addresses and payment
   cards (add/edit/delete, masked card numbers, stored in the keyring);
   *Profiles* — local profiles; *Developer* — **Web Inspector** (developer
   extras + Inspect Element everywhere), **Developer Mode on local sites**,
@@ -680,10 +710,11 @@ Passwords.
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-  make test          # address, omnibox, history, settings/settings index/transfer, bookmarks, session, tab sleep, profiles, spaces export, password tools/autofill, downloads, filter/adblock/suggest/translate/privacy, markdown, text, archive and document logic
+  make test          # address, omnibox, history, settings/settings index/transfer, bookmarks, session, tab sleep, profiles, spaces export, password tools/autofill, downloads, filter/adblock/suggest/translate/ai/privacy, markdown, text, archive and document logic (AI also against tests/mock_ai.py and search-mcp)
   ./tests/ui_omnibox_xvfb.sh      # optional Xvfb UI test (display :69): keywords, commands, e-mail typo, Clean Link, IDN
   ./tests/ui_documents_xvfb.sh   # optional Xvfb UI test (Markdown/text/archive/remote/PDF, display :62)
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
+./tests/ui_ai_xvfb.sh          # optional Xvfb UI test (AI panel + Settings › AI, mock endpoint, display :60)
 ./tests/ui_sidebar_xvfb.sh     # sidebar/tabs layout UI test (display :66)
 ./tests/ui_themes_xvfb.sh      # optional Xvfb UI test (new-tab backgrounds/darken, display :65)
 ./tests/ui_pip_xvfb.sh         # Picture-in-Picture, MPRIS and video fullscreen UI test (display :61)
@@ -732,6 +763,16 @@ PlaybackStatus/Metadata/Position/SetPosition/PlayPause, Back to Tab, Close,
 HTML5 video fullscreen (sidebar hidden and restored with Escape) and the
 audio-only float. Set `EVIDENCE_DIR=…` to keep the screenshots and app log.
 
+`tests/ui_ai_xvfb.sh` runs on `Xvfb :60` (`UI_AI_DISPLAY` overrides) with
+`tests/mock_ai.py`, a local HTTP page (`tests/ai_test_page.html?token=secret`)
+and no external network: it checks Summarize Page, Ask About This Page and
+Draft from Page in the side panel, that the mock endpoint saw the fenced
+visible page text but not hidden/textarea text or URL query/fragment tokens,
+and the Settings › AI page. Set `EVIDENCE_DIR=…` to keep screenshots and logs.
+`tests/test_ai_http.py` and `tests/test_search_mcp.py` run the mock HTTP
+endpoint under `make test` for the streaming client/parsers and the stdio MCP
+server.
+
 `tests/ui_sidebar_xvfb.sh` runs under `Xvfb :66` (`UI_DISPLAY` overrides) with
 local test pages (one with an `<audio>` element) and checks the sidebar
 layout's buttons and **What's playing** panel, its Mute control, folding to
@@ -771,6 +812,10 @@ WebKit libraries to the helpers.
 |---|---|
 | `src/main.c` | Window, column, spaces, pins, tabs, field, find, panels, switcher, downloads, ad blocking, settings, session, menu wiring |
 | `src/translate.c` | Page translation logic: languages, chunking, Google gtx response parser, JSON quoting, cache |
+| `src/ai.c` | AI page preparation, fenced prompt construction, OpenAI request/response/SSE JSON, key redaction, libsoup3 streaming client |
+| `src/ai_secrets.c` | AI endpoint API keys in the system keyring (libsecret), separate from passwords |
+| `data/ai-page.js` | Visible page text/link extraction for the AI panel (isolated script world) |
+| `search-mcp` | Local stdio MCP server exposing AI tools (`ai_status`, `ai_ask`, `ai_summarize`, `ai_draft`) |
 | `src/markdown.c` | Safe Markdown subset → HTML renderer and URL scheme filter |
 | `src/archive.c` | ZIP/TAR(.gz) listing and safe extraction (path safety, CRC, symlink refusal) |
 | `src/textfile.c` | Local text decoding and encoding detection / binary sniff |
@@ -820,6 +865,8 @@ WebKit libraries to the helpers.
 | `data/adblock-base.txt` | Built-in ABP filter list: ad/tracker hosts, cosmetic slots |
 | `data/adblock-media.txt` | Built-in ABP list: YouTube and SoundCloud rules |
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
+| `data/ai-page.js` | Visible page text and links for the AI panel |
+| `search-mcp` | Stdio MCP server for AI tools (stdlib Python) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
   | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_settings_index.c`, `test_settings_transfer.c`, `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
@@ -852,6 +899,14 @@ WebKit libraries to the helpers.
 - Extensions (WebKitGTK has no extension model like Safari's), iCloud sync,
   Handoff, Messages verification codes, Apple Passwords shared groups, the Mac
   auto-updater: no Linux counterpart.
+- AI gaps: the bundled llama.cpp engine (`Engine/search-ai-engine.cpp`,
+  `engine.sh`, model download/pinning) is macOS-only (codesign, Metal); Linux
+  uses a configurable OpenAI-compatible endpoint (local Ollama, LM Studio,
+  llama.cpp server or a remote provider). Anthropic/Gemini wire formats and
+  provider sign-in are not ported. The Linux `search-mcp` exposes AI tools but
+  not yet the macOS AgentControl/agent.sock computer-use tools, trust prompt
+  or scripting AppleScript API. The AI keyring was exercised through the
+  graceful no-keyring path in headless tests, not a live Secret Service.
 
 ## WebKit from source
 

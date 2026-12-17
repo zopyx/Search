@@ -234,6 +234,12 @@ static void test_commands(void) {
     EXPECT(omnibox_command_match("helloworld") == NULL, "long word is not a command");
     EXPECT(g_strcmp0(omnibox_command_match("sett"), "settings") == 0, "3-letter prefix");
     EXPECT(omnibox_command_match("se") == NULL, "too short to guess");
+    EXPECT(g_strcmp0(omnibox_command_match("summarize page"), "summarize-page") == 0,
+           "summarize page command");
+    EXPECT(g_strcmp0(omnibox_command_match("ask about this page"), "ask-about-page") == 0,
+           "ask about page command");
+    EXPECT(g_strcmp0(omnibox_command_match("draft page"), "draft-from-page") == 0,
+           "draft page command");
 
     GPtrArray *suggest = omnibox_command_suggest("priv tab", 4);
     gboolean found = FALSE;

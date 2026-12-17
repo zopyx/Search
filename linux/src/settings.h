@@ -93,6 +93,11 @@ typedef struct {
     gboolean translate_enabled; // page context menu offers Translate to …
     char *translate_target;     // target language code, "en" by default
     char *translate_endpoint;   // endpoint template with {lang} and {q}
+    // AI add-on (Settings › AI): opt-in, OpenAI-compatible endpoint; the API
+    // key is kept in the keyring, never in settings.ini.
+    gboolean ai_enabled;
+    char *ai_endpoint;          // base URL, e.g. http://127.0.0.1:11434/v1
+    char *ai_model;             // model name sent in requests
     // Tab memory: inactive tabs unload after the idle time or when more than
     // the limit of tabs are loaded; kept-awake tabs are never unloaded.
     gboolean tab_sleep_enabled;

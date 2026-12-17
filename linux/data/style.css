@@ -285,7 +285,8 @@ row.tab-row:hover .tab-close, row.tab-row.active:hover .tab-close { opacity: 1; 
 .settings-page-list row:hover { background-color: #f0f0f0; }
 .dark .settings-page-list row:hover { background-color: #262626; }
 .settings-page-list row:selected { background-color: #e7e7e7; }
-.dark .settings-page-list row:selected { background-color: #303030; }
+.light .settings-page-list row:selected { color: #171717; }
+.dark .settings-page-list row:selected { background-color: #303030; color: #ededed; }
 .settings-sidebar-title { font-size: 13px; font-weight: 600; }
 .settings-sidebar-desc { font-size: 11px; opacity: 0.62; }
 .settings-page-header { padding: 16px 16px 0; }
@@ -744,3 +745,38 @@ row.tab-group > box { padding: 0 8px; }
 .dark .pip-button:hover { background-color: #3d3d3d; }
 .light .pip-skip { background-color: #ffe8d6; color: #b54708; }
 .dark .pip-skip { background-color: #5a3216; color: #ffd3a8; }
+
+/* AI side panel: page questions, summaries and drafts (Settings › AI) */
+.ai-panel { min-width: 390px; }
+.ai-status {
+  padding: 0 16px 8px; font-size: 11px; opacity: 0.75;
+}
+.light .ai-status { color: #5f5f5f; }
+.dark .ai-status { color: #b0b0b0; }
+.ai-answer {
+  padding: 6px 16px 14px; font-size: 13px; line-height: 1.45;
+}
+.light .ai-answer { color: #171717; }
+.dark .ai-answer { color: #ededed; }
+.ai-input {
+  padding: 10px 14px 14px; border-top: 1px solid transparent;
+}
+.light .ai-input { border-top-color: #e8e8e8; }
+.dark .ai-input { border-top-color: #333333; }
+.ai-input entry { border-radius: 8px; min-height: 30px; }
+.light .ai-input entry { background-color: #f6f6f6; border: 1px solid #e8e8e8; }
+.dark .ai-input entry { background-color: #262626; border: 1px solid #333333; }
+.ai-send, .ai-stop {
+  padding: 4px 11px; border-radius: 8px; font-size: 12px; min-height: 28px;
+}
+.ai-send {
+  border: 1px solid transparent; background-image: none; box-shadow: none;
+}
+.light .ai-send { background-color: #171717; color: #ffffff; }
+.dark .ai-send { background-color: #ededed; color: #171717; }
+.ai-send:disabled { opacity: 0.45; }
+.ai-stop {
+  border: none; box-shadow: none; background-image: none;
+}
+.light .ai-stop { background-color: #f6f6f6; color: #171717; }
+.dark .ai-stop { background-color: #333333; color: #ededed; }

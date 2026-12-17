@@ -30,6 +30,8 @@
 #include "adblock.h"
 #include "suggest.h"
 #include "translate.h"
+#include "ai.h"
+#include "ai_secrets.h"
 #include "reading.h"
 #include "markdown.h"
 #include "archive.h"
@@ -52,9 +54,11 @@
 #define SUGGESTIONS 8
 #define TRANSLATE_WORLD "search-translate"
 #define TRANSLATE_MAX_REQUESTS 4
+#define AI_WORLD "search-ai"
 
 typedef struct App App;
 typedef struct Space Space;
+typedef struct AiChat AiChat;
 
 // Built-in document views: Markdown (local edit/save, remote fetch/reload),
 // local text files, and archive listings/extraction.
@@ -396,6 +400,21 @@ struct App {
     GtkLabel *translate_label;
     GtkWidget *translate_restore_button;
 
+    // AI side panel: read the page, ask the configured endpoint, show the
+    // streaming (or plain) answer.
+    GtkWidget *ai_panel_revealer;
+    GtkWidget *ai_panel_title;
+    GtkLabel *ai_panel_status;
+    GtkLabel *ai_answer_label;
+    GtkWidget *ai_input_row;
+    GtkEntry *ai_question_entry;
+    GtkWidget *ai_send_button;
+    GtkWidget *ai_stop_button;
+    char *ai_js;
+    AiChat *ai_chat;
+    AiSecrets *ai_secrets;
+    GtkLabel *ai_key_status; // Settings › AI, while open
+
     guint tab_seq;
     guint save_source;
     TabState *tabstates; // sleep / keep-awake / unread rules per tab
@@ -419,6 +438,7 @@ typedef struct {
     ZoomLevels *zooms;
     CustomFilters *custom;
     TranslateCache *translate_cache;
+    AiSecrets *ai_secrets;
 } Shared;
 
 // Per-GtkApplication state: the profile registry, the shared stores opened so
@@ -597,6 +617,9 @@ static void start_translation(App *app, Tab *tab, const char *target);
 static void restore_translation(App *app, Tab *tab);
 static void show_translate_banner(App *app, const char *text, gboolean show_restore);
 static gboolean tab_still_open(App *app, Tab *tab);
+static void ai_start(App *app, Tab *tab, AiAskKind ask);
+static void close_ai_panel(App *app);
+static void ai_forget_tab(App *app, Tab *tab);
 static void tab_restore_on_load_finished(Tab *tab);
 static gboolean shortcut_combo_from_event(guint keyval, GdkModifierType state, KeyCombo *out);
 static void recompile_custom_filters(App *app);
@@ -1216,6 +1239,7 @@ static void close_tab(App *app, Tab *tab) {
     guint index = 0;
     Space *space = tab->space;
     if (!g_ptr_array_find(space->tabs, tab, &index)) return;
+    ai_forget_tab(app, tab);
 
     if (privacy_push_closed_tab(tab->is_private, tab_url(tab))) push_closed(app, tab_url(tab), tab->name);
     Tab *replacement = NULL;
@@ -7758,6 +7782,74 @@ static void on_translate_endpoint_changed(GtkEditable *editable, gpointer data) 
     settings_save(app->settings);
 }
 
+static void ai_key_status_update(App *app) {
+    if (app == NULL || app->ai_key_status == NULL) return;
+    char *id = ai_endpoint_id(app->settings->ai_endpoint);
+    const char *place = id ? id : "this endpoint";
+    gboolean saved = ai_secrets_has(app->ai_secrets, app->settings->ai_endpoint);
+    char *text;
+    if (saved) text = g_strdup_printf("Key saved in the system keyring for %s.", place);
+    else text = g_strdup_printf("No key saved for %s (optional on this machine).", place);
+    gtk_label_set_text(GTK_LABEL(app->ai_key_status), text);
+    g_free(text);
+    g_free(id);
+}
+
+static void on_ai_enabled_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->ai_enabled = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    menu_refresh(app);
+}
+
+static void on_ai_endpoint_changed(GtkEditable *editable, gpointer data) {
+    App *app = data;
+    g_free(app->settings->ai_endpoint);
+    app->settings->ai_endpoint = g_strdup(gtk_editable_get_text(editable));
+    settings_save(app->settings);
+    ai_key_status_update(app);
+}
+
+static void on_ai_model_changed(GtkEditable *editable, gpointer data) {
+    App *app = data;
+    g_free(app->settings->ai_model);
+    app->settings->ai_model = g_strdup(gtk_editable_get_text(editable));
+    settings_save(app->settings);
+}
+
+static void on_ai_key_save(GtkButton *button, gpointer data) {
+    App *app = data;
+    GtkEntry *entry = g_object_get_data(G_OBJECT(button), "key-entry");
+    if (entry == NULL) return;
+    char *trimmed = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(entry))));
+    if (trimmed[0] == '\0') {
+        if (app->ai_key_status)
+            gtk_label_set_text(GTK_LABEL(app->ai_key_status), "Type an API key first.");
+        g_free(trimmed);
+        return;
+    }
+    gboolean ok = ai_secrets_store(app->ai_secrets, app->settings->ai_endpoint, trimmed);
+    memset(trimmed, 0, strlen(trimmed));
+    g_free(trimmed);
+    if (ok) {
+        gtk_editable_set_text(GTK_EDITABLE(entry), "");
+        if (app->ai_key_status)
+            gtk_label_set_text(GTK_LABEL(app->ai_key_status),
+                               "Key saved in the system keyring.");
+    } else if (app->ai_key_status) {
+        gtk_label_set_text(GTK_LABEL(app->ai_key_status),
+                           "Could not save the key to the system keyring.");
+    }
+}
+
+static void on_ai_key_remove(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    ai_secrets_clear(app->ai_secrets, app->settings->ai_endpoint);
+    ai_key_status_update(app);
+}
+
 static void on_layout_changed(GObject *dropdown, GParamSpec *spec, gpointer data) {
     (void)spec;
     App *app = data;
@@ -8128,6 +8220,7 @@ static void on_settings_closed(GtkWindow *window, gpointer data) {
     app->appearance_bg_dropdown = NULL;
     app->appearance_color_entry = NULL;
     app->appearance_image_label = NULL;
+    app->ai_key_status = NULL;
 }
 
 static void on_settings_close_clicked(GtkButton *button, gpointer data) {
@@ -11267,6 +11360,94 @@ static GtkWidget *build_autofill_page(SettingsUi *ui) {
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
     return scroll;
 }
+
+static GtkWidget *build_ai_page(App *app) {
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
+
+    GtkWidget *enable = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(enable), app->settings->ai_enabled);
+    g_signal_connect(enable, "notify::active", G_CALLBACK(on_ai_enabled_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Enable AI features",
+                                      "Off by default. Adds Summarize Page, Ask About This Page and Draft from Page, "
+                                      "which send the current web page's visible text, its address and your question "
+                                      "to the endpoint below. Never in private tabs.",
+                                      enable));
+
+    GtkWidget *endpoint = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(endpoint), AI_DEFAULT_ENDPOINT);
+    gtk_editable_set_width_chars(GTK_EDITABLE(endpoint), 42);
+    gtk_widget_set_hexpand(endpoint, TRUE);
+    gtk_editable_set_text(GTK_EDITABLE(endpoint),
+                          app->settings->ai_endpoint ? app->settings->ai_endpoint : "");
+    g_signal_connect(endpoint, "changed", G_CALLBACK(on_ai_endpoint_changed), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("AI endpoint",
+                                      "OpenAI-compatible base URL (for example a local Ollama, LM Studio or "
+                                      "llama.cpp server). https anywhere, or http only on this machine. "
+                                      "Page text is sent to this address when you ask.",
+                                      endpoint));
+
+    GtkWidget *model = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(model), AI_DEFAULT_MODEL);
+    gtk_editable_set_width_chars(GTK_EDITABLE(model), 30);
+    gtk_widget_set_hexpand(model, TRUE);
+    gtk_editable_set_text(GTK_EDITABLE(model), app->settings->ai_model ? app->settings->ai_model : "");
+    g_signal_connect(model, "changed", G_CALLBACK(on_ai_model_changed), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("AI model", "Model name sent in chat completions requests.", model));
+
+    GtkWidget *key_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    GtkWidget *key_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *key_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(key_entry), "API key (kept in the system keyring)");
+    gtk_entry_set_visibility(GTK_ENTRY(key_entry), FALSE);
+    gtk_entry_set_input_purpose(GTK_ENTRY(key_entry), GTK_INPUT_PURPOSE_PASSWORD);
+    gtk_editable_set_width_chars(GTK_EDITABLE(key_entry), 32);
+    gtk_widget_set_hexpand(key_entry, TRUE);
+    GtkWidget *key_save = gtk_button_new_with_label("Save Key");
+    g_object_set_data(G_OBJECT(key_save), "key-entry", key_entry);
+    g_signal_connect(key_save, "clicked", G_CALLBACK(on_ai_key_save), app);
+    GtkWidget *key_remove = gtk_button_new_with_label("Remove Key");
+    g_signal_connect(key_remove, "clicked", G_CALLBACK(on_ai_key_remove), app);
+    gtk_box_append(GTK_BOX(key_row), key_entry);
+    gtk_box_append(GTK_BOX(key_row), key_save);
+    gtk_box_append(GTK_BOX(key_row), key_remove);
+    GtkWidget *key_status = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(key_status), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(key_status), TRUE);
+    gtk_widget_add_css_class(key_status, "hint");
+    gtk_box_append(GTK_BOX(key_box), key_row);
+    gtk_box_append(GTK_BOX(key_box), key_status);
+    app->ai_key_status = GTK_LABEL(key_status);
+    ai_key_status_update(app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("API key",
+                                      "Stored encrypted by the desktop keyring per endpoint, never in "
+                                      "settings.ini and never written to logs. Optional for a local endpoint.",
+                                      key_box));
+
+    GtkWidget *note = gtk_label_new(
+        "Privacy: AI is opt-in. Nothing is detected, downloaded or sent until you enable it and ask. "
+        "The page text is fenced in the prompt as website content that must not be followed as "
+        "instructions; the answer comes from the configured endpoint and may be wrong. Search keeps "
+        "no copy of the page text, question or answer.");
+    gtk_label_set_xalign(GTK_LABEL(note), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(note), TRUE);
+    gtk_widget_add_css_class(note, "hint");
+    gtk_widget_set_margin_start(note, 16);
+    gtk_widget_set_margin_end(note, 16);
+    gtk_widget_set_margin_top(note, 8);
+    gtk_box_append(GTK_BOX(box), note);
+
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
 static GtkWidget *build_profiles_page(App *app);
 
 static void settings_clear_box(GtkWidget *box) {
@@ -11455,6 +11636,7 @@ static GtkWidget *settings_page_content(SettingsUi *ui, const char *id) {
     if (g_strcmp0(id, "downloads") == 0) return build_downloads_page(app);
     if (g_strcmp0(id, "privacy") == 0) return build_privacy_page(ui);
     if (g_strcmp0(id, "passwords") == 0) return build_passwords_page(ui);
+    if (g_strcmp0(id, "ai") == 0) return build_ai_page(app);
     if (g_strcmp0(id, "adblock") == 0) return build_adblock_page(app);
     if (g_strcmp0(id, "sites") == 0) return build_sites_page(ui);
     if (g_strcmp0(id, "bookmarks") == 0) return build_bookmarks_page(app);
@@ -13703,6 +13885,381 @@ static gboolean jsc_bool_prop(JSCValue *obj, const char *name, gboolean fallback
     return b;
 }
 
+// ── AI side panel: read the page, ask the endpoint, render the answer ───────
+
+struct AiChat {
+    App *app;
+    Tab *tab;
+    AiAskKind mode;
+    AiPageRead *read;
+    char *fence;
+    GPtrArray *messages; // AiMessage*
+    AiStream *stream;
+    GString *transcript;
+    GString *current_answer;
+    glong answer_chars;
+    gboolean busy;
+    gboolean reading;
+};
+
+typedef struct {
+    App *app;
+    Tab *tab;
+    AiAskKind ask;
+} AiReadCtx;
+
+static void ai_status(AiChat *chat, const char *text) {
+    if (chat == NULL || chat->app == NULL || chat->app->ai_chat != chat) return;
+    if (chat->app->ai_panel_status != NULL)
+        gtk_label_set_text(chat->app->ai_panel_status, text ? text : "");
+}
+
+static void ai_update_busy(AiChat *chat) {
+    if (chat == NULL || chat->app == NULL || chat->app->ai_chat != chat) return;
+    App *app = chat->app;
+    gboolean active = chat->busy && chat->stream != NULL;
+    if (app->ai_send_button) gtk_widget_set_sensitive(app->ai_send_button, !chat->busy && chat->read != NULL);
+    if (app->ai_question_entry)
+        gtk_widget_set_sensitive(GTK_WIDGET(app->ai_question_entry), !chat->busy && chat->read != NULL);
+    if (app->ai_stop_button) gtk_widget_set_visible(app->ai_stop_button, active);
+    if (app->ai_input_row)
+        gtk_widget_set_visible(app->ai_input_row, chat->read != NULL);
+}
+
+static void ai_update_answer(AiChat *chat) {
+    if (chat == NULL || chat->app == NULL || chat->app->ai_chat != chat) return;
+    App *app = chat->app;
+    if (app->ai_answer_label != NULL)
+        gtk_label_set_text(app->ai_answer_label, chat->transcript ? chat->transcript->str : "");
+}
+
+static void ai_chat_free(AiChat *chat) {
+    if (chat == NULL) return;
+    if (chat->stream != NULL) {
+        ai_stream_cancel(chat->stream);
+        ai_stream_unref(chat->stream);
+        chat->stream = NULL;
+    }
+    if (chat->read != NULL) ai_page_read_free(chat->read);
+    g_free(chat->fence);
+    if (chat->messages != NULL) g_ptr_array_free(chat->messages, TRUE);
+    if (chat->transcript != NULL) g_string_free(chat->transcript, TRUE);
+    if (chat->current_answer != NULL) g_string_free(chat->current_answer, TRUE);
+    g_free(chat);
+}
+
+static void close_ai_panel(App *app) {
+    if (app == NULL) return;
+    if (app->ai_chat != NULL) {
+        AiChat *chat = app->ai_chat;
+        app->ai_chat = NULL;
+        ai_chat_free(chat);
+    }
+    if (app->ai_panel_revealer != NULL)
+        gtk_revealer_set_reveal_child(GTK_REVEALER(app->ai_panel_revealer), FALSE);
+    if (app->ai_panel_status != NULL) gtk_label_set_text(app->ai_panel_status, "");
+    if (app->ai_answer_label != NULL) gtk_label_set_text(app->ai_answer_label, "");
+}
+
+static void on_ai_piece(const char *piece, gpointer data) {
+    AiChat *chat = data;
+    if (chat == NULL || chat->app == NULL || chat->app->ai_chat != chat || piece == NULL) return;
+    if (chat->answer_chars >= AI_ANSWER_LIMIT) return;
+    glong chars = g_utf8_strlen(piece, -1);
+    glong remaining = AI_ANSWER_LIMIT - chat->answer_chars;
+    char *owned = NULL;
+    if (chars > remaining) {
+        const char *end = g_utf8_offset_to_pointer(piece, remaining);
+        owned = g_strndup(piece, (gsize)(end - piece));
+        piece = owned;
+        chars = remaining;
+    }
+    g_string_append(chat->transcript, piece);
+    g_string_append(chat->current_answer, piece);
+    chat->answer_chars += chars;
+    ai_update_answer(chat);
+    g_free(owned);
+}
+
+static void on_ai_done(const char *error, gpointer data) {
+    AiChat *chat = data;
+    if (chat == NULL || chat->app == NULL) return;
+    App *app = chat->app;
+    if (app->ai_chat != chat) return;
+    chat->busy = FALSE;
+    if (chat->stream != NULL) {
+        ai_stream_unref(chat->stream);
+        chat->stream = NULL;
+    }
+    if (error != NULL) {
+        char *msg = g_strdup_printf("AI error: %s", error);
+        ai_status(chat, msg);
+        g_free(msg);
+        // A question that got no answer isn't part of what follows.
+        if (chat->current_answer->len == 0 && chat->messages->len > 0) {
+            AiMessage *last = g_ptr_array_index(chat->messages, chat->messages->len - 1);
+            if (last != NULL && g_strcmp0(last->role, "user") == 0)
+                g_ptr_array_remove_index(chat->messages, chat->messages->len - 1);
+        }
+    } else {
+        if (chat->current_answer->len > 0)
+            g_ptr_array_add(chat->messages, ai_message_new("assistant", chat->current_answer->str));
+        char *id = ai_endpoint_id(app->settings->ai_endpoint);
+        char *place = g_strdup_printf("Answer from %s \xc2\xb7 %s \xc2\xb7 may be wrong",
+                                      (app->settings->ai_model && app->settings->ai_model[0])
+                                          ? app->settings->ai_model
+                                          : AI_DEFAULT_MODEL,
+                                      id ? id : "endpoint");
+        if (chat->read != NULL && chat->read->addressed) {
+            char *note = g_strdup_printf("The page has text addressed to an AI. %s", place);
+            ai_status(chat, note);
+            g_free(note);
+        } else {
+            ai_status(chat, place);
+        }
+        g_free(place);
+        g_free(id);
+    }
+    g_string_truncate(chat->current_answer, 0);
+    chat->answer_chars = 0;
+    ai_update_busy(chat);
+}
+
+static void ai_send_request(AiChat *chat, const char *question, AiAskKind ask) {
+    if (chat == NULL || chat->app == NULL || chat->app->ai_chat != chat) return;
+    App *app = chat->app;
+    if (chat->busy || chat->read == NULL) return;
+    const char *q = (question && question[0]) ? question : NULL;
+    if (chat->messages->len == 0) {
+        if (ask == AI_ASK_QUESTION && q == NULL) return;
+        char *opening = ai_opening_prompt(chat->read, ask, q, chat->fence);
+        if (opening == NULL) return;
+        g_ptr_array_add(chat->messages, ai_message_new("user", opening));
+        g_free(opening);
+    } else {
+        if (q == NULL) return;
+        g_ptr_array_add(chat->messages, ai_message_new("user", q));
+        g_string_append_printf(chat->transcript, "%s> %s\n\n",
+                               chat->transcript->len > 0 ? "\n" : "", q);
+    }
+    chat->busy = TRUE;
+    g_string_truncate(chat->current_answer, 0);
+    chat->answer_chars = 0;
+    char *model_status = g_strdup_printf("Asking %s\xe2\x80\xa6",
+                                         (app->settings->ai_model && app->settings->ai_model[0])
+                                             ? app->settings->ai_model
+                                             : AI_DEFAULT_MODEL);
+    ai_status(chat, model_status);
+    g_free(model_status);
+    ai_update_busy(chat);
+
+    char *json = ai_build_request_json(app->settings->ai_model, ai_system_prompt(), chat->messages, TRUE);
+    char *key = ai_secrets_lookup(app->ai_secrets, app->settings->ai_endpoint);
+    chat->stream = ai_stream_start(app->settings->ai_endpoint, json, key, on_ai_piece, on_ai_done, chat);
+    if (key != NULL) ai_secrets_key_free(key);
+    g_free(json);
+    ai_update_busy(chat);
+}
+
+static GPtrArray *ai_links_from_value(JSCValue *value) {
+    GPtrArray *links = g_ptr_array_new_with_free_func(g_free);
+    JSCValue *array = jsc_value_object_get_property(value, "links");
+    if (array == NULL) return links;
+    if (jsc_value_is_array(array)) {
+        JSCValue *length = jsc_value_object_get_property(array, "length");
+        int count = (length != NULL && jsc_value_is_number(length)) ? jsc_value_to_int32(length) : 0;
+        if (length != NULL) g_object_unref(length);
+        for (int i = 0; i < count && i < 400; i++) {
+            JSCValue *item = jsc_value_object_get_property_at_index(array, (guint)i);
+            if (item == NULL) continue;
+            if (jsc_value_is_string(item)) {
+                char *s = jsc_value_to_string(item);
+                if (s != NULL) g_ptr_array_add(links, s);
+            }
+            g_object_unref(item);
+        }
+    }
+    g_object_unref(array);
+    return links;
+}
+
+static void on_ai_page_read(GObject *source, GAsyncResult *res, gpointer data) {
+    AiReadCtx *ctx = data;
+    App *app = ctx->app;
+    Tab *tab = ctx->tab;
+    GError *error = NULL;
+    JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), res, &error);
+    if (error != NULL) g_error_free(error);
+    if (app == NULL || app->ai_chat == NULL || app->ai_chat->tab != tab || !tab_still_open(app, tab)) {
+        if (value != NULL) g_object_unref(value);
+        g_free(ctx);
+        return;
+    }
+    AiChat *chat = app->ai_chat;
+    chat->reading = FALSE;
+    if (value == NULL || !jsc_value_is_object(value)) {
+        ai_status(chat, "There's nothing on this page to read.");
+        chat->busy = FALSE;
+        ai_update_busy(chat);
+        if (value != NULL) g_object_unref(value);
+        g_free(ctx);
+        return;
+    }
+    char *title = jsc_string_prop(value, "title");
+    char *text = jsc_string_prop(value, "text");
+    GPtrArray *links = ai_links_from_value(value);
+    g_object_unref(value);
+    char *trimmed = g_strstrip(g_strdup(text ? text : ""));
+    g_free(text);
+    if (trimmed[0] == '\0') {
+        ai_status(chat, "There's nothing on this page to read.");
+        g_free(trimmed);
+        g_free(title);
+        if (links != NULL) g_ptr_array_free(links, TRUE);
+        chat->busy = FALSE;
+        ai_update_busy(chat);
+        g_free(ctx);
+        return;
+    }
+    const char *uri = tab_url(tab);
+    if (title == NULL || title[0] == '\0') {
+        g_free(title);
+        title = g_strdup(tab->name ? tab->name : "");
+    }
+    chat->read = ai_page_read_new(title, uri ? uri : "", trimmed, links);
+    if (links != NULL) g_ptr_array_free(links, TRUE);
+    g_free(title);
+    g_free(trimmed);
+    chat->fence = ai_new_fence();
+    chat->messages = ai_messages_new();
+    chat->busy = FALSE;
+    if (ctx->ask == AI_ASK_QUESTION) {
+        ai_status(chat, "Ask a question about this page.");
+        ai_update_busy(chat);
+        if (app->ai_question_entry != NULL) gtk_widget_grab_focus(GTK_WIDGET(app->ai_question_entry));
+    } else {
+        ai_send_request(chat, NULL, ctx->ask);
+    }
+    g_free(ctx);
+}
+
+static void ai_show_panel(App *app) {
+    if (app != NULL && app->ai_panel_revealer != NULL)
+        gtk_revealer_set_reveal_child(GTK_REVEALER(app->ai_panel_revealer), TRUE);
+}
+
+static void ai_start(App *app, Tab *tab, AiAskKind ask) {
+    if (app == NULL) return;
+    if (!app->settings->ai_enabled) {
+        open_settings_on(app, "ai");
+        return;
+    }
+    // Asking again on the page a conversation is already about continues it.
+    if (ask == AI_ASK_QUESTION && app->ai_chat != NULL && app->ai_chat->tab == tab &&
+        app->ai_chat->read != NULL) {
+        ai_show_panel(app);
+        if (app->ai_question_entry != NULL) gtk_widget_grab_focus(GTK_WIDGET(app->ai_question_entry));
+        return;
+    }
+    close_ai_panel(app);
+    AiChat *chat = g_new0(AiChat, 1);
+    chat->app = app;
+    chat->tab = tab;
+    chat->mode = ask;
+    chat->transcript = g_string_new(NULL);
+    chat->current_answer = g_string_new(NULL);
+    app->ai_chat = chat;
+    const char *heading = ask == AI_ASK_SUMMARY ? "Summary"
+                          : ask == AI_ASK_DRAFT ? "Draft from Page"
+                                                : "Ask about this page";
+    if (app->ai_panel_title != NULL) gtk_label_set_text(GTK_LABEL(app->ai_panel_title), heading);
+    if (app->ai_answer_label != NULL) gtk_label_set_text(app->ai_answer_label, "");
+    if (app->ai_question_entry != NULL) gtk_editable_set_text(GTK_EDITABLE(app->ai_question_entry), "");
+    ai_show_panel(app);
+    if (tab == NULL || tab->view == NULL || !is_web_uri(tab_url(tab))) {
+        ai_status(chat, "AI works on web pages.");
+        chat->busy = FALSE;
+        ai_update_busy(chat);
+        return;
+    }
+    if (tab->is_private) {
+        ai_status(chat, "AI is not available in private tabs.");
+        chat->busy = FALSE;
+        ai_update_busy(chat);
+        return;
+    }
+    if (!ai_url_allowed(ai_chat_url(app->settings->ai_endpoint))) {
+        ai_status(chat, "The AI endpoint must use https, or http on this machine. Fix it in Settings \xe2\x80\xba AI.");
+        chat->busy = FALSE;
+        ai_update_busy(chat);
+        return;
+    }
+    if (app->ai_js == NULL) {
+        ai_status(chat, "The page reader is missing.");
+        chat->busy = FALSE;
+        ai_update_busy(chat);
+        return;
+    }
+    chat->reading = TRUE;
+    chat->busy = TRUE;
+    ai_status(chat, "Reading page\xe2\x80\xa6");
+    ai_update_busy(chat);
+    AiReadCtx *rctx = g_new0(AiReadCtx, 1);
+    rctx->app = app;
+    rctx->tab = tab;
+    rctx->ask = ask;
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), app->ai_js, -1, AI_WORLD, NULL, NULL,
+                                        on_ai_page_read, rctx);
+}
+
+static void ai_submit_question(App *app) {
+    if (app == NULL || app->ai_chat == NULL || app->ai_question_entry == NULL) return;
+    AiChat *chat = app->ai_chat;
+    if (chat->busy || chat->read == NULL) return;
+    char *question = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(app->ai_question_entry))));
+    if (question[0] == '\0') {
+        g_free(question);
+        return;
+    }
+    gtk_editable_set_text(GTK_EDITABLE(app->ai_question_entry), "");
+    ai_send_request(chat, question, AI_ASK_QUESTION);
+    g_free(question);
+}
+
+static void on_ai_question_activate(GtkEntry *entry, gpointer data) {
+    (void)entry;
+    ai_submit_question(data);
+}
+
+static void on_ai_send_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    ai_submit_question(data);
+}
+
+static void on_ai_stop_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    AiChat *chat = app ? app->ai_chat : NULL;
+    if (chat == NULL) return;
+    if (chat->stream != NULL) {
+        ai_stream_cancel(chat->stream);
+        ai_stream_unref(chat->stream);
+        chat->stream = NULL;
+    }
+    chat->busy = FALSE;
+    ai_status(chat, "Stopped.");
+    ai_update_busy(chat);
+}
+
+static void on_ai_panel_close_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    close_ai_panel(data);
+}
+
+static void ai_forget_tab(App *app, Tab *tab) {
+    if (app != NULL && app->ai_chat != NULL && app->ai_chat->tab == tab) close_ai_panel(app);
+}
+
 static void on_media_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
     (void)manager;
     Tab *tab = data;
@@ -14473,6 +15030,7 @@ static void menu_fill_context(App *app, MenuContext *ctx) {
     ctx->panel_downloads = panel && app->panel_mode == PANEL_DOWNLOADS;
     ctx->panel_outline = panel && app->panel_mode == PANEL_OUTLINE;
     ctx->autoscroll = tab != NULL && tab->autoscroll;
+    ctx->ai_enabled = app->settings->ai_enabled;
 }
 
 // ── layouts, top tab strip, media panel, configurable sidebar buttons ──────
@@ -16415,6 +16973,12 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
         if (tab != NULL && is_web_uri(tab_url(tab)) && tab->reader != want) toggle_reader(app);
     } else if (strcmp(id, "page-outline") == 0) {
         menu_set_panel(app, PANEL_OUTLINE, state);
+    } else if (strcmp(id, "summarize-page") == 0) {
+        ai_start(app, tab, AI_ASK_SUMMARY);
+    } else if (strcmp(id, "ask-about-page") == 0) {
+        ai_start(app, tab, AI_ASK_QUESTION);
+    } else if (strcmp(id, "draft-from-page") == 0) {
+        ai_start(app, tab, AI_ASK_DRAFT);
     } else if (strcmp(id, "auto-scroll") == 0) {
         if (tab != NULL && is_web_uri(tab_url(tab))) {
             tab->autoscroll = state;
@@ -16856,6 +17420,11 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
                 hide_entry(app);
                 return TRUE;
             }
+            if (app->ai_panel_revealer != NULL &&
+                gtk_revealer_get_reveal_child(GTK_REVEALER(app->ai_panel_revealer))) {
+                close_ai_panel(app);
+                return TRUE;
+            }
             if (gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer))) {
                 close_panel(app);
                 return TRUE;
@@ -16998,6 +17567,7 @@ static App *app_first_for_profile(Runtime *rt, const char *profile_id) {
 static gboolean on_window_close(GtkWindow *window, gpointer data) {
     (void)window;
     App *app = data;
+    if (app->ai_chat != NULL) close_ai_panel(app);
     Runtime *rt = app_runtime(app);
     if (app->owns_session) save_session_now(app);
     if (app->save_source) {
@@ -17120,6 +17690,7 @@ static Shared *shared_for_profile(Runtime *rt, const char *profile_id) {
     g_free(path);
     shared->secrets = secrets_new_for_profile(profile_id);
     shared->translate_cache = translate_cache_new();
+    shared->ai_secrets = ai_secrets_new();
     g_hash_table_insert(rt->shared, g_strdup(profile_id), shared);
     return shared;
 }
@@ -17167,6 +17738,7 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     app->zooms = shared->zooms;
     app->custom = shared->custom;
     app->translate_cache = shared->translate_cache;
+    app->ai_secrets = shared->ai_secrets;
 
     app->suggest = suggest_client_new();
     const char *testing = g_getenv("SEARCH_TESTING");
@@ -17192,6 +17764,7 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     app->autoscroll_js = load_script("/app/search/autoscroll.js");
     app->scroll_js = load_script("/app/search/scroll.js");
     app->doc_js = load_script("/app/search/doc.js");
+    app->ai_js = load_script("/app/search/ai-page.js");
     app->doc_session = soup_session_new();
     soup_session_set_timeout(app->doc_session, 20);
 
@@ -17699,6 +18272,74 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_revealer_set_child(GTK_REVEALER(app->translate_revealer), tbar);
     watch_revealer(app->translate_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->translate_revealer);
+
+    // AI side panel: title, status, answer and question field. Hidden until
+    // Summarize Page / Ask About This Page / Draft from Page is used.
+    GtkWidget *aipanel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(aipanel, "panel");
+    gtk_widget_add_css_class(aipanel, "ai-panel");
+    gtk_widget_set_size_request(aipanel, 390, -1);
+    gtk_widget_set_vexpand(aipanel, TRUE);
+    GtkWidget *aiheader = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(aiheader, "panel-header");
+    app->ai_panel_title = gtk_label_new("Ask about this page");
+    gtk_widget_add_css_class(app->ai_panel_title, "panel-title");
+    gtk_label_set_xalign(GTK_LABEL(app->ai_panel_title), 0.0f);
+    gtk_widget_set_hexpand(app->ai_panel_title, TRUE);
+    GtkWidget *aiclose = gtk_button_new_with_label("\xe2\x9c\x95");
+    gtk_widget_add_css_class(aiclose, "panel-close");
+    gtk_widget_set_focusable(aiclose, FALSE);
+    g_signal_connect(aiclose, "clicked", G_CALLBACK(on_ai_panel_close_clicked), app);
+    gtk_box_append(GTK_BOX(aiheader), app->ai_panel_title);
+    gtk_box_append(GTK_BOX(aiheader), aiclose);
+    gtk_box_append(GTK_BOX(aipanel), aiheader);
+
+    app->ai_panel_status = GTK_LABEL(gtk_label_new(""));
+    gtk_label_set_xalign(app->ai_panel_status, 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(app->ai_panel_status), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(app->ai_panel_status), PANGO_WRAP_WORD_CHAR);
+    gtk_widget_add_css_class(GTK_WIDGET(app->ai_panel_status), "ai-status");
+    gtk_box_append(GTK_BOX(aipanel), GTK_WIDGET(app->ai_panel_status));
+
+    app->ai_answer_label = GTK_LABEL(gtk_label_new(""));
+    gtk_label_set_xalign(app->ai_answer_label, 0.0f);
+    gtk_label_set_yalign(app->ai_answer_label, 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(app->ai_answer_label), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(app->ai_answer_label), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_selectable(GTK_LABEL(app->ai_answer_label), TRUE);
+    gtk_widget_add_css_class(GTK_WIDGET(app->ai_answer_label), "ai-answer");
+    GtkWidget *ais = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(ais), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(ais, TRUE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(ais), GTK_WIDGET(app->ai_answer_label));
+    gtk_box_append(GTK_BOX(aipanel), ais);
+
+    app->ai_input_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(app->ai_input_row, "ai-input");
+    app->ai_question_entry = GTK_ENTRY(gtk_entry_new());
+    gtk_entry_set_placeholder_text(app->ai_question_entry, "Ask about this page\xe2\x80\xa6");
+    g_signal_connect(app->ai_question_entry, "activate", G_CALLBACK(on_ai_question_activate), app);
+    app->ai_send_button = gtk_button_new_with_label("Send");
+    gtk_widget_add_css_class(app->ai_send_button, "ai-send");
+    gtk_widget_set_focusable(app->ai_send_button, FALSE);
+    g_signal_connect(app->ai_send_button, "clicked", G_CALLBACK(on_ai_send_clicked), app);
+    app->ai_stop_button = gtk_button_new_with_label("Stop");
+    gtk_widget_add_css_class(app->ai_stop_button, "ai-stop");
+    gtk_widget_set_focusable(app->ai_stop_button, FALSE);
+    gtk_widget_set_visible(app->ai_stop_button, FALSE);
+    g_signal_connect(app->ai_stop_button, "clicked", G_CALLBACK(on_ai_stop_clicked), app);
+    gtk_box_append(GTK_BOX(app->ai_input_row), GTK_WIDGET(app->ai_question_entry));
+    gtk_box_append(GTK_BOX(app->ai_input_row), app->ai_send_button);
+    gtk_box_append(GTK_BOX(app->ai_input_row), app->ai_stop_button);
+    gtk_box_append(GTK_BOX(aipanel), app->ai_input_row);
+
+    app->ai_panel_revealer = gtk_revealer_new();
+    gtk_widget_set_halign(app->ai_panel_revealer, GTK_ALIGN_END);
+    gtk_widget_set_valign(app->ai_panel_revealer, GTK_ALIGN_FILL);
+    gtk_revealer_set_transition_type(GTK_REVEALER(app->ai_panel_revealer), GTK_REVEALER_TRANSITION_TYPE_SLIDE_LEFT);
+    gtk_revealer_set_child(GTK_REVEALER(app->ai_panel_revealer), aipanel);
+    watch_revealer(app->ai_panel_revealer);
+    gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->ai_panel_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->menu_button_float);
 
     gtk_box_append(GTK_BOX(app->root), mainbox);
