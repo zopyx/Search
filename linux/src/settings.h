@@ -43,6 +43,9 @@ typedef struct {
     gboolean remember_download_folder; // start that dialog in the last folder (off)
     gboolean always_show_downloads;    // keep the sidebar's Downloads button (off)
     char *last_download_dir;           // the folder picked last, empty for none
+    gboolean translate_enabled; // page context menu offers Translate to …
+    char *translate_target;     // target language code, "en" by default
+    char *translate_endpoint;   // endpoint template with {lang} and {q}
 } Settings;
 
 Settings *settings_open(const char *path);

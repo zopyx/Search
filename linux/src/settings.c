@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "translate.h"
 
 #include <glib/gstdio.h>
 
@@ -78,6 +79,9 @@ Settings *settings_open(const char *path) {
     s->remember_download_folder = FALSE;
     s->always_show_downloads = FALSE;
     s->last_download_dir = g_strdup("");
+    s->translate_enabled = TRUE;
+    s->translate_target = g_strdup(TRANSLATE_DEFAULT_TARGET);
+    s->translate_endpoint = g_strdup(TRANSLATE_DEFAULT_ENDPOINT);
 
     GKeyFile *file = g_key_file_new();
     GError *error = NULL;
@@ -96,6 +100,20 @@ Settings *settings_open(const char *path) {
         if (proxy) {
             g_free(s->proxy);
             s->proxy = proxy;
+        }
+        char *translate_target = g_key_file_get_string(file, "general", "translate-target", NULL);
+        if (translate_target) {
+            if (translate_language_known(translate_target)) {
+                g_free(s->translate_target);
+                s->translate_target = translate_target;
+            } else {
+                g_free(translate_target);
+            }
+        }
+        char *translate_endpoint = g_key_file_get_string(file, "general", "translate-endpoint", NULL);
+        if (translate_endpoint) {
+            g_free(s->translate_endpoint);
+            s->translate_endpoint = translate_endpoint;
         }
         GError *e = NULL;
         gboolean b = g_key_file_get_boolean(file, "general", "block-ads", &e);
@@ -145,6 +163,9 @@ Settings *settings_open(const char *path) {
         b = g_key_file_get_boolean(file, "general", "developer-local", &e);
         if (e) g_clear_error(&e);
         else s->developer_local = b;
+        b = g_key_file_get_boolean(file, "general", "translate-enabled", &e);
+        if (e) g_clear_error(&e);
+        else s->translate_enabled = b;
     }
     if (error) g_error_free(error);
     g_key_file_free(file);
@@ -172,6 +193,11 @@ void settings_save(Settings *s) {
     g_key_file_set_boolean(file, "general", "suggestions", s->suggest);
     g_key_file_set_boolean(file, "general", "web-inspector", s->web_inspector);
     g_key_file_set_boolean(file, "general", "developer-local", s->developer_local);
+    g_key_file_set_boolean(file, "general", "translate-enabled", s->translate_enabled);
+    g_key_file_set_string(file, "general", "translate-target",
+                          s->translate_target ? s->translate_target : TRANSLATE_DEFAULT_TARGET);
+    g_key_file_set_string(file, "general", "translate-endpoint",
+                          s->translate_endpoint ? s->translate_endpoint : TRANSLATE_DEFAULT_ENDPOINT);
     gsize len = 0;
     char *data = g_key_file_to_data(file, &len, NULL);
     char *dir = g_path_get_dirname(s->path);
@@ -191,5 +217,7 @@ void settings_free(Settings *s) {
     g_free(s->path);
     g_free(s->proxy);
     g_free(s->last_download_dir);
+    g_free(s->translate_target);
+    g_free(s->translate_endpoint);
     g_free(s);
 }

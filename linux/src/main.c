@@ -22,6 +22,7 @@
 #include "filters.h"
 #include "adblock.h"
 #include "suggest.h"
+#include "translate.h"
 
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
@@ -33,6 +34,8 @@
 
 #define SIDEBAR_WIDTH 186
 #define SUGGESTIONS 8
+#define TRANSLATE_WORLD "search-translate"
+#define TRANSLATE_MAX_REQUESTS 4
 
 typedef struct App App;
 typedef struct Space Space;
@@ -67,6 +70,9 @@ typedef struct {
     guint adblock_lists;    // enabled lists (diagnostics)
     guint adblock_rules;    // rules across the enabled lists (diagnostics)
     gboolean inspector_open; // Web Inspector was shown for this tab
+    gboolean translated; // page text currently replaced by a translation
+    char *translate_target; // language code of the current translation
+    guint translate_gen; // bumps to discard results of an older translation job
 } Tab;
 
 typedef struct Group {
@@ -205,6 +211,8 @@ struct App {
     char *reader_js;
     char *login_js;
     char *peek_js;
+    char *translate_js;
+    TranslateCache *translate_cache;
     GtkWidget *add_space_button;
     Hides *hides;
     Sites *sites;
@@ -216,6 +224,11 @@ struct App {
     GtkWidget *fill_revealer;
     GtkWidget *fill_buttons;
     GtkLabel *fill_label;
+
+    // Translation status/error bar over the page
+    GtkWidget *translate_revealer;
+    GtkLabel *translate_label;
+    GtkWidget *translate_restore_button;
 
     guint tab_seq;
     guint save_source;
@@ -325,6 +338,10 @@ static void apply_adblock_for_uri(App *app, Tab *tab, const char *uri);
 static void apply_adblock_to_tab(App *app, Tab *tab);
 static void apply_adblock_to_host(App *app, const char *host, gboolean reload);
 static void refresh_hide_rules_for_host(App *app, const char *host);
+static void start_translation(App *app, Tab *tab, const char *target);
+static void restore_translation(App *app, Tab *tab);
+static void show_translate_banner(App *app, const char *text, gboolean show_restore);
+static gboolean tab_still_open(App *app, Tab *tab);
 static gboolean shortcut_combo_from_event(guint keyval, GdkModifierType state, KeyCombo *out);
 static void recompile_custom_filters(App *app);
 static void set_privacy_status(App *app, const char *text);
@@ -643,11 +660,17 @@ static void on_view_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpo
         tab->reader = FALSE;
         adblock_tab_apply(tab, webkit_web_view_get_uri(view));
         tab->adblock_started_with_filter = tab->adblock_active;
+        tab->translate_gen++;
+        tab->translated = FALSE;
+        g_free(tab->translate_target);
+        tab->translate_target = NULL;
         apply_hide_rules(tab);
         if (tab == app->active && app->fill_revealer &&
             gtk_revealer_get_reveal_child(GTK_REVEALER(app->fill_revealer))) {
             gtk_revealer_set_reveal_child(GTK_REVEALER(app->fill_revealer), FALSE);
         }
+        if (tab == app->active && app->translate_revealer)
+            gtk_revealer_set_reveal_child(GTK_REVEALER(app->translate_revealer), FALSE);
         menu_refresh(app);
         return;
     }
@@ -746,6 +769,7 @@ static void close_tab(App *app, Tab *tab) {
     if (tab->private_hides != NULL) g_ptr_array_unref(tab->private_hides);
     if (tab->network_session != NULL) g_object_unref(tab->network_session);
     g_free(tab->adblock_host);
+    g_free(tab->translate_target);
     g_free(tab);
     g_object_unref(view);
     g_object_unref(row);
@@ -1024,6 +1048,16 @@ static void install_content_scripts(App *app, Tab *tab) {
         webkit_user_content_manager_add_script(manager, peek_script);
         webkit_user_script_unref(peek_script);
         g_free(peek);
+    }
+    if (app->translate_js != NULL) {
+        // Isolated script world, so page scripts cannot see or replace our
+        // translation helpers while the DOM edits still land in the page.
+        WebKitUserScript *translate_script =
+            webkit_user_script_new_for_world(app->translate_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                             WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, TRANSLATE_WORLD,
+                                             NULL, NULL);
+        webkit_user_content_manager_add_script(manager, translate_script);
+        webkit_user_script_unref(translate_script);
     }
 }
 
@@ -1350,12 +1384,32 @@ static void context_menu_append_inspect(WebKitContextMenu *menu) {
 // by separator + Inspect Element; anywhere else WebKit's own menu is kept and
 // guaranteed to carry Inspect Element, so a right-click on the page body or
 // any element inspects it (as on the Mac).
+static void translate_action_activated(GSimpleAction *action, GVariant *parameter, gpointer data) {
+    (void)action;
+    Tab *tab = data;
+    if (tab == NULL) return;
+    App *app = tab->app;
+    if (!tab_still_open(app, tab)) return;
+    const char *target = parameter ? g_variant_get_string(parameter, NULL) : NULL;
+    start_translation(app, tab, target && target[0] ? target : app->settings->translate_target);
+}
+
+static void translate_restore_activated(GSimpleAction *action, GVariant *parameter, gpointer data) {
+    (void)action;
+    (void)parameter;
+    Tab *tab = data;
+    if (tab == NULL) return;
+    if (!tab_still_open(tab->app, tab)) return;
+    restore_translation(tab->app, tab);
+}
+
 static gboolean on_context_menu(WebKitWebView *view, WebKitContextMenu *menu,
                                 WebKitHitTestResult *hit, gpointer data) {
     (void)view;
     Tab *tab = data;
     if (tab == NULL || tab->app == NULL) return FALSE;
-    gboolean inspector = tab->app->settings->web_inspector;
+    App *app = tab->app;
+    gboolean inspector = app->settings->web_inspector;
     const char *uri = NULL;
     if (webkit_hit_test_result_context_is_link(hit)) uri = webkit_hit_test_result_get_link_uri(hit);
 
@@ -1371,6 +1425,41 @@ static gboolean on_context_menu(WebKitWebView *view, WebKitContextMenu *menu,
                                       LINK_MENU_COPY);
         if (inspector) context_menu_append_inspect(menu);
         return FALSE;
+    }
+
+    // Elsewhere keep WebKit's page menu. Page translation entries come first
+    // (Translate to … submenu, plus Show Original while translated), then the
+    // inspector entry is guaranteed to be present.
+    if (app->settings->translate_enabled && tab_url(tab) != NULL) {
+        webkit_context_menu_append(menu, webkit_context_menu_item_new_separator());
+        if (tab->translated) {
+            GSimpleAction *restore = g_simple_action_new("translate-restore", NULL);
+            g_signal_connect(restore, "activate", G_CALLBACK(translate_restore_activated), tab);
+            WebKitContextMenuItem *item =
+                webkit_context_menu_item_new_from_gaction(G_ACTION(restore), "Show Original", NULL);
+            webkit_context_menu_append(menu, item);
+        }
+        WebKitContextMenu *submenu = webkit_context_menu_new();
+        gsize lang_count = 0;
+        const TranslateLanguage *langs = translate_languages(&lang_count);
+        for (gsize i = 0; i < lang_count; i++) {
+            GSimpleAction *act = g_simple_action_new("translate-to", G_VARIANT_TYPE_STRING);
+            g_signal_connect(act, "activate", G_CALLBACK(translate_action_activated), tab);
+            char *label;
+            if (g_strcmp0(langs[i].code, app->settings->translate_target) == 0)
+                label = g_strdup_printf("%s (default)", langs[i].name);
+            else
+                label = g_strdup(langs[i].name);
+            GVariant *target = g_variant_ref_sink(g_variant_new_string(langs[i].code));
+            WebKitContextMenuItem *item =
+                webkit_context_menu_item_new_from_gaction(G_ACTION(act), label, target);
+            g_variant_unref(target);
+            g_free(label);
+            webkit_context_menu_append(submenu, item);
+        }
+        WebKitContextMenuItem *sub =
+            webkit_context_menu_item_new_with_submenu("Translate to \xe2\x80\xa6", submenu);
+        webkit_context_menu_append(menu, sub);
     }
 
     WebKitContextMenuItem *inspect = context_menu_find_inspect(menu);
@@ -1541,6 +1630,7 @@ static void free_space_tabs(App *app, Space *space) {
         g_free(tab->name);
         g_free(tab->pending_uri);
         g_free(tab->last_prompt);
+        g_free(tab->translate_target);
         g_free(tab);
         g_object_unref(view);
         g_object_unref(row);
@@ -5376,6 +5466,31 @@ static void on_developer_local_switch(GObject *sw, GParamSpec *spec, gpointer da
     menu_refresh(app);
 }
 
+static void on_translate_enabled_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->translate_enabled = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+}
+
+static void on_translate_target_changed(GObject *dropdown, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(dropdown));
+    gsize count = 0;
+    const TranslateLanguage *langs = translate_languages(&count);
+    if (selected >= count) return;
+    g_free(app->settings->translate_target);
+    app->settings->translate_target = g_strdup(langs[selected].code);
+    settings_save(app->settings);
+}
+
+static void on_translate_endpoint_changed(GtkEditable *editable, gpointer data) {
+    App *app = data;
+    g_free(app->settings->translate_endpoint);
+    app->settings->translate_endpoint = g_strdup(gtk_editable_get_text(editable));
+    settings_save(app->settings);
+}
 static void shortcuts_apply_accels(App *app) {
     gsize count = 0;
     const MenuItem *items = menu_items(&count);
@@ -6232,6 +6347,45 @@ static GtkWidget *build_general_page(App *app) {
         "Suggestions from the search engine",
         "Send what you type to the search engine for live suggestions. Off by default, never in private tabs.",
         suggest));
+
+    gsize lang_count = 0;
+    const TranslateLanguage *langs = translate_languages(&lang_count);
+    const char **lang_names = g_new0(const char *, lang_count + 1);
+    guint selected_lang = 0;
+    for (gsize i = 0; i < lang_count; i++) {
+        lang_names[i] = langs[i].name;
+        if (g_strcmp0(langs[i].code, app->settings->translate_target) == 0) selected_lang = (guint)i;
+    }
+    GtkWidget *translate_target = gtk_drop_down_new_from_strings(lang_names);
+    g_free(lang_names);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(translate_target), selected_lang);
+    g_signal_connect(translate_target, "notify::selected", G_CALLBACK(on_translate_target_changed), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Translate to",
+                                      "Target language in the page context menu's Translate to \xe2\x80\xa6 submenu.",
+                                      translate_target));
+
+    GtkWidget *translate_endpoint = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(translate_endpoint), TRANSLATE_DEFAULT_ENDPOINT);
+    gtk_editable_set_width_chars(GTK_EDITABLE(translate_endpoint), 46);
+    gtk_widget_set_hexpand(translate_endpoint, TRUE);
+    gtk_editable_set_text(GTK_EDITABLE(translate_endpoint),
+                          app->settings->translate_endpoint ? app->settings->translate_endpoint : "");
+    g_signal_connect(translate_endpoint, "changed", G_CALLBACK(on_translate_endpoint_changed), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Translation endpoint",
+                                      "Google Translate gtx endpoint template with {lang} and {q}. "
+                                      "The text of translated pages is sent to this service.",
+                                      translate_endpoint));
+
+    GtkWidget *translate_switch = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(translate_switch), app->settings->translate_enabled);
+    g_signal_connect(translate_switch, "notify::active", G_CALLBACK(on_translate_enabled_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Enable page translation",
+                                      "Right-click the page for Translate to \xe2\x80\xa6; the page text, including "
+                                      "title and alt/placeholder labels, is sent to the translation service.",
+                                      translate_switch));
 
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
     return scroll;
@@ -8566,6 +8720,492 @@ static gboolean tab_still_open(App *app, Tab *tab) {
     return FALSE;
 }
 
+// ── page translation (Google Translate gtx endpoint, async libsoup3) ───────
+
+typedef struct TranslateJob TranslateJob;
+
+typedef struct {
+    TranslateJob *job;
+    guint work_index;
+    guint chunk_index;
+    SoupMessage *msg;
+} TranslateTask;
+
+typedef struct {
+    char *original;
+    char *prefix;
+    char *core;
+    char *suffix;
+    GPtrArray *chunks;        // char* of core
+    GPtrArray *chunk_results; // char* or NULL, parallel to chunks
+    guint chunks_done;
+    char *translated_core;
+    gboolean done;
+} TranslateWork;
+
+struct TranslateJob {
+    App *app;
+    Tab *tab;
+    guint gen;
+    char *target;
+    char *endpoint;
+    gboolean use_cache;
+    GPtrArray *originals; // char* from the page
+    GPtrArray *works;     // TranslateWork*
+    GHashTable *work_by_original; // char* key borrowed from work->original -> TranslateWork*
+    GPtrArray *queue;     // TranslateTask*
+    guint next_task;
+    guint in_flight;
+    SoupSession *session;
+    gboolean failed;
+    char *error;
+};
+
+typedef struct {
+    App *app;
+    Tab *tab;
+    guint gen;
+    char *target_code;
+} TranslateStartCtx;
+
+typedef struct {
+    App *app;
+    Tab *tab;
+    guint gen;
+    char *target_code;
+} TranslateApplyCtx;
+
+static void job_free(TranslateJob *job);
+
+static void work_free(gpointer data) {
+    TranslateWork *w = data;
+    if (w == NULL) return;
+    g_free(w->original);
+    g_free(w->prefix);
+    g_free(w->core);
+    g_free(w->suffix);
+    g_free(w->translated_core);
+    if (w->chunks) g_ptr_array_free(w->chunks, TRUE);
+    if (w->chunk_results) g_ptr_array_free(w->chunk_results, TRUE);
+    g_free(w);
+}
+
+static void task_free(gpointer data) {
+    TranslateTask *t = data;
+    if (t == NULL) return;
+    if (t->msg) g_object_unref(t->msg);
+    g_free(t);
+}
+
+static char *work_final_text(TranslateWork *w) {
+    if (w == NULL || !w->done) return NULL;
+    if (w->core == NULL || w->core[0] == '\0') return g_strdup(w->original);
+    return g_strconcat(w->prefix ? w->prefix : "", w->translated_core ? w->translated_core : "",
+                       w->suffix ? w->suffix : "", NULL);
+}
+
+static void job_free(TranslateJob *job) {
+    if (job == NULL) return;
+    if (job->session) g_object_unref(job->session);
+    if (job->work_by_original) g_hash_table_destroy(job->work_by_original);
+    if (job->works) g_ptr_array_free(job->works, TRUE);
+    if (job->queue) g_ptr_array_free(job->queue, TRUE);
+    if (job->originals) g_ptr_array_free(job->originals, TRUE);
+    g_free(job->target);
+    g_free(job->endpoint);
+    g_free(job->error);
+    g_free(job);
+}
+
+static void show_translate_banner(App *app, const char *text, gboolean show_restore) {
+    if (app == NULL || app->translate_revealer == NULL) return;
+    gtk_label_set_text(app->translate_label, text ? text : "");
+    if (app->translate_restore_button)
+        gtk_widget_set_visible(app->translate_restore_button, show_restore);
+    gtk_revealer_set_reveal_child(GTK_REVEALER(app->translate_revealer), TRUE);
+}
+
+static void hide_translate_banner(App *app) {
+    if (app && app->translate_revealer)
+        gtk_revealer_set_reveal_child(GTK_REVEALER(app->translate_revealer), FALSE);
+}
+
+static void on_translate_applied(GObject *source, GAsyncResult *res, gpointer data) {
+    TranslateApplyCtx *ctx = data;
+    GError *error = NULL;
+    JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), res, &error);
+    gboolean ok = FALSE;
+    if (error != NULL) {
+        g_error_free(error);
+    } else if (value != NULL) {
+        if (jsc_value_is_boolean(value)) ok = jsc_value_to_boolean(value);
+        else if (jsc_value_is_number(value)) ok = jsc_value_to_int32(value) != 0;
+        g_object_unref(value);
+    }
+    if (tab_still_open(ctx->app, ctx->tab) && ctx->tab->translate_gen == ctx->gen) {
+        Tab *tab = ctx->tab;
+        if (ok) {
+            tab->translated = TRUE;
+            g_free(tab->translate_target);
+            tab->translate_target = g_strdup(ctx->target_code);
+            char *msg = g_strdup_printf("Translated to %s", translate_language_name(ctx->target_code));
+            show_translate_banner(ctx->app, msg, TRUE);
+            g_free(msg);
+            menu_refresh(ctx->app);
+        } else {
+            tab->translated = FALSE;
+            g_free(tab->translate_target);
+            tab->translate_target = NULL;
+            show_translate_banner(ctx->app,
+                                  "Translation failed: the page changed before it could be translated.",
+                                  FALSE);
+        }
+    }
+    g_free(ctx->target_code);
+    g_free(ctx);
+}
+
+static void job_finish_success(TranslateJob *job) {
+    App *app = job->app;
+    Tab *tab = job->tab;
+    guint gen = job->gen;
+    if (!tab_still_open(app, tab)) {
+        job_free(job);
+        return;
+    }
+    if (tab->translate_gen != gen) {
+        job_free(job);
+        return;
+    }
+    GString *json = g_string_new("[");
+    for (guint i = 0; i < job->originals->len; i++) {
+        const char *orig = g_ptr_array_index(job->originals, i);
+        TranslateWork *w = g_hash_table_lookup(job->work_by_original, orig);
+        char *final = work_final_text(w);
+        char *quoted = translate_json_quote(final ? final : orig);
+        if (i > 0) g_string_append_c(json, ',');
+        g_string_append(json, quoted);
+        g_free(quoted);
+        g_free(final);
+    }
+    g_string_append_c(json, ']');
+    char *script = g_strdup_printf(
+        "(window.__searchTranslate ? window.__searchTranslate.apply(%s) : false)", json->str);
+    g_string_free(json, TRUE);
+
+    TranslateApplyCtx *ctx = g_new0(TranslateApplyCtx, 1);
+    ctx->app = app;
+    ctx->tab = tab;
+    ctx->gen = gen;
+    ctx->target_code = g_strdup(job->target);
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), script, -1, TRANSLATE_WORLD, NULL, NULL,
+                                        on_translate_applied, ctx);
+    g_free(script);
+    job_free(job);
+}
+
+static void job_finish_failure(TranslateJob *job) {
+    App *app = job->app;
+    Tab *tab = job->tab;
+    guint gen = job->gen;
+    if (tab_still_open(app, tab) && tab->translate_gen == gen) {
+        show_translate_banner(app, job->error ? job->error : "Translation failed.", FALSE);
+    }
+    job_free(job);
+}
+
+static void job_fail(TranslateJob *job, const char *message) {
+    if (job == NULL || job->failed) return;
+    job->failed = TRUE;
+    g_free(job->error);
+    job->error = g_strdup(message ? message : "Translation failed.");
+    if (job->session) soup_session_abort(job->session);
+    if (job->in_flight == 0) job_finish_failure(job);
+}
+
+static gboolean job_all_done(TranslateJob *job) {
+    for (guint i = 0; i < job->works->len; i++) {
+        TranslateWork *w = g_ptr_array_index(job->works, i);
+        if (!w->done) return FALSE;
+    }
+    return TRUE;
+}
+
+static gboolean job_start_next(TranslateJob *job);
+
+static void on_translate_response(GObject *source, GAsyncResult *res, gpointer data) {
+    TranslateTask *task = data;
+    TranslateJob *job = task->job;
+    GError *error = NULL;
+    GBytes *bytes = soup_session_send_and_read_finish(SOUP_SESSION(source), res, &error);
+    guint status = task->msg ? (guint)soup_message_get_status(task->msg) : 0;
+    if (task->msg) {
+        g_object_unref(task->msg);
+        task->msg = NULL;
+    }
+    job->in_flight--;
+
+    if (job->failed) {
+        if (bytes) g_bytes_unref(bytes);
+        if (error) g_error_free(error);
+        if (job->in_flight == 0) job_finish_failure(job);
+        return;
+    }
+
+    if (error != NULL) {
+        char *msg;
+        if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT))
+            msg = g_strdup("Translation timed out. Check the network connection.");
+        else if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            msg = g_strdup("Translation cancelled.");
+        else
+            msg = g_strdup_printf("Translation failed: %s", error->message);
+        g_error_free(error);
+        if (bytes) g_bytes_unref(bytes);
+        job_fail(job, msg);
+        g_free(msg);
+        return;
+    }
+    if (status != SOUP_STATUS_OK) {
+        char *msg = g_strdup_printf("Translation failed (HTTP %u).", status);
+        if (bytes) g_bytes_unref(bytes);
+        job_fail(job, msg);
+        g_free(msg);
+        return;
+    }
+    gsize len = 0;
+    const char *body = bytes ? g_bytes_get_data(bytes, &len) : NULL;
+    GError *parse_error = NULL;
+    char *translated = translate_parse_google_response(body, len, &parse_error);
+    if (bytes) g_bytes_unref(bytes);
+    if (parse_error != NULL) g_error_free(parse_error);
+    if (translated == NULL || translated[0] == '\0') {
+        g_free(translated);
+        job_fail(job, "Translation failed: invalid response from the translation service.");
+        return;
+    }
+
+    TranslateWork *work = g_ptr_array_index(job->works, task->work_index);
+    if (task->chunk_index < work->chunk_results->len) {
+        g_free(g_ptr_array_index(work->chunk_results, task->chunk_index));
+        g_ptr_array_index(work->chunk_results, task->chunk_index) = translated;
+    } else {
+        g_free(translated);
+    }
+    work->chunks_done++;
+    if (work->chunks_done == work->chunks->len) {
+        GString *joined = g_string_new(NULL);
+        for (guint i = 0; i < work->chunk_results->len; i++) {
+            const char *part = g_ptr_array_index(work->chunk_results, i);
+            if (part) g_string_append(joined, part);
+        }
+        g_free(work->translated_core);
+        work->translated_core = g_string_free(joined, FALSE);
+        work->done = TRUE;
+        if (job->use_cache && job->app && job->app->translate_cache)
+            translate_cache_insert(job->app->translate_cache, job->target, work->core, work->translated_core);
+    }
+
+    if (job_all_done(job)) {
+        job_finish_success(job);
+        return;
+    }
+    job_start_next(job);
+}
+
+static gboolean job_start_next(TranslateJob *job) {
+    if (job == NULL || job->failed) return FALSE;
+    if (job_all_done(job)) {
+        job_finish_success(job);
+        return FALSE;
+    }
+    while (job->in_flight < TRANSLATE_MAX_REQUESTS && job->next_task < job->queue->len) {
+        TranslateTask *task = g_ptr_array_index(job->queue, job->next_task++);
+        TranslateWork *work = g_ptr_array_index(job->works, task->work_index);
+        const char *chunk = g_ptr_array_index(work->chunks, task->chunk_index);
+        char *url = translate_build_url(job->endpoint, job->target, chunk);
+        SoupMessage *msg = soup_message_new("GET", url);
+        g_free(url);
+        if (msg == NULL) {
+            job_fail(job, "Translation failed: the configured endpoint is not a valid URL.");
+            return FALSE;
+        }
+        task->msg = msg;
+        job->in_flight++;
+        soup_session_send_and_read_async(job->session, msg, G_PRIORITY_DEFAULT, NULL,
+                                         on_translate_response, task);
+    }
+    return TRUE;
+}
+
+static void on_translate_collect(GObject *source, GAsyncResult *res, gpointer data) {
+    TranslateStartCtx *ctx = data;
+    App *app = ctx->app;
+    Tab *tab = ctx->tab;
+    GError *error = NULL;
+    JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), res, &error);
+    if (!tab_still_open(app, tab) || tab->translate_gen != ctx->gen) {
+        if (value) g_object_unref(value);
+        if (error) g_error_free(error);
+        g_free(ctx->target_code);
+        g_free(ctx);
+        return;
+    }
+    if (error != NULL || value == NULL || !jsc_value_is_string(value)) {
+        if (error) g_error_free(error);
+        if (value) g_object_unref(value);
+        show_translate_banner(app, "Translation is not available on this page.", FALSE);
+        g_free(ctx->target_code);
+        g_free(ctx);
+        return;
+    }
+    char *json = jsc_value_to_string(value);
+    g_object_unref(value);
+    GError *parse_error = NULL;
+    GPtrArray *strings = translate_parse_string_array(json, strlen(json), &parse_error);
+    g_free(json);
+    if (parse_error != NULL) g_error_free(parse_error);
+    if (strings == NULL) {
+        show_translate_banner(app, "Translation failed: could not read the page text.", FALSE);
+        g_free(ctx->target_code);
+        g_free(ctx);
+        return;
+    }
+    if (strings->len == 0) {
+        translate_string_array_free(strings);
+        show_translate_banner(app, "No text to translate on this page.", FALSE);
+        g_free(ctx->target_code);
+        g_free(ctx);
+        return;
+    }
+
+    // collect() restores a previous translation before re-reading the page,
+    // so from here the page shows its original text again.
+    tab->translated = FALSE;
+    g_free(tab->translate_target);
+    tab->translate_target = NULL;
+
+    TranslateJob *job = g_new0(TranslateJob, 1);
+    job->app = app;
+    job->tab = tab;
+    job->gen = ctx->gen;
+    job->target = g_strdup(ctx->target_code);
+    job->endpoint = g_strdup(app->settings->translate_endpoint);
+    job->use_cache = !tab->is_private;
+    job->originals = strings;
+    job->works = g_ptr_array_new_with_free_func(work_free);
+    job->work_by_original = g_hash_table_new(g_str_hash, g_str_equal);
+    job->queue = g_ptr_array_new_with_free_func(task_free);
+
+    for (guint i = 0; i < job->originals->len; i++) {
+        const char *orig = g_ptr_array_index(job->originals, i);
+        if (g_hash_table_contains(job->work_by_original, orig)) continue;
+        TranslateWork *w = g_new0(TranslateWork, 1);
+        w->original = g_strdup(orig);
+        const char *start = orig;
+        while (*start && g_ascii_isspace(*start)) start++;
+        const char *end = orig + strlen(orig);
+        while (end > start && g_ascii_isspace(end[-1])) end--;
+        w->prefix = g_strndup(orig, (gsize)(start - orig));
+        w->suffix = g_strdup(end);
+        w->core = g_strndup(start, (gsize)(end - start));
+
+        g_ptr_array_add(job->works, w);
+        g_hash_table_insert(job->work_by_original, w->original, w);
+
+        if (w->core[0] == '\0') {
+            w->done = TRUE;
+            w->translated_core = g_strdup("");
+            continue;
+        }
+        const char *cached = NULL;
+        if (job->use_cache && app->translate_cache)
+            cached = translate_cache_lookup(app->translate_cache, job->target, w->core);
+        if (cached != NULL) {
+            w->translated_core = g_strdup(cached);
+            w->done = TRUE;
+            continue;
+        }
+        w->chunks = translate_chunk_text(w->core, TRANSLATE_DEFAULT_CHUNK_BYTES);
+        w->chunk_results = g_ptr_array_new_with_free_func(g_free);
+        g_ptr_array_set_size(w->chunk_results, w->chunks->len);
+        guint work_index = job->works->len - 1;
+        for (guint c = 0; c < w->chunks->len; c++) {
+            TranslateTask *t = g_new0(TranslateTask, 1);
+            t->job = job;
+            t->work_index = work_index;
+            t->chunk_index = c;
+            g_ptr_array_add(job->queue, t);
+        }
+    }
+
+    job->session = soup_session_new();
+    soup_session_set_timeout(job->session, 15);
+    g_free(ctx->target_code);
+    g_free(ctx);
+
+    if (job_all_done(job)) {
+        job_finish_success(job);
+        return;
+    }
+    if (!job_start_next(job)) return;
+    if (job_all_done(job)) job_finish_success(job);
+}
+
+static void start_translation(App *app, Tab *tab, const char *target) {
+    if (app == NULL || tab == NULL) return;
+    if (!app->settings->translate_enabled) {
+        show_translate_banner(app, "Translation is disabled in Settings.", FALSE);
+        return;
+    }
+    const char *uri = tab_url(tab);
+    if (uri == NULL || g_str_has_prefix(uri, "search://")) {
+        show_translate_banner(app, "This page cannot be translated.", FALSE);
+        return;
+    }
+    if (target == NULL || target[0] == '\0') target = app->settings->translate_target;
+    if (!translate_language_known(target)) target = TRANSLATE_DEFAULT_TARGET;
+    guint gen = ++tab->translate_gen;
+    char *status = g_strdup_printf("Translating to %s\xe2\x80\xa6", translate_language_name(target));
+    show_translate_banner(app, status, FALSE);
+    g_free(status);
+
+    TranslateStartCtx *ctx = g_new0(TranslateStartCtx, 1);
+    ctx->app = app;
+    ctx->tab = tab;
+    ctx->gen = gen;
+    ctx->target_code = g_strdup(target);
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view),
+                                        "(window.__searchTranslate ? window.__searchTranslate.collect() : null)",
+                                        -1, TRANSLATE_WORLD, NULL, NULL, on_translate_collect, ctx);
+}
+
+static void restore_translation(App *app, Tab *tab) {
+    if (app == NULL || tab == NULL) return;
+    if (!tab_still_open(app, tab)) return;
+    tab->translate_gen++;
+    tab->translated = FALSE;
+    g_free(tab->translate_target);
+    tab->translate_target = NULL;
+    webkit_web_view_evaluate_javascript(
+        WEBKIT_WEB_VIEW(tab->view),
+        "(window.__searchTranslate ? window.__searchTranslate.restore() : false)", -1, TRANSLATE_WORLD,
+        NULL, NULL, NULL, NULL);
+    hide_translate_banner(app);
+    menu_refresh(app);
+}
+
+static void on_translate_restore_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    if (app != NULL && app->active != NULL) restore_translation(app, app->active);
+}
+
+static void on_translate_close_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    hide_translate_banner(data);
+}
+
 static void on_fill_clicked(GtkButton *button, gpointer data) {
     (void)button;
     FillChoice *c = data;
@@ -9702,6 +10342,14 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
         app->peek_js = g_strndup(data_js, size);
         g_bytes_unref(peek);
     }
+    GBytes *translate = g_resources_lookup_data("/app/search/translate.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+    if (translate) {
+        gsize size = 0;
+        const char *data_js = g_bytes_get_data(translate, &size);
+        app->translate_js = g_strndup(data_js, size);
+        g_bytes_unref(translate);
+    }
+    app->translate_cache = translate_cache_new();
     app->secrets = secrets_new();
 
     g_object_set_data_full(G_OBJECT(gapp), "search-app", app, NULL);
@@ -10067,6 +10715,34 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_revealer_set_child(GTK_REVEALER(app->popup_revealer), popbar);
     watch_revealer(app->popup_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->popup_revealer);
+
+    // Translation status/error bar over the page.
+    GtkWidget *tbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(tbar, "fillbar");
+    gtk_widget_add_css_class(tbar, "translatebar");
+    gtk_widget_set_halign(tbar, GTK_ALIGN_CENTER);
+    app->translate_label = GTK_LABEL(gtk_label_new(""));
+    gtk_widget_add_css_class(GTK_WIDGET(app->translate_label), "fillbar-label");
+    app->translate_restore_button = gtk_button_new_with_label("Show Original");
+    gtk_widget_add_css_class(app->translate_restore_button, "fillbar-choice");
+    gtk_widget_set_focusable(app->translate_restore_button, FALSE);
+    g_signal_connect(app->translate_restore_button, "clicked", G_CALLBACK(on_translate_restore_clicked),
+                     app);
+    GtkWidget *translate_close = gtk_button_new_with_label("\xe2\x9c\x95");
+    gtk_widget_add_css_class(translate_close, "fillbar-close");
+    gtk_widget_set_focusable(translate_close, FALSE);
+    g_signal_connect(translate_close, "clicked", G_CALLBACK(on_translate_close_clicked), app);
+    gtk_box_append(GTK_BOX(tbar), GTK_WIDGET(app->translate_label));
+    gtk_box_append(GTK_BOX(tbar), app->translate_restore_button);
+    gtk_box_append(GTK_BOX(tbar), translate_close);
+    app->translate_revealer = gtk_revealer_new();
+    gtk_revealer_set_transition_type(GTK_REVEALER(app->translate_revealer), GTK_REVEALER_TRANSITION_TYPE_CROSSFADE);
+    gtk_widget_set_halign(app->translate_revealer, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(app->translate_revealer, GTK_ALIGN_START);
+    gtk_widget_set_margin_top(app->translate_revealer, 10);
+    gtk_revealer_set_child(GTK_REVEALER(app->translate_revealer), tbar);
+    watch_revealer(app->translate_revealer);
+    gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->translate_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->menu_button_float);
 
     gtk_box_append(GTK_BOX(app->root), mainbox);

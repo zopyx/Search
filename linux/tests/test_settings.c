@@ -36,6 +36,9 @@ int main(void) {
     EXPECT(s->last_download_dir != NULL && s->last_download_dir[0] == '\0', "no last folder by default");
     EXPECT(s->block_popups == TRUE, "popup blocker on by default");
     EXPECT(s->custom_filters == TRUE, "custom filters on by default");
+    EXPECT(s->translate_enabled == TRUE, "translation enabled by default");
+    EXPECT(strcmp(s->translate_target, "en") == 0, "default translate target en");
+    EXPECT(strstr(s->translate_endpoint, "translate.googleapis.com") != NULL, "default translate endpoint");
 
     s->engine = ENGINE_DUCKDUCKGO;
     s->block_ads = FALSE;
@@ -55,6 +58,11 @@ int main(void) {
     s->always_show_downloads = TRUE;
     g_free(s->last_download_dir);
     s->last_download_dir = g_strdup("/home/someone/Downloads/saved");
+    s->translate_enabled = FALSE;
+    g_free(s->translate_target);
+    s->translate_target = g_strdup("de");
+    g_free(s->translate_endpoint);
+    s->translate_endpoint = g_strdup("http://127.0.0.1:9000/t?tl={lang}&q={q}");
     settings_save(s);
     settings_free(s);
 
@@ -76,6 +84,10 @@ int main(void) {
     EXPECT(again->remember_download_folder == TRUE, "remember folder saved");
     EXPECT(again->always_show_downloads == TRUE, "always show downloads saved");
     EXPECT(g_strcmp0(again->last_download_dir, "/home/someone/Downloads/saved") == 0, "last folder saved");
+    EXPECT(again->translate_enabled == FALSE, "translate toggle saved");
+    EXPECT(strcmp(again->translate_target, "de") == 0, "translate target saved");
+    EXPECT(strcmp(again->translate_endpoint, "http://127.0.0.1:9000/t?tl={lang}&q={q}") == 0,
+           "translate endpoint saved");
     settings_free(again);
 
     // A partial settings file keeps the defaults for the missing keys and
@@ -86,6 +98,15 @@ int main(void) {
     EXPECT(partial->suggest == TRUE, "partial file reads suggestions");
     EXPECT(partial->block_ads == TRUE, "partial file keeps block ads default");
     settings_free(partial);
+
+    // An unknown saved language falls back to the default instead of breaking.
+    GKeyFile *kf = g_key_file_new();
+    g_key_file_set_string(kf, "general", "translate-target", "klingon");
+    g_key_file_save_to_file(kf, path, NULL);
+    g_key_file_free(kf);
+    Settings *bad = settings_open(path);
+    EXPECT(strcmp(bad->translate_target, "en") == 0, "unknown translate target ignored");
+    settings_free(bad);
 
     // The engines are the ones Engine.swift has, with the same templates.
     EXPECT(strcmp(settings_engine_template(ENGINE_GOOGLE), "https://www.google.com/search?q=%s") == 0,
