@@ -373,6 +373,19 @@ static void on_view_favicon(GObject *object, GParamSpec *spec, gpointer data) {
 
 // ── tabs ────────────────────────────────────────────────────────────────────
 
+// A revealer laid over the page still takes clicks while it is hidden
+// (it is allocated the whole overlay). Make it transparent to the pointer
+// unless it is actually revealed.
+static void on_revealer_reveal_changed(GObject *object, GParamSpec *spec, gpointer data) {
+    (void)spec; (void)data;
+    gtk_widget_set_can_target(GTK_WIDGET(object), gtk_revealer_get_reveal_child(GTK_REVEALER(object)));
+}
+static void watch_revealer(GtkWidget *revealer) {
+    gtk_widget_set_can_target(revealer, gtk_revealer_get_reveal_child(GTK_REVEALER(revealer)));
+    g_signal_connect(revealer, "notify::reveal-child", G_CALLBACK(on_revealer_reveal_changed), NULL);
+}
+
+
 static gboolean entry_shown(App *app) {
     return gtk_revealer_get_reveal_child(GTK_REVEALER(app->revealer));
 }
@@ -3222,6 +3235,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     app->revealer = gtk_revealer_new();
     gtk_revealer_set_transition_type(GTK_REVEALER(app->revealer), GTK_REVEALER_TRANSITION_TYPE_CROSSFADE);
     gtk_revealer_set_child(GTK_REVEALER(app->revealer), app->entry_wrap);
+    watch_revealer(app->revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->revealer);
 
     // Find bar
@@ -3239,6 +3253,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_widget_set_halign(app->find_revealer, GTK_ALIGN_END);
     gtk_widget_set_valign(app->find_revealer, GTK_ALIGN_START);
     gtk_revealer_set_child(GTK_REVEALER(app->find_revealer), find_wrap);
+    watch_revealer(app->find_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->find_revealer);
 
     // Panel
@@ -3283,6 +3298,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_widget_set_valign(app->panel_revealer, GTK_ALIGN_FILL);
     gtk_revealer_set_transition_type(GTK_REVEALER(app->panel_revealer), GTK_REVEALER_TRANSITION_TYPE_SLIDE_LEFT);
     gtk_revealer_set_child(GTK_REVEALER(app->panel_revealer), panel);
+    watch_revealer(app->panel_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->panel_revealer);
 
     // Tab switcher
@@ -3314,6 +3330,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_widget_set_valign(app->switch_revealer, GTK_ALIGN_START);
     gtk_widget_set_margin_top(app->switch_revealer, 90);
     gtk_revealer_set_child(GTK_REVEALER(app->switch_revealer), swbox);
+    watch_revealer(app->switch_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->switch_revealer);
 
     // Saved logins under the top edge: shown only when the person clicks
@@ -3337,6 +3354,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_widget_set_valign(app->fill_revealer, GTK_ALIGN_START);
     gtk_widget_set_margin_top(app->fill_revealer, 10);
     gtk_revealer_set_child(GTK_REVEALER(app->fill_revealer), fillbar);
+    watch_revealer(app->fill_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->fill_revealer);
 
     gtk_box_append(GTK_BOX(app->root), app->content_overlay);
