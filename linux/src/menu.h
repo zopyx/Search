@@ -44,6 +44,7 @@ typedef struct {
 // What the window looks like right now: enables and ticks follow this.
 typedef struct {
     gboolean has_tab;
+    gboolean private_tab; // the active tab is a private one
     gboolean web_page; // the active tab shows http(s)
     gboolean can_back;
     gboolean can_forward;

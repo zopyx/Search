@@ -193,9 +193,11 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
     if (strcmp(a, "print") == 0 || strcmp(a, "undo") == 0 || strcmp(a, "redo") == 0 ||
         strcmp(a, "cut") == 0 || strcmp(a, "copy") == 0 || strcmp(a, "paste") == 0 ||
         strcmp(a, "paste-match") == 0 || strcmp(a, "select-all") == 0 || strcmp(a, "find") == 0 ||
-        strcmp(a, "reader") == 0 || strcmp(a, "hide-elements") == 0 || strcmp(a, "hidden-on-site") == 0 ||
-        strcmp(a, "bookmark-this-page") == 0)
+        strcmp(a, "reader") == 0 || strcmp(a, "hide-elements") == 0)
         return is_web(ctx);
+    // A private tab writes no bookmark and changes no saved hide rules.
+    if (strcmp(a, "bookmark-this-page") == 0 || strcmp(a, "hidden-on-site") == 0)
+        return is_web(ctx) && !ctx->private_tab;
     if (strcmp(a, "find-next") == 0 || strcmp(a, "find-previous") == 0) return is_web(ctx) && ctx->find_open;
     if (strcmp(a, "zoom-in") == 0 || strcmp(a, "zoom-out") == 0 || strcmp(a, "actual-size") == 0 ||
         strcmp(a, "reload") == 0)

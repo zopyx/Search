@@ -144,6 +144,18 @@ int main(void) {
     EXPECT(menu_item_enabled(menu_item_find("reader"), &ctx), "reader on a web page");
     EXPECT(menu_item_enabled(menu_item_find("bookmark-this-page"), &ctx), "bookmark on a web page");
     EXPECT(menu_item_enabled(menu_item_find("hide-elements"), &ctx), "hide on a web page");
+    // A private tab offers no bookmark write and no saved hide changes, but
+    // still lets a page hide something for the tab's lifetime.
+    ctx.private_tab = TRUE;
+    EXPECT(!menu_item_enabled(menu_item_find("bookmark-this-page"), &ctx),
+           "bookmark off in a private tab");
+    EXPECT(!menu_item_enabled(menu_item_find("hidden-on-site"), &ctx),
+           "saved hide rules off in a private tab");
+    EXPECT(menu_item_enabled(menu_item_find("hide-elements"), &ctx),
+           "hide elements still works in a private tab");
+    EXPECT(menu_item_enabled(menu_item_find("new-private-tab"), &ctx),
+           "new private tab always");
+    ctx.private_tab = FALSE;
     EXPECT(menu_item_enabled(menu_item_find("find"), &ctx), "find on a web page");
     EXPECT(!menu_item_enabled(menu_item_find("find-next"), &ctx), "find next needs the find bar");
     ctx.find_open = TRUE;

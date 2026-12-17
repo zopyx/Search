@@ -14,6 +14,7 @@
 #include "zoom.h"
 #include "menu.h"
 #include "shortcuts.h"
+#include "privacy.h"
 
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
@@ -36,7 +37,8 @@ typedef struct {
     GtkWidget *favicon;     // GtkStack: "letter" or "icon"
     GtkWidget *favicon_img; // GtkImage
     GtkWidget *letter;      // GtkLabel
-    char *name;             // title, "New Tab" until the page says otherwise
+    GtkWidget *private_badge; // "⊘" before the title on a private tab
+    char *name;             // title, "Private" or "New Tab" until the page says otherwise
     char *pending_uri;      // restored tab, loaded when first activated
     double zoom;
     gboolean reader;
@@ -44,6 +46,9 @@ typedef struct {
     int split_id; // 0: one page in the window, else a split group in its space
     char *last_prompt; // login form already offered to save, so it isn't asked twice
     gboolean is_private; // ephemeral session, nothing kept
+    WebKitNetworkSession *network_session; // private tabs: own ephemeral session (owned)
+    char *private_hides_host; // ephemeral hide rules of a private tab (host)
+    GPtrArray *private_hides; // char* selectors hidden in this private tab only
 } Tab;
 
 typedef struct Group {
@@ -120,6 +125,7 @@ struct App {
     // The field
     GtkWidget *revealer;
     GtkWidget *entry_wrap;
+    GtkWidget *entry_private_chip; // "⊘ Private" beside the field in a private tab
     GtkEntry *entry;
     GtkEntryCompletion *completion;
     GtkListStore *completion_model;
@@ -180,7 +186,13 @@ struct App {
 static void app_open_tab(App *app, const char *uri);
 static Tab *app_open_tab_in(App *app, Space *space, const char *uri, gboolean lazy, const char *title);
 static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean lazy, const char *title,
-                            gboolean is_private, gboolean background);
+                            gboolean is_private, gboolean background, WebKitNetworkSession *shared_session);
+static Tab *open_private_tab(App *app, Space *space, const char *uri, WebKitNetworkSession *shared_session);
+static void duplicate_tab(App *app, Tab *tab);
+static void hide_fill_bar(App *app);
+static void update_private_indicator(App *app);
+static char *tab_hides_css(Tab *tab, const char *host);
+static void tab_add_private_hide(Tab *tab, const char *host, const char *selector);
 static void open_link_tab(App *app, Tab *from, const char *uri, gboolean is_private, gboolean split);
 static void on_menu_closed(GtkPopover *popover, gpointer data);
 static gboolean on_context_menu(WebKitWebView *view, WebKitContextMenu *menu, WebKitHitTestResult *hit, gpointer data);
@@ -295,8 +307,12 @@ static const char *tab_url(Tab *tab) {
 // ── window title, spaces, column ────────────────────────────────────────────
 
 static void sync_window_title(App *app) {
-    if (app->active && app->active->name[0] && strcmp(app->active->name, "New Tab") != 0) {
-        gtk_window_set_title(GTK_WINDOW(app->window), app->active->name);
+    const char *title = NULL;
+    if (app->active != NULL) title = privacy_window_title(app->active->is_private, app->active->name);
+    if (title != NULL && title[0] && strcmp(title, "New Tab") != 0 && strcmp(title, "Private") != 0) {
+        gtk_window_set_title(GTK_WINDOW(app->window), title);
+    } else if (app->active != NULL && app->active->is_private) {
+        gtk_window_set_title(GTK_WINDOW(app->window), privacy_window_title(TRUE, NULL));
     } else {
         gtk_window_set_title(GTK_WINDOW(app->window), "Search");
     }
@@ -315,7 +331,19 @@ static void mark_active(App *app) {
         }
     }
     sync_window_title(app);
+    update_private_indicator(app);
     menu_refresh(app);
+}
+
+// The field and the tab row say that this tab is private; the field carries
+// the same accent border and a "⊘ Private" chip while it is shown.
+static void update_private_indicator(App *app) {
+    gboolean priv = app->active != NULL && app->active->is_private;
+    if (app->entry_private_chip != NULL) gtk_widget_set_visible(app->entry_private_chip, priv);
+    if (app->entry != NULL) {
+        if (priv) gtk_widget_add_css_class(GTK_WIDGET(app->entry), "private");
+        else gtk_widget_remove_css_class(GTK_WIDGET(app->entry), "private");
+    }
 }
 
 static char *space_letter(const char *name) {
@@ -431,7 +459,9 @@ static void hide_entry(App *app) {
 static void show_entry(App *app, gboolean blank) {
     gtk_widget_set_valign(app->entry_wrap, blank ? GTK_ALIGN_CENTER : GTK_ALIGN_START);
     gtk_widget_set_margin_top(app->entry_wrap, blank ? 0 : 14);
-    gtk_entry_set_placeholder_text(app->entry, "Search or enter an address");
+    gboolean priv = app->active != NULL && app->active->is_private;
+    gtk_entry_set_placeholder_text(app->entry, priv ? "Search privately or enter an address"
+                                                     : "Search or enter an address");
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->revealer), TRUE);
     gtk_widget_grab_focus(GTK_WIDGET(app->entry));
     gtk_editable_select_region(GTK_EDITABLE(app->entry), 0, -1);
@@ -439,7 +469,7 @@ static void show_entry(App *app, gboolean blank) {
 
 static void tab_rename(App *app, Tab *tab, const char *title) {
     g_free(tab->name);
-    tab->name = g_strdup(title && title[0] ? title : "New Tab");
+    tab->name = g_strdup(title && title[0] ? title : privacy_blank_title(tab->is_private));
     gtk_label_set_text(GTK_LABEL(tab->title), tab->name);
     if (tab->is_private) {
         char *tip = g_strdup_printf("Private tab — %s", tab->name);
@@ -457,6 +487,7 @@ static void activate_tab(App *app, Tab *tab) {
     app->active_space = tab->space;
     tab->space->active = tab;
     app->active = tab;
+    if (tab->is_private) hide_fill_bar(app);
     Split *split = tab->split_id ? split_find(tab->space, tab->split_id) : NULL;
     if (split != NULL && g_ptr_array_find(split->tabs, tab, NULL)) {
         gtk_stack_set_visible_child(GTK_STACK(app->stack), split->box);
@@ -515,19 +546,19 @@ static void on_view_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpo
     const char *uri = webkit_web_view_get_uri(view);
     if (uri == NULL || uri[0] == '\0') return;
     const char *title = webkit_web_view_get_title(view);
-    if (!tab->is_private && (g_str_has_prefix(uri, "http://") || g_str_has_prefix(uri, "https://"))) {
+    if (privacy_record_history(tab->is_private, uri)) {
         history_add(app->history, uri, title ? title : "", g_get_real_time());
     }
     update_favicon(tab);
     char *zoom_host = host_of(uri);
-    if (zoom_host != NULL) {
+    if (privacy_apply_saved_zoom(tab->is_private, zoom_host)) {
         double saved_zoom = zoom_get(app->zooms, zoom_host);
         if (saved_zoom != tab->zoom) {
             tab->zoom = saved_zoom;
             webkit_web_view_set_zoom_level(WEBKIT_WEB_VIEW(view), saved_zoom);
         }
-        g_free(zoom_host);
     }
+    g_free(zoom_host);
     if (app->active == tab) sync_window_title(app);
     if (app->panel_mode == PANEL_HISTORY) render_panel(app);
     schedule_save(app);
@@ -575,7 +606,7 @@ static void close_tab(App *app, Tab *tab) {
     Space *space = tab->space;
     if (!g_ptr_array_find(space->tabs, tab, &index)) return;
 
-    if (!tab->is_private) push_closed(app, tab_url(tab), tab->name);
+    if (privacy_push_closed_tab(tab->is_private, tab_url(tab))) push_closed(app, tab_url(tab), tab->name);
     Tab *replacement = NULL;
     if (tab->split_id != 0) split_on_tab_closed(app, tab, &replacement);
 
@@ -599,6 +630,9 @@ static void close_tab(App *app, Tab *tab) {
     g_free(tab->name);
     g_free(tab->pending_uri);
     g_free(tab->last_prompt);
+    g_free(tab->private_hides_host);
+    if (tab->private_hides != NULL) g_ptr_array_unref(tab->private_hides);
+    if (tab->network_session != NULL) g_object_unref(tab->network_session);
     g_free(tab);
     g_object_unref(view);
     g_object_unref(row);
@@ -656,6 +690,13 @@ static gboolean on_newtab_clicked(GtkButton *button, gpointer data) {
     return TRUE;
 }
 
+static gboolean on_new_private_tab_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    open_private_tab(app, app->active_space, NULL, NULL);
+    return TRUE;
+}
+
 static void reopen_closed_tab(App *app) {
     if (app->closed->len == 0) return;
     ClosedTab *last = g_ptr_array_index(app->closed, app->closed->len - 1);
@@ -677,6 +718,12 @@ static GtkWidget *on_view_create(WebKitWebView *view, WebKitNavigationAction *ac
     Tab *tab = data;
     App *app = tab->app;
     Space *space = tab->space;
+    // A page opened from a private tab (target=_blank) stays private and
+    // shares the tab's ephemeral session; nothing lands in the regular list.
+    if (tab->is_private) {
+        Tab *newtab = open_private_tab(app, space, NULL, tab->network_session);
+        return newtab->view;
+    }
     Tab *newtab = app_open_tab_in(app, space, NULL, FALSE, NULL);
     activate_tab(app, newtab);
     return newtab->view;
@@ -696,6 +743,7 @@ static void popdown_from(GtkWidget *widget) {
 static void on_tab_menu_pin(GtkButton *button, gpointer data) {
     Tab *tab = data;
     popdown_from(GTK_WIDGET(button));
+    if (!privacy_allow_pin(tab->is_private)) return;
     const char *url = tab_url(tab);
     if (url == NULL) return;
     if (pin_contains(tab->app, url)) pin_remove(tab->app, url);
@@ -708,11 +756,29 @@ static void on_tab_menu_close(GtkButton *button, gpointer data) {
     close_tab(tab->app, tab);
 }
 
+// Duplicate keeps the privacy of the tab it came from: a private tab's copy
+// is private too and shares its ephemeral session.
+static void duplicate_tab(App *app, Tab *tab) {
+    if (app == NULL || tab == NULL) return;
+    const char *url = tab_url(tab);
+    if (url == NULL) return;
+    if (tab->is_private) open_private_tab(app, tab->space, url, tab->network_session);
+    else app_open_tab(app, url);
+}
+
 static void on_tab_menu_duplicate(GtkButton *button, gpointer data) {
     Tab *tab = data;
     popdown_from(GTK_WIDGET(button));
+    duplicate_tab(tab->app, tab);
+}
+
+static void on_tab_menu_duplicate_private(GtkButton *button, gpointer data) {
+    Tab *tab = data;
+    App *app = tab->app;
+    popdown_from(GTK_WIDGET(button));
     const char *url = tab_url(tab);
-    if (url) app_open_tab(tab->app, url);
+    if (url == NULL) return;
+    open_private_tab(app, tab->space, url, tab->is_private ? tab->network_session : NULL);
 }
 
 static void on_tab_menu_mute(GtkButton *button, gpointer data) {
@@ -736,28 +802,36 @@ static void on_row_right_click(GtkGestureClick *gesture, int n_press, double x, 
     GtkWidget *pop = gtk_popover_new();
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(box, "popover-box");
-    GtkWidget *pin_btn = gtk_button_new_with_label(pinned ? "Unpin Tab" : "Pin Tab");
-    gtk_widget_set_focusable(pin_btn, FALSE);
-    g_signal_connect(pin_btn, "clicked", G_CALLBACK(on_tab_menu_pin), tab);
+    if (privacy_allow_pin(tab->is_private)) {
+        GtkWidget *pin_btn = gtk_button_new_with_label(pinned ? "Unpin Tab" : "Pin Tab");
+        gtk_widget_set_focusable(pin_btn, FALSE);
+        g_signal_connect(pin_btn, "clicked", G_CALLBACK(on_tab_menu_pin), tab);
+        gtk_box_append(GTK_BOX(box), pin_btn);
+    }
     GtkWidget *dup_btn = gtk_button_new_with_label("Duplicate Tab");
     gtk_widget_set_focusable(dup_btn, FALSE);
     g_signal_connect(dup_btn, "clicked", G_CALLBACK(on_tab_menu_duplicate), tab);
+    GtkWidget *dup_priv_btn = gtk_button_new_with_label("Duplicate in Private Tab");
+    gtk_widget_set_focusable(dup_priv_btn, FALSE);
+    g_signal_connect(dup_priv_btn, "clicked", G_CALLBACK(on_tab_menu_duplicate_private), tab);
     GtkWidget *split_btn = gtk_button_new_with_label("Open in Split View");
     gtk_widget_set_focusable(split_btn, FALSE);
     g_signal_connect(split_btn, "clicked", G_CALLBACK(on_tab_menu_split), tab);
-    GtkWidget *group_btn = gtk_button_new_with_label(tab->group ? "Remove from Group" : "New Group");
-    gtk_widget_set_focusable(group_btn, FALSE);
-    g_signal_connect(group_btn, "clicked", G_CALLBACK(tab->group ? on_tab_menu_leave_group : on_tab_menu_new_group), tab);
+    gtk_box_append(GTK_BOX(box), dup_btn);
+    gtk_box_append(GTK_BOX(box), dup_priv_btn);
+    gtk_box_append(GTK_BOX(box), split_btn);
+    if (privacy_allow_group(tab->is_private)) {
+        GtkWidget *group_btn = gtk_button_new_with_label(tab->group ? "Remove from Group" : "New Group");
+        gtk_widget_set_focusable(group_btn, FALSE);
+        g_signal_connect(group_btn, "clicked", G_CALLBACK(tab->group ? on_tab_menu_leave_group : on_tab_menu_new_group), tab);
+        gtk_box_append(GTK_BOX(box), group_btn);
+    }
     GtkWidget *mute_btn = gtk_button_new_with_label(muted ? "Unmute Tab" : "Mute Tab");
     gtk_widget_set_focusable(mute_btn, FALSE);
     g_signal_connect(mute_btn, "clicked", G_CALLBACK(on_tab_menu_mute), tab);
     GtkWidget *close_btn = gtk_button_new_with_label("Close Tab");
     gtk_widget_set_focusable(close_btn, FALSE);
     g_signal_connect(close_btn, "clicked", G_CALLBACK(on_tab_menu_close), tab);
-    gtk_box_append(GTK_BOX(box), pin_btn);
-    gtk_box_append(GTK_BOX(box), dup_btn);
-    gtk_box_append(GTK_BOX(box), split_btn);
-    gtk_box_append(GTK_BOX(box), group_btn);
     gtk_box_append(GTK_BOX(box), mute_btn);
     gtk_box_append(GTK_BOX(box), close_btn);
     gtk_popover_set_child(GTK_POPOVER(pop), box);
@@ -780,7 +854,7 @@ static void install_content_scripts(App *app, Tab *tab) {
     WebKitUserContentManager *manager =
         webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view));
     webkit_user_content_manager_remove_all_scripts(manager);
-    if (app->login_js != NULL && !tab->is_private) {
+    if (app->login_js != NULL && privacy_offer_passwords(tab->is_private)) {
         WebKitUserScript *login_script =
             webkit_user_script_new(app->login_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
                                    WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
@@ -808,11 +882,19 @@ static void apply_peek_modifier(App *app) {
 }
 
 static Tab *app_open_tab_in(App *app, Space *space, const char *uri, gboolean lazy, const char *title) {
-    return app_open_tab_ex(app, space, uri, lazy, title, FALSE, FALSE);
+    return app_open_tab_ex(app, space, uri, lazy, title, FALSE, FALSE, NULL);
+}
+
+// A download asked for in a private tab is dropped: nothing is written to
+// the download folder and nothing appears in the downloads list.
+static void on_private_download_started(WebKitNetworkSession *session, WebKitDownload *download, gpointer data) {
+    (void)session;
+    (void)data;
+    if (!privacy_accept_download(TRUE)) webkit_download_cancel(download);
 }
 
 static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean lazy, const char *title,
-                            gboolean is_private, gboolean background) {
+                            gboolean is_private, gboolean background, WebKitNetworkSession *shared_session) {
     if (space == NULL) space = app->active_space;
     if (space == NULL) space = add_space_ui(app, "Personal", FALSE);
 
@@ -820,15 +902,25 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     tab->app = app;
     tab->space = space;
     tab->zoom = 1.0;
-    tab->name = g_strdup(title && title[0] ? title : "New Tab");
+    tab->name = g_strdup(title && title[0] ? title : privacy_blank_title(is_private));
 
     tab->is_private = is_private;
     // The page, in the stack under the field. A private tab gets its own
     // ephemeral network session: no cookies, cache or storage it keeps.
     if (is_private) {
-        WebKitNetworkSession *session = webkit_network_session_new_ephemeral();
+        WebKitNetworkSession *session = shared_session != NULL
+                                            ? g_object_ref(shared_session)
+                                            : webkit_network_session_new_ephemeral();
+        // No persistent credentials, tracking protection on; a link opened
+        // from this tab shares the session so its sign-ins come along.
+        webkit_network_session_set_persistent_credential_storage_enabled(session, FALSE);
+        webkit_network_session_set_itp_enabled(session, TRUE);
+        if (g_object_get_data(G_OBJECT(session), "search-private-download") == NULL) {
+            g_object_set_data(G_OBJECT(session), "search-private-download", GINT_TO_POINTER(1));
+            g_signal_connect(session, "download-started", G_CALLBACK(on_private_download_started), NULL);
+        }
+        tab->network_session = session; // owned by the tab
         tab->view = GTK_WIDGET(g_object_new(WEBKIT_TYPE_WEB_VIEW, "network-session", session, NULL));
-        g_object_unref(session);
     } else {
         tab->view = webkit_web_view_new();
     }
@@ -866,6 +958,12 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     g_object_ref_sink(tab->row);
     gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(tab->row), TRUE);
     gtk_widget_add_css_class(tab->row, "tab-row");
+    if (is_private) gtk_widget_add_css_class(tab->row, "private");
+    {
+        char *tip = is_private ? g_strdup_printf("Private tab — %s", tab->name) : g_strdup(tab->name);
+        gtk_widget_set_tooltip_text(tab->row, tip);
+        g_free(tip);
+    }
     GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 
     tab->favicon = gtk_stack_new();
@@ -892,6 +990,14 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     gtk_widget_set_tooltip_text(close, "Close tab");
     g_signal_connect(close, "clicked", G_CALLBACK(on_close_clicked), tab);
     gtk_box_append(GTK_BOX(line), tab->favicon);
+    if (is_private) {
+        // A visible mark on a tab that keeps nothing, besides its accent.
+        tab->private_badge = gtk_label_new("\xe2\x8a\x98"); // ⊘
+        gtk_widget_add_css_class(tab->private_badge, "tab-private-badge");
+        gtk_widget_set_valign(tab->private_badge, GTK_ALIGN_CENTER);
+        gtk_widget_set_tooltip_text(tab->private_badge, "Private tab — nothing is saved");
+        gtk_box_append(GTK_BOX(line), tab->private_badge);
+    }
     gtk_box_append(GTK_BOX(line), tab->title);
     gtk_box_append(GTK_BOX(line), close);
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(tab->row), line);
@@ -937,11 +1043,27 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
 static void open_link_tab(App *app, Tab *from, const char *uri, gboolean is_private, gboolean split) {
     if (uri == NULL || uri[0] == '\0' || app->active_space == NULL) return;
     Space *space = from && from->space ? from->space : app->active_space;
-    // A link in a new tab leaves you where you are; a private one comes to
-    // the front; a split carries the new page beside its opener.
-    gboolean background = split ? TRUE : !is_private;
-    Tab *tab = app_open_tab_ex(app, space, uri, FALSE, NULL, is_private, background);
+    // A link opened from a private tab stays private (and shares its
+    // session); a link in a new tab leaves you where you are; a private
+    // one comes to the front; a split carries the new page beside its opener.
+    gboolean stay_private = is_private || (from != NULL && from->is_private);
+    gboolean background = split ? TRUE : !stay_private;
+    WebKitNetworkSession *shared = stay_private && from != NULL && from->is_private
+                                       ? from->network_session
+                                       : NULL;
+    Tab *tab = app_open_tab_ex(app, space, uri, FALSE, NULL, stay_private, background, shared);
     if (split && from) split_tabs(app, from, tab);
+}
+
+// A new private tab in `space` (the active space when NULL), at the front.
+// `shared_session` joins the session of the private tab it came from; NULL
+// gives it a fresh ephemeral one.
+static Tab *open_private_tab(App *app, Space *space, const char *uri, WebKitNetworkSession *shared_session) {
+    if (space == NULL) space = app->active_space;
+    if (space == NULL) space = add_space_ui(app, "Personal", TRUE);
+    Tab *tab = app_open_tab_ex(app, space, uri, FALSE, NULL, TRUE, FALSE, shared_session);
+    if (app->active != tab) activate_tab(app, tab);
+    return tab;
 }
 
 static void link_menu_new_tab(GtkButton *button, gpointer data);
@@ -1042,6 +1164,7 @@ static void on_pin_clicked(GtkButton *button, gpointer data) {
     Space *space = app->active_space;
     for (guint i = 0; space && i < space->tabs->len; i++) {
         Tab *tab = g_ptr_array_index(space->tabs, i);
+        if (tab->is_private) continue;
         const char *url = tab_url(tab);
         if (url && strcmp(url, pin->url) == 0) {
             activate_tab(app, tab);
@@ -1057,6 +1180,12 @@ static void on_pin_menu_unpin(GtkButton *button, gpointer data) {
     pin_remove(pin->app, pin->url);
 }
 
+static void on_pin_menu_private(GtkButton *button, gpointer data) {
+    Pin *pin = data;
+    popdown_from(GTK_WIDGET(button));
+    open_private_tab(pin->app, pin->app->active_space, pin->url, NULL);
+}
+
 static void on_pin_right_click(GtkGestureClick *gesture, int n_press, double x, double y, gpointer data) {
     (void)gesture;
     (void)n_press;
@@ -1066,9 +1195,13 @@ static void on_pin_right_click(GtkGestureClick *gesture, int n_press, double x, 
     GtkWidget *pop = gtk_popover_new();
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(box, "popover-box");
+    GtkWidget *openpriv = gtk_button_new_with_label("Open in Private Tab");
+    gtk_widget_set_focusable(openpriv, FALSE);
+    g_signal_connect(openpriv, "clicked", G_CALLBACK(on_pin_menu_private), pin);
     GtkWidget *unpin = gtk_button_new_with_label("Unpin Site");
     gtk_widget_set_focusable(unpin, FALSE);
     g_signal_connect(unpin, "clicked", G_CALLBACK(on_pin_menu_unpin), pin);
+    gtk_box_append(GTK_BOX(box), openpriv);
     gtk_box_append(GTK_BOX(box), unpin);
     gtk_popover_set_child(GTK_POPOVER(pop), box);
     g_signal_connect(pop, "closed", G_CALLBACK(on_menu_closed), NULL);
@@ -1585,6 +1718,7 @@ static void move_view_to_stack(App *app, Tab *tab) {
 
 static void split_tabs(App *app, Tab *a, Tab *b) {
     if (!a || !b || a == b || a->space != b->space) return;
+    if (a->is_private != b->is_private) return; // a private page stays with private ones
     Space *space = a->space;
     Split *s = a->split_id ? split_find(space, a->split_id) : NULL;
     if (s == NULL && b->split_id) {
@@ -1656,11 +1790,11 @@ static void on_tab_menu_split(GtkButton *button, gpointer data) {
     popdown_from(GTK_WIDGET(button));
     App *app = tab->app;
     Tab *other = app->active;
-    if (!other || other == tab || other->space != tab->space) {
+    if (!other || other == tab || other->space != tab->space || other->is_private != tab->is_private) {
         other = NULL;
         for (guint i = 0; i < tab->space->tabs->len; i++) {
             Tab *cand = g_ptr_array_index(tab->space->tabs, i);
-            if (cand != tab) {
+            if (cand != tab && cand->is_private == tab->is_private) {
                 other = cand;
                 break;
             }
@@ -1831,10 +1965,10 @@ static void apply_zoom(App *app, double zoom) {
     app->active->zoom = zoom;
     webkit_web_view_set_zoom_level(WEBKIT_WEB_VIEW(app->active->view), zoom);
     char *host = host_of(tab_url(app->active));
-    if (host != NULL) {
+    if (privacy_persist_zoom(app->active->is_private, host)) {
         zoom_set(app->zooms, host, zoom);
-        g_free(host);
     }
+    g_free(host);
 }
 
 static void toggle_reader(App *app) {
@@ -1858,6 +1992,56 @@ static void toggle_reader(App *app) {
 
 // ── bookmarks, history and downloads panels ─────────────────────────────────
 
+static void on_panel_menu_open(GtkButton *button, gpointer data) {
+    App *app = data;
+    const char *url = g_object_get_data(G_OBJECT(button), "search-panel-url");
+    popdown_from(GTK_WIDGET(button));
+    if (url == NULL) return;
+    char *copy = g_strdup(url);
+    close_panel(app);
+    app_open_tab(app, copy);
+    g_free(copy);
+}
+
+static void on_panel_menu_open_private(GtkButton *button, gpointer data) {
+    App *app = data;
+    const char *url = g_object_get_data(G_OBJECT(button), "search-panel-url");
+    popdown_from(GTK_WIDGET(button));
+    if (url == NULL) return;
+    char *copy = g_strdup(url);
+    close_panel(app);
+    open_private_tab(app, app->active_space, copy, NULL);
+    g_free(copy);
+}
+
+static void on_panel_row_right_click(GtkGestureClick *gesture, int n_press, double x, double y, gpointer data) {
+    (void)gesture;
+    (void)n_press;
+    (void)x;
+    (void)y;
+    GtkWidget *row = data;
+    App *app = g_object_get_data(G_OBJECT(row), "app");
+    const char *url = g_object_get_data(G_OBJECT(row), "url");
+    if (app == NULL || url == NULL) return;
+    GtkWidget *pop = gtk_popover_new();
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "popover-box");
+    GtkWidget *b_new = gtk_button_new_with_label("Open in New Tab");
+    GtkWidget *b_priv = gtk_button_new_with_label("Open in Private Tab");
+    GtkWidget *b_arr[] = {b_new, b_priv};
+    void (*cbs[])(GtkButton *, gpointer) = {on_panel_menu_open, on_panel_menu_open_private};
+    for (int i = 0; i < 2; i++) {
+        gtk_widget_set_focusable(b_arr[i], FALSE);
+        g_object_set_data_full(G_OBJECT(b_arr[i]), "search-panel-url", g_strdup(url), g_free);
+        g_signal_connect(b_arr[i], "clicked", G_CALLBACK(cbs[i]), app);
+        gtk_box_append(GTK_BOX(box), b_arr[i]);
+    }
+    gtk_popover_set_child(GTK_POPOVER(pop), box);
+    g_signal_connect(pop, "closed", G_CALLBACK(on_menu_closed), NULL);
+    gtk_widget_set_parent(pop, row);
+    gtk_popover_popup(GTK_POPOVER(pop));
+}
+
 static GtkListBoxRow *panel_row_new(App *app, const char *title, const char *subtitle, const char *url) {
     GtkWidget *row = gtk_list_box_row_new();
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
@@ -1876,7 +2060,14 @@ static GtkListBoxRow *panel_row_new(App *app, const char *title, const char *sub
     gtk_box_append(GTK_BOX(texts), sl);
     gtk_box_append(GTK_BOX(box), texts);
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
-    if (url) g_object_set_data_full(G_OBJECT(row), "url", g_strdup(url), g_free);
+    g_object_set_data_full(G_OBJECT(row), "url", url ? g_strdup(url) : NULL, g_free);
+    g_object_set_data(G_OBJECT(row), "app", app);
+    if (url) {
+        GtkGesture *rc = gtk_gesture_click_new();
+        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(rc), GDK_BUTTON_SECONDARY);
+        g_signal_connect(rc, "pressed", G_CALLBACK(on_panel_row_right_click), row);
+        gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(rc));
+    }
     gtk_list_box_append(app->panel_rows, row);
     return GTK_LIST_BOX_ROW(row);
 }
@@ -1905,7 +2096,7 @@ static void on_bookmark_remove(GtkButton *button, gpointer data) {
     (void)data;
     App *app = g_object_get_data(G_OBJECT(button), "app");
     const char *url = g_object_get_data(G_OBJECT(button), "url");
-    if (app && url) {
+    if (app && url && privacy_allow_bookmark(app->active != NULL && app->active->is_private)) {
         bookmarks_remove(app->bookmarks, url);
         render_panel(app);
     }
@@ -2000,6 +2191,7 @@ static void on_panel_close(GtkButton *button, gpointer data) {
 
 static void toggle_bookmark(App *app) {
     if (app->active == NULL) return;
+    if (!privacy_allow_bookmark(app->active->is_private)) return;
     const char *url = tab_url(app->active);
     if (url == NULL) return;
     if (!(g_str_has_prefix(url, "http://") || g_str_has_prefix(url, "https://"))) return;
@@ -2774,9 +2966,8 @@ static void collect_session(App *app, Session *session) {
         int saved_count = 0;
         for (guint j = 0; j < space->tabs->len; j++) {
             Tab *tab = g_ptr_array_index(space->tabs, j);
-            if (tab->is_private) continue;
+            if (!privacy_save_session_tab(tab->is_private, tab_url(tab))) continue;
             const char *url = tab_url(tab);
-            if (url == NULL) continue;
             session_space_add_tab(session, index, url, tab->name, tab->group);
             if (tab->split_id > 0) session_tab_set_split(session, index, tab->split_id);
             if (tab == space->active) saved_active = saved_count;
@@ -2921,6 +3112,36 @@ static char *js_quote(const char *text) {
     return g_string_free(out, FALSE);
 }
 
+// A private tab applies the saved rules of the site like any other, plus the
+// selectors it hid itself while it lives; those are never written out.
+static char *tab_hides_css(Tab *tab, const char *host) {
+    char *css = hides_css_for(tab->app->hides, host);
+    if (tab->private_hides == NULL || tab->private_hides->len == 0) return css;
+    if (g_strcmp0(tab->private_hides_host, host) != 0) return css;
+    GString *out = g_string_new(css != NULL ? css : "");
+    for (guint i = 0; i < tab->private_hides->len; i++) {
+        g_string_append_printf(out, "%s { display: none !important; }\n",
+                               (const char *)g_ptr_array_index(tab->private_hides, i));
+    }
+    g_free(css);
+    return g_string_free(out, FALSE);
+}
+
+static void tab_add_private_hide(Tab *tab, const char *host, const char *selector) {
+    if (tab == NULL || host == NULL || selector == NULL || selector[0] == '\0') return;
+    if (g_strcmp0(tab->private_hides_host, host) != 0) {
+        g_free(tab->private_hides_host);
+        tab->private_hides_host = g_strdup(host);
+        if (tab->private_hides != NULL) g_ptr_array_unref(tab->private_hides);
+        tab->private_hides = g_ptr_array_new_with_free_func(g_free);
+    }
+    if (tab->private_hides == NULL) tab->private_hides = g_ptr_array_new_with_free_func(g_free);
+    for (guint i = 0; i < tab->private_hides->len; i++) {
+        if (strcmp(g_ptr_array_index(tab->private_hides, i), selector) == 0) return;
+    }
+    g_ptr_array_add(tab->private_hides, g_strdup(selector));
+}
+
 // The saved selectors for the page's host go in before anything is drawn.
 static void apply_hide_rules(Tab *tab) {
     if (tab->app->hides == NULL) return;
@@ -2929,7 +3150,7 @@ static void apply_hide_rules(Tab *tab) {
     webkit_user_content_manager_remove_all_style_sheets(manager);
     char *host = host_of(webkit_web_view_get_uri(WEBKIT_WEB_VIEW(tab->view)));
     if (host == NULL) return;
-    char *css = hides_css_for(tab->app->hides, host);
+    char *css = tab_hides_css(tab, host);
     g_free(host);
     if (css == NULL) return;
     WebKitUserStyleSheet *sheet = webkit_user_style_sheet_new(
@@ -2942,7 +3163,7 @@ static void apply_hide_rules(Tab *tab) {
 static void apply_css_now(Tab *tab) {
     char *host = host_of(tab_url(tab));
     if (host == NULL) return;
-    char *css = hides_css_for(tab->app->hides, host);
+    char *css = tab_hides_css(tab, host);
     g_free(host);
     // An empty sheet takes the rules back out when the last one was removed.
     char *quoted = js_quote(css ? css : "");
@@ -3003,6 +3224,7 @@ static void on_hidden_remove_clicked(GtkButton *button, gpointer data) {
     HiddenUi *ui = data;
     const char *selector = g_object_get_data(G_OBJECT(button), "hidden-selector");
     if (selector == NULL) return;
+    if (ui->app->active != NULL && ui->app->active->is_private) return;
     hides_remove(ui->app->hides, ui->host, selector);
     // Take the rule out of every open tab of that host, live.
     for (guint i = 0; i < ui->app->spaces->len; i++) {
@@ -3093,7 +3315,15 @@ static void on_hide_message(WebKitUserContentManager *manager, JSCValue *value, 
     if (selector == NULL) return;
     g_strstrip(selector);
     char *host = host_of(tab_url(tab));
-    if (host && selector[0] && hides_add(tab->app->hides, host, selector)) apply_css_now(tab);
+    if (host && selector[0]) {
+        if (privacy_persist_hide(tab->is_private, host, selector)) {
+            if (hides_add(tab->app->hides, host, selector)) apply_css_now(tab);
+        } else if (tab->is_private) {
+            // Kept for this tab only, never written to hides.ini.
+            tab_add_private_hide(tab, host, selector);
+            apply_css_now(tab);
+        }
+    }
     g_free(host);
     g_free(selector);
 }
@@ -3449,7 +3679,7 @@ static char *jsc_string_prop(JSCValue *obj, const char *name) {
 static void on_login_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
     (void)manager;
     Tab *tab = data;
-    if (tab->is_private) return;
+    if (!privacy_offer_passwords(tab->is_private)) return;
     App *app = tab->app;
     char *type = jsc_string_prop(value, "type");
     if (type == NULL) return;
@@ -3577,6 +3807,7 @@ static void menu_fill_context(App *app, MenuContext *ctx) {
     memset(ctx, 0, sizeof(*ctx));
     Tab *tab = app->active;
     ctx->has_tab = tab != NULL;
+    ctx->private_tab = tab != NULL && tab->is_private;
     const char *uri = tab ? tab_url(tab) : NULL;
     ctx->web_page = is_web_uri(uri);
     if (tab != NULL) {
@@ -3704,7 +3935,12 @@ static void on_clipboard_paste_go(GObject *source, GAsyncResult *res, gpointer d
     char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), res, &error);
     if (text != NULL) {
         g_strstrip(text);
-        if (text[0] != '\0') app_open_tab(app, text);
+        if (text[0] != '\0') {
+            if (app->active != NULL && app->active->is_private)
+                open_private_tab(app, app->active->space, text, app->active->network_session);
+            else
+                app_open_tab(app, text);
+        }
         g_free(text);
     }
     if (error != NULL) g_error_free(error);
@@ -3729,7 +3965,7 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
     if (strcmp(id, "new-tab") == 0) {
         app_open_tab(app, NULL);
     } else if (strcmp(id, "new-private-tab") == 0) {
-        app_open_tab_ex(app, app->active_space, NULL, FALSE, NULL, TRUE, FALSE);
+        open_private_tab(app, app->active_space, NULL, NULL);
     } else if (strcmp(id, "new-window") == 0) {
         open_new_window();
     } else if (strcmp(id, "new-space") == 0) {
@@ -3794,7 +4030,7 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
         settings_save(app->settings);
         menu_apply_sidebar(app);
     } else if (strcmp(id, "hidden-on-site") == 0) {
-        open_hidden_dialog(app);
+        if (tab == NULL || !tab->is_private) open_hidden_dialog(app);
     } else if (strcmp(id, "theme") == 0) {
         app->settings->theme = settings_theme_from_name(text ? text : "system");
         settings_save(app->settings);
@@ -3828,7 +4064,7 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
             Tab *other = NULL;
             for (guint i = 0; i < app->active_space->tabs->len; i++) {
                 Tab *cand = g_ptr_array_index(app->active_space->tabs, i);
-                if (cand != tab) {
+                if (cand != tab && cand->is_private == tab->is_private) {
                     other = cand;
                     break;
                 }
@@ -3844,10 +4080,7 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
     } else if (strcmp(id, "switch-tab") == 0) {
         open_switcher(app);
     } else if (strcmp(id, "duplicate-tab") == 0) {
-        if (tab != NULL) {
-            const char *url = tab_url(tab);
-            if (url != NULL) app_open_tab(app, url);
-        }
+        if (tab != NULL) duplicate_tab(app, tab);
     } else if (strcmp(id, "copy-address") == 0) {
         if (tab != NULL) {
             const char *url = tab_url(tab);
@@ -4480,6 +4713,13 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_widget_set_halign(newtab, GTK_ALIGN_START);
     g_signal_connect(newtab, "clicked", G_CALLBACK(on_newtab_clicked), app);
     gtk_box_append(GTK_BOX(column), newtab);
+    GtkWidget *newpriv = gtk_button_new_with_label("\xe2\x8a\x98  New private tab");
+    gtk_widget_add_css_class(newpriv, "newtab");
+    gtk_widget_add_css_class(newpriv, "new-private");
+    gtk_widget_set_halign(newpriv, GTK_ALIGN_START);
+    gtk_widget_set_tooltip_text(newpriv, "New Private Tab (Ctrl+Shift+N)");
+    g_signal_connect(newpriv, "clicked", G_CALLBACK(on_new_private_tab_clicked), app);
+    gtk_box_append(GTK_BOX(column), newpriv);
 
     GtkWidget *scrolled = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -4510,6 +4750,12 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_widget_add_css_class(GTK_WIDGET(app->entry), "omnibox-entry");
     gtk_editable_set_width_chars(GTK_EDITABLE(app->entry), 52);
     gtk_widget_set_size_request(GTK_WIDGET(app->entry), 520, -1);
+    app->entry_private_chip = gtk_label_new("\xe2\x8a\x98 Private");
+    gtk_widget_add_css_class(app->entry_private_chip, "private-chip");
+    gtk_widget_set_valign(app->entry_private_chip, GTK_ALIGN_CENTER);
+    gtk_widget_set_margin_end(app->entry_private_chip, 8);
+    gtk_widget_set_tooltip_text(app->entry_private_chip, "Private tab — nothing is saved");
+    gtk_widget_set_visible(app->entry_private_chip, FALSE);
     g_signal_connect(app->entry, "activate", G_CALLBACK(on_entry_activate), app);
     g_signal_connect(app->entry, "changed", G_CALLBACK(on_entry_changed), app);
 
@@ -4521,6 +4767,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_entry_completion_set_match_func(app->completion, match_all, NULL, NULL);
     gtk_entry_set_completion(app->entry, app->completion);
 
+    gtk_box_append(GTK_BOX(app->entry_wrap), app->entry_private_chip);
     gtk_box_append(GTK_BOX(app->entry_wrap), GTK_WIDGET(app->entry));
     app->revealer = gtk_revealer_new();
     gtk_revealer_set_transition_type(GTK_REVEALER(app->revealer), GTK_REVEALER_TRANSITION_TYPE_CROSSFADE);

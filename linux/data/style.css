@@ -48,6 +48,25 @@ row.tab-row > box { padding: 0 7px 0 9px; }
 .light row.tab-row.active { background-color: #efefef; }
 .dark row.tab-row.active { background-color: #2d2d2d; }
 
+/* Private tabs: a violet accent and a "⊘" badge, in light and dark. */
+.light row.tab-row.private { background-color: #f6f1ff; }
+.dark row.tab-row.private { background-color: #2a2140; }
+.light row.tab-row.private:hover { background-color: #efe6ff; }
+.dark row.tab-row.private:hover { background-color: #33284d; }
+.light row.tab-row.private.active { background-color: #e8dbff; }
+.dark row.tab-row.private.active { background-color: #3b2e5c; }
+.light row.tab-row.private .tab-title { color: #4c2f99; }
+.dark row.tab-row.private .tab-title { color: #ddd0ff; }
+.light row.tab-row.private .tab-letter { color: #6b46c1; }
+.dark row.tab-row.private .tab-letter { color: #c4b5fd; }
+.tab-private-badge { font-size: 11px; font-weight: 700; }
+.light .tab-private-badge { color: #6b46c1; }
+.dark .tab-private-badge { color: #c4b5fd; }
+.newtab.new-private { color: #6b46c1; }
+.dark .newtab.new-private { color: #c4b5fd; }
+.light .newtab.new-private:hover { color: #4c2f99; background-color: #f6f1ff; }
+.dark .newtab.new-private:hover { color: #ddd0ff; background-color: #2a2140; }
+
 .tab-close {
   min-width: 18px; min-height: 18px; padding: 0; margin: 0;
   border: none; box-shadow: none; background: transparent;
@@ -79,6 +98,16 @@ row.tab-row:hover .tab-close, row.tab-row.active:hover .tab-close { opacity: 1; 
 .light .omnibox-entry { background-color: #f6f6f6; border-color: #e8e8e8; color: #171717; }
 .dark .omnibox-entry { background-color: #262626; border-color: #333333; color: #ededed; }
 .omnibox-entry:focus { outline: none; border-color: #bdbdbd; }
+/* The field of a private tab: violet border, and a chip beside it. */
+.light .omnibox-entry.private { background-color: #f6f1ff; border-color: #b794f4; }
+.dark .omnibox-entry.private { background-color: #2a2140; border-color: #6b46c1; }
+.light .omnibox-entry.private:focus { border-color: #6b46c1; }
+.dark .omnibox-entry.private:focus { border-color: #c4b5fd; }
+.private-chip {
+  font-size: 12px; font-weight: 700; padding: 4px 9px; border-radius: 8px;
+}
+.light .private-chip { background-color: #e8dbff; color: #4c2f99; }
+.dark .private-chip { background-color: #3b2e5c; color: #ddd0ff; }
 
 /* Find in page, over the top right of the page */
 .findbar {

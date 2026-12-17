@@ -73,9 +73,16 @@ so the frame is rebuilt in GTK.
 - **Link menu** (right-click a link): **Open Link in New Tab**, **Open Link in
   Private Tab**, **Open Link in Split View**, **Copy Link Address**; elsewhere
   the WebKit default page menu (Back/Forward/Stop/Reload) appears.
-- **Private tabs**: an ephemeral WebKit network session (no cookies, cache or
-  storage kept), never written to history or the saved session, no password
-  offer.
+- **Private tabs**: `Ctrl+Shift+N`, File › New Private Tab, or `⊘ New private
+  tab` under the tab list; right-click a tab for **Duplicate in Private Tab**,
+  and a bookmark, history entry or pin for **Open in Private Tab**. A private
+  tab has its own ephemeral WebKit network session (no cookies, cache or
+  storage kept) and writes no history, session entry, closed-tab entry,
+  bookmark, zoom, hide rule or password; downloads are dropped and never
+  listed, and hiding an element works only for that tab. Private tabs are
+  marked with a `⊘` badge and violet accent in the tab row and the address
+  field, a blank one is titled `Private`, and a window showing one is called
+  `Private Tab` rather than the page.
 - **Drag tabs to reorder** them in the column; right-click a row for
   Pin/Unpin, Duplicate Tab, Mute/Unmute Tab, Close Tab.
 - **Permissions**: camera/microphone and notification requests ask Allow/Deny
@@ -198,6 +205,7 @@ WebKit libraries to the helpers.
 | `src/bookmarks.c` | Bookmarks key file |
 | `src/settings.c` | Settings key file, search engines (`Engine.swift`) |
 | `src/shortcuts.c` | Shortcut table (defaults from the menu), combo parser, conflicts, `shortcuts.ini` |
+| `src/privacy.c` | What a private tab keeps and what it leaves alone (persistence boundaries) |
 | `src/session.c` | Session model: spaces, tabs, pins, closed tabs |
 | `src/hides.c` | Per-host hidden-element rules |
 | `src/importer.c` | Bookmarks HTML export parser |
