@@ -28,6 +28,7 @@ typedef enum {
     MENU_HELP,
     MENU_TOP,       // entries directly in the root menu (Settings, Quit)
     MENU_APPEARANCE,  // View › Appearance
+    MENU_EXPORT,      // File › Export
     MENU_GOTO_TAB,    // Tabs › Go to Tab
     MENU_GOTO_SPACE,  // Tabs › Go to Space
 } MenuSection;

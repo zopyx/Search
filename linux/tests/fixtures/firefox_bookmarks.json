@@ -1,0 +1,37 @@
+{
+  "guid": "root________",
+  "title": "",
+  "type": "text/x-moz-place-container",
+  "children": [
+    {
+      "guid": "menu________",
+      "title": "Bookmarks Menu",
+      "type": "text/x-moz-place-container",
+      "children": [
+        {
+          "guid": "fx1",
+          "title": "Firefox Menu",
+          "type": "text/x-moz-place",
+          "uri": "https://firefox-menu.example/"
+        },
+        {
+          "guid": "fxsep",
+          "type": "text/x-moz-place-separator"
+        }
+      ]
+    },
+    {
+      "guid": "toolbar_____",
+      "title": "Bookmarks Toolbar",
+      "type": "text/x-moz-place-container",
+      "children": [
+        {
+          "guid": "fx2",
+          "title": "Firefox Toolbar",
+          "type": "text/x-moz-place",
+          "uri": "https://firefox-toolbar.example/tool"
+        }
+      ]
+    }
+  ]
+}

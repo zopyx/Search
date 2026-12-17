@@ -302,6 +302,8 @@ static void settings_defaults(Settings *s) {
     s->reader_font_size = READER_FONT_DEFAULT;
     s->reader_line_width = READER_WIDTH_DEFAULT;
     s->reader_theme = READER_THEME_AUTO;
+    s->welcomed = FALSE;
+    s->first_run = FALSE;
 }
 
 void settings_reset_defaults(Settings *s) {
@@ -443,12 +445,14 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
         s->reader_theme = settings_reader_theme_from_name(reader_theme);
         g_free(reader_theme);
     }
+    s->welcomed = read_bool(file, "welcomed", s->welcomed);
 }
 
 Settings *settings_open(const char *path) {
     Settings *s = g_new0(Settings, 1);
     s->path = g_strdup(path);
     settings_defaults(s);
+    gboolean existed = g_file_test(path, G_FILE_TEST_EXISTS);
 
     GKeyFile *file = g_key_file_new();
     GError *error = NULL;
@@ -457,6 +461,7 @@ Settings *settings_open(const char *path) {
     }
     if (error) g_error_free(error);
     g_key_file_free(file);
+    s->first_run = !existed;
     return s;
 }
 
@@ -511,6 +516,7 @@ static void settings_fill_file(const Settings *s, GKeyFile *file) {
     g_key_file_set_integer(file, "general", "reader-font-size", s->reader_font_size);
     g_key_file_set_integer(file, "general", "reader-line-width", s->reader_line_width);
     g_key_file_set_string(file, "general", "reader-theme", settings_reader_theme_name(s->reader_theme));
+    g_key_file_set_boolean(file, "general", "welcomed", s->welcomed);
 }
 
 char *settings_export_data(const Settings *s, gsize *length) {

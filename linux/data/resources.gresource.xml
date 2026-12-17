@@ -16,5 +16,6 @@
     <file>peek.js</file>
     <file>translate.js</file>
     <file>doc.js</file>
+    <file>whatsnew.txt</file>
   </gresource>
 </gresources>

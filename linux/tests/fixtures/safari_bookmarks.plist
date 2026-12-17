@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Children</key>
+	<array>
+		<dict>
+			<key>Title</key>
+			<string>Favorites</string>
+			<key>WebBookmarkType</key>
+			<string>WebBookmarkTypeList</string>
+			<key>Children</key>
+			<array>
+				<dict>
+					<key>URLString</key>
+					<string>https://safari.example/</string>
+					<key>URIDictionary</key>
+					<dict>
+						<key>title</key>
+						<string>Safari Home</string>
+					</dict>
+					<key>WebBookmarkType</key>
+					<string>WebBookmarkTypeLeaf</string>
+				</dict>
+				<dict>
+					<key>Title</key>
+					<string>Reading List</string>
+					<key>WebBookmarkType</key>
+					<string>WebBookmarkTypeList</string>
+					<key>Children</key>
+					<array>
+						<dict>
+							<key>URLString</key>
+							<string>https://apple.example/plist</string>
+							<key>Title</key>
+							<string>Apple Plist</string>
+						</dict>
+					</array>
+				</dict>
+			</array>
+		</dict>
+		<dict>
+			<key>URLString</key>
+			<string>https://top-safari.example/</string>
+			<key>URIDictionary</key>
+			<dict>
+				<key>title</key>
+				<string>Top Safari</string>
+			</dict>
+		</dict>
+	</array>
+	<key>Title</key>
+	<string></string>
+	<key>WebBookmarkFileVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>

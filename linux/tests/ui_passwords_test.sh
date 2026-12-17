@@ -25,6 +25,14 @@ export ROOT HOME="$ROOT/home" XDG_RUNTIME_DIR="$ROOT/run"
 export XDG_DATA_HOME="$HOME/.local/share"
 export XDG_CONFIG_HOME="$HOME/.config"
 export XDG_CACHE_HOME="$HOME/.cache"
+mkdir -p "$XDG_CONFIG_HOME/search-linux"
+cat > "$XDG_CONFIG_HOME/search-linux/settings.ini" <<'EOF'
+[general]
+engine=google
+theme=light
+welcomed=true
+restore-session=false
+EOF
 
 if [ -z "${SEARCH_PW_UI_INNER:-}" ]; then
   export DISPLAY="${SEARCH_PW_UI_DISPLAY:-:80}"
