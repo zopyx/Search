@@ -381,3 +381,31 @@ row.tab-group > box { padding: 0 8px; }
 .password-empty { padding: 14px; font-size: 12px; }
 .light .password-empty { color: #8c8c8c; }
 .dark .password-empty { color: #949494; }
+
+/* Blocked popup bar above the page */
+.popupbar { padding: 6px 10px; border-radius: 10px; border-width: 1px; }
+.light .popupbar { background-color: #ffffff; border-color: #e8e8e8; color: #171717; }
+.dark .popupbar { background-color: #262626; border-color: #333333; color: #ededed; }
+.popupbar-label { font-size: 12px; }
+.light .popupbar-label { color: #8c8c8c; }
+.dark .popupbar-label { color: #949494; }
+.popupbar-choice {
+  border: none; box-shadow: none; background: transparent;
+  padding: 4px 10px; border-radius: 6px; font-size: 12px;
+}
+.light .popupbar-choice { background-color: #f6f6f6; color: #171717; }
+.dark .popupbar-choice { background-color: #333333; color: #ededed; }
+.light .popupbar-choice:hover { background-color: #efefef; }
+.dark .popupbar-choice:hover { background-color: #3d3d3d; }
+.popupbar-close {
+  border: none; box-shadow: none; background: transparent;
+  min-width: 20px; min-height: 20px; padding: 0; font-size: 11px;
+}
+.light .popupbar-close { color: #8c8c8c; }
+.dark .popupbar-close { color: #949494; }
+
+/* Settings › Privacy: custom filter rules */
+.privacy-rule-row { padding: 2px 0; }
+.privacy-rule-text { font-size: 12px; }
+.light .privacy-rule-text { color: #171717; }
+.dark .privacy-rule-text { color: #ededed; }

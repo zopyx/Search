@@ -89,6 +89,26 @@ so the frame is rebuilt in GTK.
 - **Tracker/ad blocking** on by default: a content-blocker list of common ad
   and tracker hosts (`data/trackers.json`) compiled by WebKit into
   `~/.local/share/search-linux/filters/`; toggle in Settings.
+- **Privacy** (`Settings › Privacy`):
+  - **Clear browsing data** removes history, cache, cookies, site data (local
+    storage, IndexedDB, service workers, HSTS/ITP) and the downloads list, for
+    the last hour, 24 hours, 7 days, 4 weeks or all time. A confirmation shows
+    exactly what will go; WebKit's `WebKitWebsiteDataManager` clears the site
+    data (note WebKit only clears stored cookies when the range is *all time*),
+    history is rewritten in `~/.local/share/search-linux/history.jsonl`, so the
+    clear survives a restart.
+  - **Popup blocker** (on by default): script-opened popups stop at the
+    WebKit `create` signal; a **Popup blocked** bar over the page offers
+    **Show blocked popups** (opens them as tabs) and dismiss. Links with
+    `target="_blank"` still open as tabs.
+  - **Custom content filters**: add rules or import an Adblock-style list,
+    enable/disable or remove each rule, with errors shown in the page
+    (saved in `~/.config/search-linux/custom-filters.txt`). A rule is an
+    experimental subset of Adblock syntax (`||domain^`, `|start`, `end|`,
+    `*`, `@@` exceptions, `domain##selector`, `$third-party`, `$domain=`,
+    `$script/image/stylesheet/font/media/document/xmlhttprequest/popup`),
+    compiled to WebKit content-blocker JSON and re-saved to the content
+    blocker store (`custom`) on every change; the apply toggle sits beside it.
 - **Session restore** on by default: spaces, their tabs (restored lazily — only
   the active tab loads at start), pins and recently closed tabs come back from
   `~/.config/search-linux/session.ini`.
@@ -142,14 +162,15 @@ so the frame is rebuilt in GTK.
   Settings toggle applies.
 - **Addresses on the command line**: `./search heise.de spiegel.de` opens them
   as tabs (also how a link from another program gets here).
-- **Settings** (`Ctrl+,`), five pages: *General* — search engine (Google,
+- **Settings** (`Ctrl+,`), six pages: *General* — search engine (Google,
   DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
   (system/light/dark), ad blocking, session restore, proxy (empty follows the
   desktop's own); *Bookmarks* — **Bookmarks bar** on/off and bar style
   (titles / icons only), plus Export HTML, Export Bookmark File and Import;
   Downloads (warn before downloading again, ask where to save each file,
   remember last folder, always show downloads button, all in
-  `settings.ini`); *Keyboard & Mouse* — the **Shortcuts** editor (see below),
+  `settings.ini`); *Privacy* — clear browsing data, popup blocker, custom
+  filter rules; *Keyboard & Mouse* — the **Shortcuts** editor (see below),
   the **space number keys** option and the **link peek modifier**; *Site
   permissions* — every host with saved permission decisions or a tracker
   exception, with a summary and **Reset** to remove its site settings;
@@ -249,7 +270,7 @@ is in Settings › Passwords, and Duplicate Tab here is `Ctrl+Shift+D` because
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-make test          # address, history, settings, bookmarks, session, password tools, downloads logic
+make test          # address, history, settings, bookmarks, session, password tools, downloads, filter/privacy logic
 ./search           # start it
 ```
 
@@ -285,6 +306,8 @@ WebKit libraries to the helpers.
 | `src/downloads.c` | Download rows: state, speed, duplicates, unique paths |
 | `src/bookmarks.c` | Bookmarks key file, folders, ordering, sort, HTML/INI export |
 | `src/settings.c` | Settings key file, search engines (`Engine.swift`) |
+| `src/filters.c` | Custom filter list, Adblock-subset parser and WebKit rule compiler |
+| `src/privacy.c` | Clear-browsing-data time ranges and history clearing |
 | `src/shortcuts.c` | Shortcut table (defaults from the menu), combo parser, conflicts, `shortcuts.ini` |
 | `src/privacy.c` | What a private tab keeps and what it leaves alone (persistence boundaries) |
 | `src/session.c` | Session model: spaces, tabs, pins, closed tabs, split pane widths |

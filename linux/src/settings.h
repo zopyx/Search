@@ -30,6 +30,8 @@ typedef struct {
     gboolean sidebar;         // the column of tabs on the left (on by default)
     gboolean bookmarks_bar;   // the bookmarks bar above the page (on by default)
     gboolean bookmarks_bar_icons; // bar shows only letters/icons, not titles
+    gboolean block_popups;    // stop script-opened popups (on by default)
+    gboolean custom_filters;  // apply the person's own filter rules (on)
     Theme theme;
     char *proxy; // "http://host:port", empty for the system's own
     // Downloads (Settings › General › Downloads, and the downloads panel).

@@ -34,6 +34,10 @@ gboolean history_remove(History *history, const char *url);
 guint history_remove_host(History *history, const char *host);
 guint history_clear(History *history);
 
+// Removes every visit at or after `cutoff_usec` (0 removes all, whatever the
+// time), saves the file and returns how many entries went.
+guint history_remove_since(History *history, gint64 cutoff_usec);
+
 // The host part of an address (case preserved), NULL when there is none.
 char *history_host(const char *url);
 

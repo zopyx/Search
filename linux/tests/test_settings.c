@@ -31,6 +31,8 @@ int main(void) {
     EXPECT(s->remember_download_folder == FALSE, "remember last folder off by default");
     EXPECT(s->always_show_downloads == FALSE, "always show downloads button off by default");
     EXPECT(s->last_download_dir != NULL && s->last_download_dir[0] == '\0', "no last folder by default");
+    EXPECT(s->block_popups == TRUE, "popup blocker on by default");
+    EXPECT(s->custom_filters == TRUE, "custom filters on by default");
 
     s->engine = ENGINE_DUCKDUCKGO;
     s->block_ads = FALSE;
@@ -38,6 +40,8 @@ int main(void) {
     s->sidebar = FALSE;
     s->bookmarks_bar = FALSE;
     s->bookmarks_bar_icons = TRUE;
+    s->block_popups = FALSE;
+    s->custom_filters = FALSE;
     s->theme = THEME_DARK;
     s->warn_download_duplicates = FALSE;
     s->ask_where_to_save = TRUE;
@@ -55,6 +59,8 @@ int main(void) {
     EXPECT(again->sidebar == FALSE, "sidebar saved");
     EXPECT(again->bookmarks_bar == FALSE, "bookmarks bar saved");
     EXPECT(again->bookmarks_bar_icons == TRUE, "bookmarks bar style saved");
+    EXPECT(again->block_popups == FALSE, "popup blocker saved");
+    EXPECT(again->custom_filters == FALSE, "custom filters saved");
     EXPECT(again->theme == THEME_DARK, "theme saved");
     EXPECT(again->warn_download_duplicates == FALSE, "duplicate warning saved");
     EXPECT(again->ask_where_to_save == TRUE, "ask where saved");
