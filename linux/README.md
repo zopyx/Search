@@ -224,7 +224,20 @@ so the frame is rebuilt in GTK.
     site entry).
 - **Internal pages**: `search://history`, `search://bookmarks`,
   `search://downloads` and `search://about` as pages of their own (typed in
-  the field), light and dark.
+  the field), light and dark. About shows the Linux port's version (`0.0.1`)
+  and links to the GitHub releases.
+- **Updates** (`src/updater.c`, `src/updater.h`): the Linux port checks GitHub
+  Releases for `zopyx/Search` (`linux-v*` tags) with libsoup async at startup
+  and every N hours (Settings › Updates: **Check for updates automatically**,
+  interval 1–168 hours, default 24; **Check Now** manual button). A newer
+  semver version shows a quiet bottom-centre banner: **Release Notes** opens
+  the release page, **Download Tarball** optionally saves the `x86_64` tar.gz
+  to the XDG Downloads folder after fetching and verifying its `.sha256`
+  asset (SHA-256; a mismatch saves nothing), and **Relaunch** starts the same
+  binary again after saving the session. Nothing is installed silently — there
+  is no automatic package or tarball installation. Help › Relaunch Search does
+  the same relaunch. Checks can be pointed at a local mock API for tests with
+  `SEARCH_UPDATE_API` (loopback HTTP allowed when `SEARCH_TESTING` is set).
 - **Documents** (`src/markdown.c`, `src/archive.c`, `src/textfile.c`,
   `src/docview.c`, `data/doc.js`): opening a local `.md`/`.markdown` file in a
   tab shows a rendered preview from a small built-in Markdown subset renderer
@@ -398,7 +411,10 @@ so the frame is rebuilt in GTK.
   in `keywords.ini`); *Tabs* — session restore and tab memory (**Put
   inactive tabs to sleep**, sleep after minutes, most loaded tabs);
   *Downloads* — warn before downloading again, ask where to save each file,
-  remember last folder, always show downloads button; *Privacy* — clear
+  remember last folder, always show downloads button; *Updates* — automatic
+  GitHub Releases check toggle, interval in hours, **Check Now**, releases
+  link, optional verified tarball download, **Relaunch** and update status;
+  *Privacy* — clear
   browsing data, popup blocker, custom filter rules; *Ad Blocking* — master
   switch, filter lists, local-file/URL subscriptions, update, paused sites
   and tab diagnostics; *Site permissions* — every host with saved permission
@@ -652,8 +668,9 @@ is in Settings › Passwords, and Duplicate Tab here is `Ctrl+Shift+D` because
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-  make test          # address, omnibox, history, settings/settings index/transfer, bookmarks, session, tab sleep, profiles, spaces export, password tools/autofill, downloads, filter/adblock/suggest/translate/privacy, markdown, text, archive and document logic
+  make test          # address, omnibox, history, settings/settings index/transfer, bookmarks, session, tab sleep, profiles, spaces export, password tools/autofill, downloads, filter/adblock/suggest/translate/privacy, updater, markdown, text, archive and document logic
   ./tests/ui_omnibox_xvfb.sh      # optional Xvfb UI test (display :69): keywords, commands, e-mail typo, Clean Link, IDN
+  ./tests/ui_updater_xvfb.sh      # optional Xvfb UI test (mock Releases API, banner, download/verify, Settings › Updates, relaunch, display :57)
   ./tests/ui_documents_xvfb.sh   # optional Xvfb UI test (Markdown/text/archive/remote/PDF, display :62)
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
 ./tests/ui_sidebar_xvfb.sh     # sidebar/tabs layout UI test (display :66)
@@ -692,6 +709,15 @@ status bar, **Show Original** and the failure message; it never uses the
 external network. tesseract, ImageMagick and python3 are used for the
 checks.
 
+`tests/ui_updater_xvfb.sh` runs under `Xvfb :57` (`SEARCH_UPDATER_UI_DISPLAY`
+overrides) against a local mock GitHub Releases API: the About page shows
+Version 0.0.1, the startup check shows the update banner, **Download Tarball**
+saves and verifies the x86_64 tarball in Downloads, **Release Notes** opens the
+release page in a tab, Settings › Updates shows the toggle/interval/Check Now
+and the verified status, Check Now requests `/latest` again, turning the
+toggle off persists `check-for-updates=false`, and **Relaunch** replaces the
+process. Set `EVIDENCE_DIR=…` to keep the screenshots, app log and tarball.
+
 `tests/ui_sidebar_xvfb.sh` runs under `Xvfb :66` (`UI_DISPLAY` overrides) with
 local test pages (one with an `<audio>` element) and checks the sidebar
 layout's buttons and **What's playing** panel, its Mute control, folding to
@@ -729,7 +755,8 @@ WebKit libraries to the helpers.
 
 | | |
 |---|---|
-| `src/main.c` | Window, column, spaces, pins, tabs, field, find, panels, switcher, downloads, ad blocking, settings, session, menu wiring |
+| `src/updater.c` | Update checks against GitHub Releases (`zopyx/Search`, `linux-v*`): JSON/asset selection, semver compare, SHA-256 checksum, async libsoup check and verified tarball download |
+| `src/main.c` | Window, column, spaces, pins, tabs, field, find, panels, switcher, downloads, ad blocking, settings, session, update banner/scheduler/relaunch, menu wiring |
 | `src/translate.c` | Page translation logic: languages, chunking, Google gtx response parser, JSON quoting, cache |
 | `src/markdown.c` | Safe Markdown subset → HTML renderer and URL scheme filter |
 | `src/archive.c` | ZIP/TAR(.gz) listing and safe extraction (path safety, CRC, symlink refusal) |
@@ -780,7 +807,7 @@ WebKit libraries to the helpers.
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_settings_index.c`, `test_settings_transfer.c`, `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_settings_index.c`, `test_settings_transfer.c`, `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) |
 
 ## Still to port
 
@@ -801,8 +828,11 @@ WebKit libraries to the helpers.
 - Settings and spaces as internal pages (Settings is a dialog, spaces are
   chips in the column).
 - Extensions (WebKitGTK has no extension model like Safari's), iCloud sync,
-  Handoff, Messages verification codes, Apple Passwords shared groups, the Mac
-  auto-updater: no Linux counterpart.
+  Handoff, Messages verification codes, Apple Passwords shared groups, and
+  the Mac auto-updater's automatic installation/signature policy and install
+  on next launch: no Linux counterpart. Linux checks GitHub Releases, shows a
+  banner, optionally downloads and SHA-256-verifies the x86_64 tarball, and
+  offers Relaunch; it never installs automatically.
 
 ## WebKit from source
 

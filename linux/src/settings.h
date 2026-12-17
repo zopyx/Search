@@ -102,6 +102,9 @@ typedef struct {
     int reader_font_size;   // px, 14..28
     int reader_line_width;  // px, 480..1200
     ReaderTheme reader_theme;
+    // Updates (Settings › Updates): GitHub Releases checks, never auto-install.
+    gboolean check_for_updates; // on by default
+    int update_interval_hours;  // 1..168, default 24
 } Settings;
 
 Settings *settings_open(const char *path);

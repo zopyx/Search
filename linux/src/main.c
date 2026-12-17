@@ -35,6 +35,7 @@
 #include "archive.h"
 #include "textfile.h"
 #include "docview.h"
+#include "updater.h"
 
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
@@ -340,6 +341,20 @@ struct App {
     GtkLabel *translate_label;
     GtkWidget *translate_restore_button;
 
+    // Updates (GitHub Releases): banner, settings status and scheduler
+    UpdateClient *update_client;
+    UpdateRelease *update_release;
+    GtkWidget *update_revealer;
+    GtkLabel *update_label;
+    GtkWidget *update_release_button;
+    GtkWidget *update_download_button;
+    GtkWidget *update_relaunch_button;
+    GtkWidget *update_status_label; // Settings › Updates while the dialog is open
+    char *update_status_text;
+    guint update_timer_source;
+    gboolean update_checking;
+    gboolean update_downloading;
+
     guint tab_seq;
     guint save_source;
     TabState *tabstates; // sleep / keep-awake / unread rules per tab
@@ -557,6 +572,13 @@ static void open_settings_on(App *app, const char *page_id);
 static GtkWidget *settings_label_row(const char *heading, const char *hint, GtkWidget *control);
 static void on_sidebar_switch(GObject *sw, GParamSpec *spec, gpointer data);
 static void on_adblock_switch(GObject *sw, GParamSpec *spec, gpointer data);
+static void relaunch_app(App *app);
+static void update_check_start(App *app);
+static void update_schedule_cancel(App *app);
+static void update_schedule_next(App *app, guint delay_seconds);
+static void update_set_status(App *app, const char *text);
+static void update_hide_banner(App *app);
+static void start_update_download(App *app);
 
 typedef void (*BmPromptCb)(App *app, const char *text, const char *key);
 static void open_bookmark_prompt(App *app, const char *title, const char *hint, const char *initial,
@@ -8041,6 +8063,7 @@ static void on_settings_closed(GtkWindow *window, gpointer data) {
     app->appearance_bg_dropdown = NULL;
     app->appearance_color_entry = NULL;
     app->appearance_image_label = NULL;
+    app->update_status_label = NULL;
 }
 
 static void on_settings_close_clicked(GtkButton *button, gpointer data) {
@@ -8872,6 +8895,324 @@ static GtkWidget *build_downloads_page(App *app) {
     gtk_box_append(GTK_BOX(box),
                    settings_label_row("Always show downloads button",
                                       "Keep the Downloads button in the sidebar even with an empty list.", always_dl));
+
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
+// ── updates: GitHub Releases check, optional verified download, relaunch ────
+
+static const char *update_api_url(void) {
+    const char *override = g_getenv("SEARCH_UPDATE_API");
+    if (override != NULL && override[0] != '\0') return override;
+    return UPDATER_LATEST_API_URL;
+}
+
+static char *update_download_dir(void) {
+    const char *dir = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+    if (dir != NULL && dir[0] != '\0') return g_strdup(dir);
+    return g_build_filename(g_get_home_dir(), "Downloads", NULL);
+}
+
+static void update_set_status(App *app, const char *text) {
+    if (app == NULL) return;
+    g_free(app->update_status_text);
+    app->update_status_text = g_strdup(text ? text : "");
+    if (app->update_status_label != NULL && GTK_IS_LABEL(app->update_status_label))
+        gtk_label_set_text(GTK_LABEL(app->update_status_label), app->update_status_text);
+}
+
+static void update_hide_banner(App *app) {
+    if (app != NULL && app->update_revealer != NULL)
+        gtk_revealer_set_reveal_child(GTK_REVEALER(app->update_revealer), FALSE);
+}
+
+static void update_show_banner(App *app, UpdateRelease *release) {
+    if (app == NULL || app->update_revealer == NULL || release == NULL) return;
+    char *text = g_strdup_printf("Search %s is available", release->version);
+    gtk_label_set_text(app->update_label, text);
+    g_free(text);
+    if (app->update_download_button != NULL) {
+        gtk_widget_set_visible(app->update_download_button,
+                               release->asset_url != NULL && release->checksum_url != NULL);
+        gtk_widget_set_sensitive(app->update_download_button, TRUE);
+    }
+    gtk_revealer_set_reveal_child(GTK_REVEALER(app->update_revealer), TRUE);
+}
+
+static void on_update_check_result(UpdateRelease *release, const char *error, gpointer data) {
+    App *app = data;
+    if (app == NULL) {
+        updater_release_free(release);
+        return;
+    }
+    app->update_checking = FALSE;
+    if (error != NULL) {
+        char *msg = g_strdup_printf("Update check failed: %s", error);
+        update_set_status(app, msg);
+        g_free(msg);
+        updater_release_free(release);
+        return;
+    }
+    if (release == NULL) {
+        update_set_status(app, "Update check did not return a release.");
+        return;
+    }
+    if (updater_version_is_newer(release->version, SEARCH_LINUX_VERSION)) {
+        if (app->update_release != NULL) updater_release_free(app->update_release);
+        app->update_release = release;
+        char *msg = g_strdup_printf("Search %s is available (you have %s).", release->version,
+                                    SEARCH_LINUX_VERSION);
+        update_set_status(app, msg);
+        g_free(msg);
+        update_show_banner(app, release);
+    } else {
+        updater_release_free(release);
+        char *msg = g_strdup_printf("Search is up to date (version %s).", SEARCH_LINUX_VERSION);
+        update_set_status(app, msg);
+        g_free(msg);
+        update_hide_banner(app);
+    }
+}
+
+static void update_check_start(App *app) {
+    if (app == NULL || app->update_client == NULL) return;
+    if (app->update_checking) {
+        update_set_status(app, "Already checking for updates…");
+        return;
+    }
+    app->update_checking = TRUE;
+    update_set_status(app, "Checking for updates…");
+    update_client_set_proxy(app->update_client, app->settings->proxy);
+    update_client_check(app->update_client, update_api_url(), on_update_check_result, app);
+}
+
+static void update_schedule_cancel(App *app) {
+    if (app == NULL) return;
+    if (app->update_timer_source != 0) {
+        g_source_remove(app->update_timer_source);
+        app->update_timer_source = 0;
+    }
+}
+
+static gboolean on_update_timer(gpointer data) {
+    App *app = data;
+    app->update_timer_source = 0;
+    if (app->settings == NULL || !app->settings->check_for_updates) return G_SOURCE_REMOVE;
+    update_check_start(app);
+    int hours = app->settings->update_interval_hours;
+    if (hours < 1) hours = 1;
+    if (hours > 168) hours = 168;
+    app->update_timer_source = g_timeout_add_seconds((guint)hours * 3600u, on_update_timer, app);
+    return G_SOURCE_REMOVE;
+}
+
+static void update_schedule_next(App *app, guint delay_seconds) {
+    if (app == NULL) return;
+    update_schedule_cancel(app);
+    if (app->settings == NULL || !app->settings->check_for_updates) return;
+    if (delay_seconds < 1) delay_seconds = 1;
+    app->update_timer_source = g_timeout_add_seconds(delay_seconds, on_update_timer, app);
+}
+
+static void on_update_download_result(const char *path, const char *error, gpointer data) {
+    App *app = data;
+    if (app == NULL) return;
+    app->update_downloading = FALSE;
+    if (app->update_download_button != NULL) gtk_widget_set_sensitive(app->update_download_button, TRUE);
+    if (error != NULL) {
+        char *msg = g_strdup_printf("Update download failed: %s", error);
+        update_set_status(app, msg);
+        g_free(msg);
+        return;
+    }
+    const char *name = app->update_release && app->update_release->asset_name
+                           ? app->update_release->asset_name
+                           : "tarball";
+    char *msg = g_strdup_printf("Downloaded %s to %s (SHA-256 verified).", name, path ? path : "");
+    update_set_status(app, msg);
+    g_free(msg);
+}
+
+static void start_update_download(App *app) {
+    if (app == NULL || app->update_client == NULL) return;
+    if (app->update_downloading) {
+        update_set_status(app, "Already downloading the update tarball…");
+        return;
+    }
+    UpdateRelease *release = app->update_release;
+    if (release == NULL) {
+        update_set_status(app, "No update is available to download. Check for updates first.");
+        return;
+    }
+    if (release->asset_url == NULL || release->checksum_url == NULL) {
+        update_set_status(app, "This release has no x86_64 tarball and SHA-256 checksum.");
+        return;
+    }
+    app->update_downloading = TRUE;
+    if (app->update_download_button != NULL) gtk_widget_set_sensitive(app->update_download_button, FALSE);
+    update_set_status(app, "Downloading the update tarball and verifying SHA-256…");
+    update_client_set_proxy(app->update_client, app->settings->proxy);
+    char *dir = update_download_dir();
+    update_client_download(app->update_client, release, dir, on_update_download_result, app);
+    g_free(dir);
+}
+
+static void on_update_release_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    const char *url = app->update_release && app->update_release->release_url
+                          ? app->update_release->release_url
+                          : UPDATER_RELEASES_URL;
+    app_open_tab(app, url);
+}
+
+static void on_update_download_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    start_update_download(data);
+}
+
+static void on_update_relaunch_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    relaunch_app(data);
+}
+
+static void on_update_banner_close_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    update_hide_banner(data);
+}
+
+static void on_check_updates_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->check_for_updates = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    if (app->settings->check_for_updates) update_schedule_next(app, 2);
+    else update_schedule_cancel(app);
+}
+
+static void on_update_interval_changed(GtkSpinButton *spin, gpointer data) {
+    App *app = data;
+    int hours = gtk_spin_button_get_value_as_int(spin);
+    if (hours < 1) hours = 1;
+    if (hours > 168) hours = 168;
+    app->settings->update_interval_hours = hours;
+    settings_save(app->settings);
+    if (app->settings->check_for_updates) update_schedule_next(app, (guint)hours * 3600u);
+}
+
+static void on_check_now_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    update_check_start(data);
+}
+
+static void on_open_releases_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    app_open_tab(app, UPDATER_RELEASES_URL);
+}
+
+static void relaunch_app(App *app) {
+    if (app == NULL) return;
+    if (app->owns_session) save_session_now(app);
+    settings_save(app->settings);
+    GError *error = NULL;
+    char *exe = g_file_read_link("/proc/self/exe", &error);
+    if (exe == NULL) {
+        if (error != NULL) {
+            g_error_free(error);
+            error = NULL;
+        }
+        const char *prg = g_get_prgname();
+        if (prg != NULL && prg[0] != '\0') exe = g_strdup(prg);
+    }
+    if (exe == NULL || exe[0] == '\0') {
+        update_set_status(app, "Could not find the Search binary to relaunch.");
+        g_free(exe);
+        return;
+    }
+    char *argv[] = {exe, NULL};
+    gboolean ok = g_spawn_async(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, &error);
+    if (!ok) {
+        char *msg = g_strdup_printf("Could not relaunch Search: %s",
+                                    error ? error->message : "unknown error");
+        update_set_status(app, msg);
+        g_free(msg);
+        if (error != NULL) g_error_free(error);
+        g_free(exe);
+        return;
+    }
+    g_free(exe);
+    g_application_quit(G_APPLICATION(app->gapp));
+}
+
+static GtkWidget *build_updates_page(App *app) {
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
+
+    char *version = g_strdup_printf("Search for Linux %s", SEARCH_LINUX_VERSION);
+    GtkWidget *version_label = gtk_label_new(version);
+    g_free(version);
+    gtk_label_set_xalign(GTK_LABEL(version_label), 0.0f);
+    gtk_widget_add_css_class(version_label, "heading");
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Version", "The Linux port's own version; About shows the same value.",
+                                      version_label));
+
+    GtkWidget *check_switch = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(check_switch), app->settings->check_for_updates);
+    g_signal_connect(check_switch, "notify::active", G_CALLBACK(on_check_updates_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Check for updates automatically",
+                                      "Ask GitHub Releases (zopyx/Search, linux-v* tags) at startup and on "
+                                      "the interval. Nothing is installed automatically.",
+                                      check_switch));
+
+    GtkWidget *interval = gtk_spin_button_new_with_range(1, 168, 1);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(interval), app->settings->update_interval_hours);
+    g_signal_connect(interval, "value-changed", G_CALLBACK(on_update_interval_changed), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Check interval (hours)",
+                                      "Hours between automatic update checks (1 to 168).",
+                                      interval));
+
+    GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *check_now = gtk_button_new_with_label("Check Now");
+    g_signal_connect(check_now, "clicked", G_CALLBACK(on_check_now_clicked), app);
+    GtkWidget *releases = gtk_button_new_with_label("Open Releases Page");
+    g_signal_connect(releases, "clicked", G_CALLBACK(on_open_releases_clicked), app);
+    gtk_box_append(GTK_BOX(actions), check_now);
+    gtk_box_append(GTK_BOX(actions), releases);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Check now",
+                                      "Manual check of the latest GitHub release; the release notes open "
+                                      "in a tab.",
+                                      actions));
+
+    GtkWidget *download_actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *download = gtk_button_new_with_label("Download Tarball");
+    g_signal_connect(download, "clicked", G_CALLBACK(on_update_download_clicked), app);
+    GtkWidget *relaunch = gtk_button_new_with_label("Relaunch");
+    g_signal_connect(relaunch, "clicked", G_CALLBACK(on_update_relaunch_clicked), app);
+    gtk_box_append(GTK_BOX(download_actions), download);
+    gtk_box_append(GTK_BOX(download_actions), relaunch);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Download and relaunch",
+                                      "Optionally save the x86_64 tarball to Downloads and verify its "
+                                      "SHA-256. Relaunch starts Search again with the same binary.",
+                                      download_actions));
+
+    GtkWidget *status = gtk_label_new(app->update_status_text && app->update_status_text[0]
+                                          ? app->update_status_text
+                                          : "Updates come from GitHub Releases. Nothing is installed silently.");
+    app->update_status_label = status;
+    gtk_label_set_xalign(GTK_LABEL(status), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(status), TRUE);
+    gtk_widget_add_css_class(status, "hint");
+    gtk_box_append(GTK_BOX(box), status);
 
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
     return scroll;
@@ -11366,6 +11707,7 @@ static GtkWidget *settings_page_content(SettingsUi *ui, const char *id) {
     if (g_strcmp0(id, "autofill") == 0) return build_autofill_page(ui);
     if (g_strcmp0(id, "tabs") == 0) return build_tabs_page(app);
     if (g_strcmp0(id, "downloads") == 0) return build_downloads_page(app);
+    if (g_strcmp0(id, "updates") == 0) return build_updates_page(app);
     if (g_strcmp0(id, "privacy") == 0) return build_privacy_page(ui);
     if (g_strcmp0(id, "passwords") == 0) return build_passwords_page(ui);
     if (g_strcmp0(id, "adblock") == 0) return build_adblock_page(app);
@@ -15449,6 +15791,8 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
         open_shortcuts(app);
     } else if (strcmp(id, "about") == 0) {
         app_open_tab(app, "search://about");
+    } else if (strcmp(id, "relaunch") == 0) {
+        relaunch_app(app);
     } else if (strcmp(id, "settings") == 0) {
         open_settings(app);
     } else if (strcmp(id, "quit") == 0) {
@@ -15893,6 +16237,8 @@ static gboolean on_window_close(GtkWindow *window, gpointer data) {
     App *app = data;
     Runtime *rt = app_runtime(app);
     if (app->owns_session) save_session_now(app);
+    update_schedule_cancel(app);
+    if (app->update_client != NULL) update_client_cancel(app->update_client);
     if (app->save_source) {
         g_source_remove(app->save_source);
         app->save_source = 0;
@@ -16065,6 +16411,10 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     if (testing != NULL && testing[0] != '\0') {
         suggest_client_set_allow_http_loopback(app->suggest, TRUE);
     }
+    app->update_client = update_client_new();
+    if (testing != NULL && testing[0] != '\0')
+        update_client_set_allow_http_loopback(app->update_client, TRUE);
+    update_client_set_proxy(app->update_client, app->settings->proxy);
     app->reader_js = load_script("/app/search/reader.js");
     app->login_js = load_script("/app/search/login.js");
     app->peek_js = load_script("/app/search/peek.js");
@@ -16590,6 +16940,43 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_revealer_set_child(GTK_REVEALER(app->translate_revealer), tbar);
     watch_revealer(app->translate_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->translate_revealer);
+
+    // Update-available bar: unobtrusive, bottom centre over the page.
+    GtkWidget *ubar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(ubar, "fillbar");
+    gtk_widget_add_css_class(ubar, "updatebar");
+    gtk_widget_set_halign(ubar, GTK_ALIGN_CENTER);
+    app->update_label = GTK_LABEL(gtk_label_new(""));
+    gtk_widget_add_css_class(GTK_WIDGET(app->update_label), "fillbar-label");
+    app->update_release_button = gtk_button_new_with_label("Release Notes");
+    gtk_widget_add_css_class(app->update_release_button, "fillbar-choice");
+    gtk_widget_set_focusable(app->update_release_button, FALSE);
+    g_signal_connect(app->update_release_button, "clicked", G_CALLBACK(on_update_release_clicked), app);
+    app->update_download_button = gtk_button_new_with_label("Download Tarball");
+    gtk_widget_add_css_class(app->update_download_button, "fillbar-choice");
+    gtk_widget_set_focusable(app->update_download_button, FALSE);
+    g_signal_connect(app->update_download_button, "clicked", G_CALLBACK(on_update_download_clicked), app);
+    app->update_relaunch_button = gtk_button_new_with_label("Relaunch");
+    gtk_widget_add_css_class(app->update_relaunch_button, "fillbar-choice");
+    gtk_widget_set_focusable(app->update_relaunch_button, FALSE);
+    g_signal_connect(app->update_relaunch_button, "clicked", G_CALLBACK(on_update_relaunch_clicked), app);
+    GtkWidget *update_close = gtk_button_new_with_label("\xe2\x9c\x95");
+    gtk_widget_add_css_class(update_close, "fillbar-close");
+    gtk_widget_set_focusable(update_close, FALSE);
+    g_signal_connect(update_close, "clicked", G_CALLBACK(on_update_banner_close_clicked), app);
+    gtk_box_append(GTK_BOX(ubar), GTK_WIDGET(app->update_label));
+    gtk_box_append(GTK_BOX(ubar), app->update_release_button);
+    gtk_box_append(GTK_BOX(ubar), app->update_download_button);
+    gtk_box_append(GTK_BOX(ubar), app->update_relaunch_button);
+    gtk_box_append(GTK_BOX(ubar), update_close);
+    app->update_revealer = gtk_revealer_new();
+    gtk_revealer_set_transition_type(GTK_REVEALER(app->update_revealer), GTK_REVEALER_TRANSITION_TYPE_CROSSFADE);
+    gtk_widget_set_halign(app->update_revealer, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(app->update_revealer, GTK_ALIGN_END);
+    gtk_widget_set_margin_bottom(app->update_revealer, 14);
+    gtk_revealer_set_child(GTK_REVEALER(app->update_revealer), ubar);
+    watch_revealer(app->update_revealer);
+    gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->update_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->menu_button_float);
 
     gtk_box_append(GTK_BOX(app->root), mainbox);
@@ -16634,6 +17021,7 @@ static void app_build_window(App *app, gboolean restore) {
     app->menu_ready = TRUE;
     menu_refresh(app);
     app->sleep_source = g_timeout_add_seconds(5, on_sleep_tick, app);
+    if (app->settings->check_for_updates) update_schedule_next(app, 2);
     gtk_window_present(GTK_WINDOW(app->window));
 }
 

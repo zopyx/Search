@@ -302,6 +302,8 @@ static void settings_defaults(Settings *s) {
     s->reader_font_size = READER_FONT_DEFAULT;
     s->reader_line_width = READER_WIDTH_DEFAULT;
     s->reader_theme = READER_THEME_AUTO;
+    s->check_for_updates = TRUE;
+    s->update_interval_hours = 24;
 }
 
 void settings_reset_defaults(Settings *s) {
@@ -443,6 +445,14 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
         s->reader_theme = settings_reader_theme_from_name(reader_theme);
         g_free(reader_theme);
     }
+    s->check_for_updates = read_bool(file, "check-for-updates", s->check_for_updates);
+    gint update_hours = g_key_file_get_integer(file, "general", "update-interval-hours", &e);
+    if (e) g_clear_error(&e);
+    else {
+        if (update_hours < 1) update_hours = 1;
+        if (update_hours > 168) update_hours = 168;
+        s->update_interval_hours = (int)update_hours;
+    }
 }
 
 Settings *settings_open(const char *path) {
@@ -511,6 +521,8 @@ static void settings_fill_file(const Settings *s, GKeyFile *file) {
     g_key_file_set_integer(file, "general", "reader-font-size", s->reader_font_size);
     g_key_file_set_integer(file, "general", "reader-line-width", s->reader_line_width);
     g_key_file_set_string(file, "general", "reader-theme", settings_reader_theme_name(s->reader_theme));
+    g_key_file_set_boolean(file, "general", "check-for-updates", s->check_for_updates);
+    g_key_file_set_integer(file, "general", "update-interval-hours", s->update_interval_hours);
 }
 
 char *settings_export_data(const Settings *s, gsize *length) {

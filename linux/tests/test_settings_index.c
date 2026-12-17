@@ -31,7 +31,7 @@ int main(void) {
     // Pages are all present, described, and in the sidebar's order.
     static const char *wanted_pages[] = {
         "general", "appearance", "layout", "omnibox", "profiles", "tabs",
-        "downloads", "privacy", "passwords", "adblock", "sites", "bookmarks",
+        "downloads", "updates", "privacy", "passwords", "adblock", "sites", "bookmarks",
         "keyboard", "autofill", "developer", "advanced",
     };
     gsize page_count = 0;

@@ -62,6 +62,8 @@ int main(void) {
     EXPECT(s->reader_font_size == 19, "default reader font 19");
     EXPECT(s->reader_line_width == 680, "default reader width 680");
     EXPECT(s->reader_theme == READER_THEME_AUTO, "default reader theme auto");
+    EXPECT(s->check_for_updates == TRUE, "update checks on by default");
+    EXPECT(s->update_interval_hours == 24, "default update interval 24 hours");
 
     s->engine = ENGINE_DUCKDUCKGO;
     s->block_ads = FALSE;
@@ -112,6 +114,8 @@ int main(void) {
     s->reader_font_size = 24;
     s->reader_line_width = 860;
     s->reader_theme = READER_THEME_SEPIA;
+    s->check_for_updates = FALSE;
+    s->update_interval_hours = 6;
     settings_save(s);
     settings_free(s);
 
@@ -161,6 +165,8 @@ int main(void) {
     EXPECT(again->reader_font_size == 24, "reader font saved");
     EXPECT(again->reader_line_width == 860, "reader width saved");
     EXPECT(again->reader_theme == READER_THEME_SEPIA, "reader theme saved");
+    EXPECT(again->check_for_updates == FALSE, "update check setting saved");
+    EXPECT(again->update_interval_hours == 6, "update interval saved");
     settings_free(again);
 
     // A partial settings file keeps the defaults for the missing keys and
