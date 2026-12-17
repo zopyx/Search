@@ -79,14 +79,25 @@ so the frame is rebuilt in GTK.
 - **Drag tabs to reorder** them in the column; right-click a row for
   Pin/Unpin, Duplicate Tab, Mute/Unmute Tab, Close Tab.
 - **Permissions**: camera/microphone and notification requests ask Allow/Deny
-  in a small dialog before the page gets them.
-- **Addresses on the command line**: `./search heise.de spiegel.de` opens them
-  as tabs (also how a link from another program gets here).
-- **Settings** (`Ctrl+,`), two pages: *General* — search engine (Google,
+  in a small dialog before the page gets them; the answer is remembered for
+  that host in `~/.config/search-linux/sites.ini` and applied without asking
+  again (private tabs still ask).
+- **Site card**: the ⓘ button beside the address field, or **View › Site
+  Settings…**, opens the settings for the active site's host: whether trackers
+  and ads are blocked there, camera/microphone and notification decisions
+  (Allow/Block/Reset), the hidden-element rules from `hides.ini` with inline
+  editing and **Show Again**, and **Clear Site Data** (cookies, local storage,
+  caches and service workers for that host via WebKit's website data manager).
+  Per-site tracker blocking and permission decisions persist in
+  `~/.config/search-linux/sites.ini`; with no per-site choice the global
+  Settings toggle applies.
+- **Settings** (`Ctrl+,`), three pages: *General* — search engine (Google,
   DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
   (system/light/dark), ad blocking, session restore, proxy (empty follows the
   desktop's own); *Keyboard & Mouse* — the **Shortcuts** editor (see below),
-  the **space number keys** option and the **link peek modifier**.
+  the **space number keys** option and the **link peek modifier**; *Site
+  permissions* — every host with saved permission decisions or a tracker
+  exception, with a summary and **Reset** to remove its site settings.
 - **Keyboard shortcuts** (`src/shortcuts.c`): every default of the Mac app,
   mapped to Linux (`⌘` → `Ctrl`, `⌥` → `Alt`), shown in the menus and listed
   under Help › Keyboard Shortcuts. Settings › Keyboard & Mouse › Shortcuts
@@ -200,6 +211,7 @@ WebKit libraries to the helpers.
 | `src/shortcuts.c` | Shortcut table (defaults from the menu), combo parser, conflicts, `shortcuts.ini` |
 | `src/session.c` | Session model: spaces, tabs, pins, closed tabs |
 | `src/hides.c` | Per-host hidden-element rules |
+| `src/sites.c` | Per-site permissions and tracker-blocking overrides (`sites.ini`) |
 | `src/importer.c` | Bookmarks HTML export parser |
 | `src/secrets.c` | Saved passwords in the system keyring (libsecret) |
 | `data/login.js` | Login form detection and filling |

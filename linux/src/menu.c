@@ -49,6 +49,7 @@ static const MenuItem menu_table[] = {
     { MENU_VIEW, "reader", "Reading Mode", "<Control><Shift>r", MENU_ITEM_CHECK, NULL },
     { MENU_VIEW, "hide-elements", "Hide Elements…", "<Control><Shift>h", MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, "hidden-on-site", "Hidden on This Site…", "<Control><Shift>u", MENU_ITEM_ACTION, NULL },
+    { MENU_VIEW, "site-settings", "Site Settings…", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_VIEW, "full-screen", "Full Screen", "F11", MENU_ITEM_CHECK, NULL },
     { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
@@ -194,7 +195,7 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
         strcmp(a, "cut") == 0 || strcmp(a, "copy") == 0 || strcmp(a, "paste") == 0 ||
         strcmp(a, "paste-match") == 0 || strcmp(a, "select-all") == 0 || strcmp(a, "find") == 0 ||
         strcmp(a, "reader") == 0 || strcmp(a, "hide-elements") == 0 || strcmp(a, "hidden-on-site") == 0 ||
-        strcmp(a, "bookmark-this-page") == 0)
+        strcmp(a, "site-settings") == 0 || strcmp(a, "bookmark-this-page") == 0)
         return is_web(ctx);
     if (strcmp(a, "find-next") == 0 || strcmp(a, "find-previous") == 0) return is_web(ctx) && ctx->find_open;
     if (strcmp(a, "zoom-in") == 0 || strcmp(a, "zoom-out") == 0 || strcmp(a, "actual-size") == 0 ||
