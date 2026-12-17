@@ -143,7 +143,9 @@ struct App {
     GtkWidget *panel_title;
     GtkEntry *panel_filter;
     GtkListBox *panel_rows;
+    GtkWidget *bookmark_panel_tools; // New Folder / Sort / Export / Import
     enum PanelMode panel_mode;
+    GtkWidget *bookmarks_bar; // the row above the page
 
     // Tab switcher (Ctrl+K)
     GtkWidget *switch_revealer;
@@ -264,6 +266,15 @@ static void install_content_scripts(App *app, Tab *tab);
 static void apply_peek_modifier(App *app);
 static void open_hidden_dialog(App *app);
 static gboolean shortcut_combo_from_event(guint keyval, GdkModifierType state, KeyCombo *out);
+
+typedef void (*BmPromptCb)(App *app, const char *text, const char *key);
+static void open_bookmark_prompt(App *app, const char *title, const char *hint, const char *initial,
+                                 const char *ok_label, BmPromptCb cb, const char *key);
+static void bookmarks_ui_refresh(App *app);
+static void render_bookmarks_bar(App *app);
+static void start_bookmark_import(App *app);
+static void start_bookmark_export(App *app, gboolean html);
+static void export_bookmarks_direct(App *app, gboolean html);
 
 static char *config_path(const char *name) {
     return g_build_filename(g_get_user_config_dir(), "search-linux", name, NULL);
@@ -2331,10 +2342,12 @@ static void on_panel_row_right_click(GtkGestureClick *gesture, int n_press, doub
     gtk_popover_popup(GTK_POPOVER(pop));
 }
 
-static GtkListBoxRow *panel_row_new(App *app, const char *title, const char *subtitle, const char *url) {
+static GtkListBoxRow *panel_row_new_indented(App *app, const char *title, const char *subtitle,
+                                            const char *url, int indent) {
     GtkWidget *row = gtk_list_box_row_new();
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_add_css_class(box, "panel-row");
+    if (indent > 0) gtk_widget_set_margin_start(box, indent * 12);
     GtkWidget *texts = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
     gtk_widget_set_hexpand(texts, TRUE);
     GtkWidget *tl = gtk_label_new(title && title[0] ? title : (url ? url : ""));
@@ -2361,6 +2374,10 @@ static GtkListBoxRow *panel_row_new(App *app, const char *title, const char *sub
     return GTK_LIST_BOX_ROW(row);
 }
 
+static GtkListBoxRow *panel_row_new(App *app, const char *title, const char *subtitle, const char *url) {
+    return panel_row_new_indented(app, title, subtitle, url, 0);
+}
+
 static void panel_add_empty(App *app, const char *text) {
     GtkWidget *label = gtk_label_new(text);
     gtk_widget_add_css_class(label, "panel-empty");
@@ -2381,27 +2398,661 @@ static gboolean on_panel_row_activated(GtkListBox *list, GtkListBoxRow *row, gpo
     return TRUE;
 }
 
-static void on_bookmark_remove(GtkButton *button, gpointer data) {
+static GtkWidget *panel_action_new(App *app, const char *label, const char *tooltip,
+                                   const char *url, const char *folder) {
+    GtkWidget *btn = gtk_button_new_with_label(label);
+    gtk_widget_add_css_class(btn, "panel-row-action");
+    gtk_widget_set_focusable(btn, FALSE);
+    gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
+    gtk_widget_set_tooltip_text(btn, tooltip);
+    g_object_set_data(G_OBJECT(btn), "bm-app", app);
+    if (url) g_object_set_data_full(G_OBJECT(btn), "bm-url", g_strdup(url), g_free);
+    if (folder) g_object_set_data_full(G_OBJECT(btn), "bm-folder", g_strdup(folder), g_free);
+    return btn;
+}
+
+static void bm_set_data(GtkWidget *widget, App *app, const char *url, const char *folder) {
+    g_object_set_data(G_OBJECT(widget), "bm-app", app);
+    if (url) g_object_set_data_full(G_OBJECT(widget), "bm-url", g_strdup(url), g_free);
+    if (folder) g_object_set_data_full(G_OBJECT(widget), "bm-folder", g_strdup(folder), g_free);
+}
+
+static void on_bm_right_click(GtkGestureClick *gesture, int n_press, double x, double y, gpointer data);
+static void open_bookmark_context_menu(App *app, GtkWidget *anchor, const char *url);
+static void open_folder_context_menu(App *app, GtkWidget *anchor, const char *folder);
+static void open_move_popover(App *app, GtkWidget *anchor, const char *url);
+static void on_bm_move_popover_clicked(GtkButton *button, gpointer data);
+
+static void attach_right_click(GtkWidget *widget, gpointer data) {
+    GtkGesture *rc = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(rc), GDK_BUTTON_SECONDARY);
+    g_signal_connect(rc, "pressed", G_CALLBACK(on_bm_right_click), data);
+    gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(rc));
+}
+
+static GtkWidget *bm_popover_new(GtkWidget *anchor, GtkWidget **box_out) {
+    GtkWidget *pop = gtk_popover_new();
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "popover-box");
+    gtk_popover_set_child(GTK_POPOVER(pop), box);
+    g_signal_connect(pop, "closed", G_CALLBACK(on_menu_closed), NULL);
+    gtk_widget_set_parent(pop, anchor);
+    *box_out = box;
+    return pop;
+}
+
+static GtkWidget *bm_menu_button(const char *label, App *app, const char *url, const char *folder, GCallback cb) {
+    GtkWidget *b = gtk_button_new_with_label(label);
+    gtk_widget_set_focusable(b, FALSE);
+    g_object_set_data(G_OBJECT(b), "bm-app", app);
+    if (url) g_object_set_data_full(G_OBJECT(b), "bm-url", g_strdup(url), g_free);
+    if (folder) g_object_set_data_full(G_OBJECT(b), "bm-folder", g_strdup(folder), g_free);
+    g_signal_connect(b, "clicked", cb, NULL);
+    return b;
+}
+
+static int folder_depth(const char *path) {
+    int depth = 0;
+    for (const char *p = path ? path : ""; *p; p++) {
+        if (*p == '/') depth++;
+    }
+    return depth;
+}
+
+static const char *folder_leaf(const char *path) {
+    const char *slash = strrchr(path ? path : "", '/');
+    return slash ? slash + 1 : (path ? path : "");
+}
+
+static char *bm_find_title(Bookmarks *bookmarks, const char *url) {
+    GPtrArray *all = bookmarks_all(bookmarks);
+    char *title = NULL;
+    for (guint i = 0; i < all->len; i++) {
+        Bookmark *b = g_ptr_array_index(all, i);
+        if (strcmp(b->url, url) == 0) {
+            title = g_strdup(b->title);
+            break;
+        }
+    }
+    bookmarks_entries_free(all);
+    return title;
+}
+
+static char *bm_find_folder(Bookmarks *bookmarks, const char *url) {
+    GPtrArray *all = bookmarks_all(bookmarks);
+    char *folder = NULL;
+    for (guint i = 0; i < all->len; i++) {
+        Bookmark *b = g_ptr_array_index(all, i);
+        if (strcmp(b->url, url) == 0) {
+            folder = g_strdup(b->folder);
+            break;
+        }
+    }
+    bookmarks_entries_free(all);
+    return folder;
+}
+
+// ── a small text prompt (rename, new folder, move to folder) ────────────────
+
+typedef struct {
+    App *app;
+    char *key;
+    BmPromptCb cb;
+    GtkWidget *window;
+    GtkEntry *entry;
+} BmPrompt;
+
+static void bm_prompt_free(gpointer data) {
+    BmPrompt *p = data;
+    g_free(p->key);
+    g_free(p);
+}
+
+static void bm_prompt_commit(BmPrompt *p) {
+    char *text = g_strdup(gtk_editable_get_text(GTK_EDITABLE(p->entry)));
+    char *key = p->key ? g_strdup(p->key) : NULL;
+    App *app = p->app;
+    BmPromptCb cb = p->cb;
+    gtk_window_destroy(GTK_WINDOW(p->window));
+    cb(app, text, key);
+    g_free(text);
+    g_free(key);
+}
+
+static void on_bm_prompt_save(GtkButton *button, gpointer data) {
+    (void)button;
+    bm_prompt_commit(data);
+}
+
+static void on_bm_prompt_activate(GtkEntry *entry, gpointer data) {
+    (void)entry;
+    bm_prompt_commit(data);
+}
+
+static void on_bm_prompt_cancel(GtkButton *button, gpointer data) {
+    (void)button;
+    BmPrompt *p = data;
+    gtk_window_destroy(GTK_WINDOW(p->window));
+}
+
+static void open_bookmark_prompt(App *app, const char *title, const char *hint, const char *initial,
+                                 const char *ok_label, BmPromptCb cb, const char *key) {
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), title);
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 420, -1);
+    gtk_window_set_resizable(GTK_WINDOW(win), FALSE);
+
+    BmPrompt *p = g_new0(BmPrompt, 1);
+    p->app = app;
+    p->key = key ? g_strdup(key) : NULL;
+    p->cb = cb;
+    p->window = win;
+    g_object_set_data_full(G_OBJECT(win), "bm-prompt", p, bm_prompt_free);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_add_css_class(box, "settings-box");
+    GtkWidget *heading = gtk_label_new(title);
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "heading");
+    gtk_box_append(GTK_BOX(box), heading);
+    if (hint) {
+        GtkWidget *hl = gtk_label_new(hint);
+        gtk_label_set_xalign(GTK_LABEL(hl), 0.0f);
+        gtk_label_set_wrap(GTK_LABEL(hl), TRUE);
+        gtk_widget_add_css_class(hl, "hint");
+        gtk_box_append(GTK_BOX(box), hl);
+    }
+    p->entry = GTK_ENTRY(gtk_entry_new());
+    gtk_editable_set_text(GTK_EDITABLE(p->entry), initial ? initial : "");
+    g_signal_connect(p->entry, "activate", G_CALLBACK(on_bm_prompt_activate), p);
+    gtk_box_append(GTK_BOX(box), GTK_WIDGET(p->entry));
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect(cancel, "clicked", G_CALLBACK(on_bm_prompt_cancel), p);
+    GtkWidget *save = gtk_button_new_with_label(ok_label ? ok_label : "Save");
+    gtk_widget_add_css_class(save, "suggested-action");
+    g_signal_connect(save, "clicked", G_CALLBACK(on_bm_prompt_save), p);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), save);
+    gtk_box_append(GTK_BOX(box), buttons);
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_window_set_default_widget(GTK_WINDOW(win), save);
+    gtk_window_present(GTK_WINDOW(win));
+    gtk_widget_grab_focus(GTK_WIDGET(p->entry));
+}
+
+// ── bookmark and folder actions ─────────────────────────────────────────────
+
+static void bm_rename_commit(App *app, const char *text, const char *key) {
+    char *title = g_strstrip(g_strdup(text ? text : ""));
+    if (title[0] && key) bookmarks_rename(app->bookmarks, key, title);
+    g_free(title);
+    bookmarks_ui_refresh(app);
+}
+
+static void bm_folder_rename_commit(App *app, const char *text, const char *key) {
+    if (key) bookmarks_folder_rename(app->bookmarks, key, text ? text : "");
+    bookmarks_ui_refresh(app);
+}
+
+static void bm_new_folder_commit(App *app, const char *text, const char *key) {
+    (void)key;
+    if (text && text[0]) bookmarks_folder_add(app->bookmarks, text);
+    bookmarks_ui_refresh(app);
+}
+
+static void bm_new_subfolder_commit(App *app, const char *text, const char *key) {
+    if (text == NULL || key == NULL) return;
+    char *name = g_strstrip(g_strdup(text));
+    if (name[0]) {
+        char *path = key[0] ? g_strdup_printf("%s/%s", key, name) : g_strdup(name);
+        bookmarks_folder_add(app->bookmarks, path);
+        g_free(path);
+    }
+    g_free(name);
+    bookmarks_ui_refresh(app);
+}
+
+static void bm_move_commit(App *app, const char *text, const char *key) {
+    if (key) bookmarks_move_to_folder(app->bookmarks, key, text ? text : "");
+    bookmarks_ui_refresh(app);
+}
+
+static void bm_move_new_folder_commit(App *app, const char *text, const char *key) {
+    if (key && text && text[0]) bookmarks_move_to_folder(app->bookmarks, key, text);
+    bookmarks_ui_refresh(app);
+}
+
+static void open_folder_in_tabs(App *app, const char *folder) {
+    GPtrArray *marks = bookmarks_in_folder(app->bookmarks, folder, TRUE);
+    for (guint i = 0; i < marks->len; i++) {
+        Bookmark *b = g_ptr_array_index(marks, i);
+        if (app->active_space == NULL) {
+            app_open_tab(app, b->url);
+        } else {
+            app_open_tab_ex(app, app->active_space, b->url, FALSE, NULL, FALSE, i > 0, NULL);
+        }
+    }
+    bookmarks_entries_free(marks);
+}
+
+static void on_bm_open_new(GtkButton *button, gpointer data) {
     (void)data;
-    App *app = g_object_get_data(G_OBJECT(button), "app");
-    const char *url = g_object_get_data(G_OBJECT(button), "url");
-    if (app && url && privacy_allow_bookmark(app->active != NULL && app->active->is_private)) {
-        bookmarks_remove(app->bookmarks, url);
-        render_panel(app);
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *url = g_object_get_data(G_OBJECT(button), "bm-url");
+    if (app == NULL || url == NULL) return;
+    char *copy = g_strdup(url);
+    popdown_from(GTK_WIDGET(button));
+    app_open_tab(app, copy);
+    g_free(copy);
+}
+
+static void on_bm_open_private(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *url = g_object_get_data(G_OBJECT(button), "bm-url");
+    if (app == NULL || url == NULL) return;
+    char *copy = g_strdup(url);
+    popdown_from(GTK_WIDGET(button));
+    app_open_tab_ex(app, app->active_space, copy, FALSE, NULL, TRUE, FALSE, NULL);
+    g_free(copy);
+}
+
+static void on_bm_open_split(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *url = g_object_get_data(G_OBJECT(button), "bm-url");
+    if (app == NULL || url == NULL) return;
+    char *copy = g_strdup(url);
+    popdown_from(GTK_WIDGET(button));
+    if (app->active != NULL) open_link_tab(app, app->active, copy, FALSE, TRUE);
+    else app_open_tab(app, copy);
+    g_free(copy);
+}
+
+static void on_bm_delete_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *url = g_object_get_data(G_OBJECT(button), "bm-url");
+    if (app == NULL || url == NULL) return;
+    char *copy = g_strdup(url);
+    popdown_from(GTK_WIDGET(button));
+    bookmarks_remove(app->bookmarks, copy);
+    g_free(copy);
+    bookmarks_ui_refresh(app);
+}
+
+static void on_bm_rename_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *url = g_object_get_data(G_OBJECT(button), "bm-url");
+    if (app == NULL || url == NULL) return;
+    char *copy = g_strdup(url);
+    popdown_from(GTK_WIDGET(button));
+    char *title = bm_find_title(app->bookmarks, copy);
+    open_bookmark_prompt(app, "Rename Bookmark", "Title shown in the bar and the panel.", title ? title : "",
+                         "Rename", bm_rename_commit, copy);
+    g_free(title);
+    g_free(copy);
+}
+
+static void on_bm_move_dialog_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *url = g_object_get_data(G_OBJECT(button), "bm-url");
+    if (app == NULL || url == NULL) return;
+    char *copy = g_strdup(url);
+    popdown_from(GTK_WIDGET(button));
+    char *folder = bm_find_folder(app->bookmarks, copy);
+    open_bookmark_prompt(app, "Move to Folder", "Folder path; empty for the top level, A/B for nested folders.",
+                         folder ? folder : "", "Move", bm_move_commit, copy);
+    g_free(folder);
+    g_free(copy);
+}
+
+static void on_bm_up_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *url = g_object_get_data(G_OBJECT(button), "bm-url");
+    if (app && url && bookmarks_shift(app->bookmarks, url, -1)) bookmarks_ui_refresh(app);
+}
+
+static void on_bm_down_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *url = g_object_get_data(G_OBJECT(button), "bm-url");
+    if (app && url && bookmarks_shift(app->bookmarks, url, 1)) bookmarks_ui_refresh(app);
+}
+
+static void on_bm_move_popover_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *url = g_object_get_data(G_OBJECT(button), "bm-url");
+    if (app && url) open_move_popover(app, GTK_WIDGET(button), url);
+}
+
+static void on_bm_move_choice_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *url = g_object_get_data(G_OBJECT(button), "bm-url");
+    const char *folder = g_object_get_data(G_OBJECT(button), "bm-folder");
+    if (app == NULL || url == NULL) return;
+    char *u = g_strdup(url);
+    char *f = g_strdup(folder ? folder : "");
+    popdown_from(GTK_WIDGET(button));
+    bookmarks_move_to_folder(app->bookmarks, u, f);
+    g_free(u);
+    g_free(f);
+    bookmarks_ui_refresh(app);
+}
+
+static void on_bm_move_new_folder_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *url = g_object_get_data(G_OBJECT(button), "bm-url");
+    if (app == NULL || url == NULL) return;
+    char *copy = g_strdup(url);
+    popdown_from(GTK_WIDGET(button));
+    open_bookmark_prompt(app, "New Folder", "The bookmark moves into this new folder.", "",
+                         "Create & Move", bm_move_new_folder_commit, copy);
+    g_free(copy);
+}
+
+static void on_bm_sort_choice(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    if (app == NULL) return;
+    BookmarkSort sort = (BookmarkSort)GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "bm-sort"));
+    popdown_from(GTK_WIDGET(button));
+    bookmarks_sort(app->bookmarks, NULL, sort);
+    bookmarks_ui_refresh(app);
+}
+
+static void on_bm_export_choice(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    if (app == NULL) return;
+    gboolean html = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "bm-html")) != 0;
+    popdown_from(GTK_WIDGET(button));
+    start_bookmark_export(app, html);
+}
+
+static void on_bm_export_downloads_choice(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    if (app == NULL) return;
+    gboolean html = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "bm-html")) != 0;
+    popdown_from(GTK_WIDGET(button));
+    export_bookmarks_direct(app, html);
+}
+
+static void on_bm_folder_open_all(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *folder = g_object_get_data(G_OBJECT(button), "bm-folder");
+    if (app == NULL || folder == NULL) return;
+    char *copy = g_strdup(folder);
+    popdown_from(GTK_WIDGET(button));
+    open_folder_in_tabs(app, copy);
+    g_free(copy);
+}
+
+static void on_bm_folder_rename_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *folder = g_object_get_data(G_OBJECT(button), "bm-folder");
+    if (app == NULL || folder == NULL) return;
+    char *copy = g_strdup(folder);
+    popdown_from(GTK_WIDGET(button));
+    open_bookmark_prompt(app, "Rename Folder", "New name for this folder.", folder_leaf(copy),
+                         "Rename", bm_folder_rename_commit, copy);
+    g_free(copy);
+}
+
+static void on_bm_folder_delete_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *folder = g_object_get_data(G_OBJECT(button), "bm-folder");
+    if (app == NULL || folder == NULL) return;
+    char *copy = g_strdup(folder);
+    popdown_from(GTK_WIDGET(button));
+    bookmarks_folder_remove(app->bookmarks, copy);
+    g_free(copy);
+    bookmarks_ui_refresh(app);
+}
+
+static void on_bm_folder_subfolder_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *folder = g_object_get_data(G_OBJECT(button), "bm-folder");
+    if (app == NULL || folder == NULL) return;
+    char *copy = g_strdup(folder);
+    popdown_from(GTK_WIDGET(button));
+    char *hint = g_strdup_printf("Name of the new folder inside \"%s\".", folder_leaf(copy));
+    open_bookmark_prompt(app, "New Subfolder", hint, "", "Create", bm_new_subfolder_commit, copy);
+    g_free(hint);
+    g_free(copy);
+}
+
+static void on_bm_right_click(GtkGestureClick *gesture, int n_press, double x, double y, gpointer data) {
+    (void)gesture;
+    (void)n_press;
+    (void)x;
+    (void)y;
+    GtkWidget *widget = data;
+    App *app = g_object_get_data(G_OBJECT(widget), "bm-app");
+    const char *url = g_object_get_data(G_OBJECT(widget), "bm-url");
+    const char *folder = g_object_get_data(G_OBJECT(widget), "bm-folder");
+    if (app == NULL) return;
+    if (url != NULL) {
+        open_bookmark_context_menu(app, widget, url);
+    } else if (folder != NULL) {
+        open_folder_context_menu(app, widget, folder);
     }
 }
 
-static void panel_add_remove_button(App *app, GtkListBoxRow *row, const char *url) {
+static void open_bookmark_context_menu(App *app, GtkWidget *anchor, const char *url) {
+    GtkWidget *box = NULL;
+    GtkWidget *pop = bm_popover_new(anchor, &box);
+    gtk_box_append(GTK_BOX(box), bm_menu_button("Open in New Tab", app, url, NULL, G_CALLBACK(on_bm_open_new)));
+    gtk_box_append(GTK_BOX(box), bm_menu_button("Open in Private Tab", app, url, NULL, G_CALLBACK(on_bm_open_private)));
+    gtk_box_append(GTK_BOX(box), bm_menu_button("Open in Split View", app, url, NULL, G_CALLBACK(on_bm_open_split)));
+    gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    gtk_box_append(GTK_BOX(box), bm_menu_button("Rename…", app, url, NULL, G_CALLBACK(on_bm_rename_clicked)));
+    gtk_box_append(GTK_BOX(box), bm_menu_button("Move to Folder…", app, url, NULL, G_CALLBACK(on_bm_move_dialog_clicked)));
+    gtk_box_append(GTK_BOX(box), bm_menu_button("Delete", app, url, NULL, G_CALLBACK(on_bm_delete_clicked)));
+    gtk_popover_popup(GTK_POPOVER(pop));
+}
+
+static void open_folder_items_popover(App *app, GtkWidget *anchor, const char *folder) {
+    GtkWidget *box = NULL;
+    GtkWidget *pop = bm_popover_new(anchor, &box);
+    GPtrArray *marks = bookmarks_in_folder(app->bookmarks, folder, TRUE);
+    if (marks->len == 0) {
+        GtkWidget *empty = gtk_label_new("Empty folder");
+        gtk_widget_add_css_class(empty, "hint");
+        gtk_widget_set_margin_start(empty, 10);
+        gtk_widget_set_margin_end(empty, 10);
+        gtk_box_append(GTK_BOX(box), empty);
+    }
+    for (guint i = 0; i < marks->len; i++) {
+        Bookmark *b = g_ptr_array_index(marks, i);
+        GtkWidget *btn = bm_menu_button(b->title && b->title[0] ? b->title : b->url, app, b->url, NULL,
+                                        G_CALLBACK(on_bm_open_new));
+        gtk_widget_set_tooltip_text(btn, b->url);
+        gtk_box_append(GTK_BOX(box), btn);
+    }
+    bookmarks_entries_free(marks);
+    gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    gtk_box_append(GTK_BOX(box), bm_menu_button("Open All in Tabs", app, NULL, folder, G_CALLBACK(on_bm_folder_open_all)));
+    gtk_box_append(GTK_BOX(box), bm_menu_button("Rename Folder…", app, NULL, folder, G_CALLBACK(on_bm_folder_rename_clicked)));
+    gtk_box_append(GTK_BOX(box), bm_menu_button("Delete Folder", app, NULL, folder, G_CALLBACK(on_bm_folder_delete_clicked)));
+    gtk_popover_popup(GTK_POPOVER(pop));
+}
+
+static void open_folder_context_menu(App *app, GtkWidget *anchor, const char *folder) {
+    GtkWidget *box = NULL;
+    GtkWidget *pop = bm_popover_new(anchor, &box);
+    gtk_box_append(GTK_BOX(box), bm_menu_button("Open All in Tabs", app, NULL, folder, G_CALLBACK(on_bm_folder_open_all)));
+    gtk_box_append(GTK_BOX(box), bm_menu_button("New Subfolder…", app, NULL, folder, G_CALLBACK(on_bm_folder_subfolder_clicked)));
+    gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    gtk_box_append(GTK_BOX(box), bm_menu_button("Rename Folder…", app, NULL, folder, G_CALLBACK(on_bm_folder_rename_clicked)));
+    gtk_box_append(GTK_BOX(box), bm_menu_button("Delete Folder", app, NULL, folder, G_CALLBACK(on_bm_folder_delete_clicked)));
+    gtk_popover_popup(GTK_POPOVER(pop));
+}
+
+static void open_move_popover(App *app, GtkWidget *anchor, const char *url) {
+    GtkWidget *box = NULL;
+    GtkWidget *pop = bm_popover_new(anchor, &box);
+    gtk_box_append(GTK_BOX(box),
+                   bm_menu_button("Bookmarks Bar (top level)", app, url, "", G_CALLBACK(on_bm_move_choice_clicked)));
+    GPtrArray *folders = bookmarks_folders(app->bookmarks);
+    for (guint i = 0; i < folders->len; i++) {
+        const char *folder = g_ptr_array_index(folders, i);
+        gtk_box_append(GTK_BOX(box),
+                       bm_menu_button(folder, app, url, folder, G_CALLBACK(on_bm_move_choice_clicked)));
+    }
+    bookmarks_strings_free(folders);
+    gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    gtk_box_append(GTK_BOX(box),
+                   bm_menu_button("New Folder…", app, url, NULL, G_CALLBACK(on_bm_move_new_folder_clicked)));
+    gtk_popover_popup(GTK_POPOVER(pop));
+}
+
+static void open_sort_popover(App *app, GtkWidget *anchor) {
+    GtkWidget *box = NULL;
+    GtkWidget *pop = bm_popover_new(anchor, &box);
+    static const struct {
+        const char *label;
+        BookmarkSort sort;
+    } choices[] = {
+        {"Sort by Title (A–Z)", BOOKMARK_SORT_TITLE},
+        {"Sort by Date (Newest First)", BOOKMARK_SORT_DATE},
+        {"Sort by Address (A–Z)", BOOKMARK_SORT_URL},
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(choices); i++) {
+        GtkWidget *b = bm_menu_button(choices[i].label, app, NULL, NULL, G_CALLBACK(on_bm_sort_choice));
+        g_object_set_data(G_OBJECT(b), "bm-sort", GINT_TO_POINTER((int)choices[i].sort));
+        gtk_box_append(GTK_BOX(box), b);
+    }
+    gtk_popover_popup(GTK_POPOVER(pop));
+}
+
+static void open_export_popover(App *app, GtkWidget *anchor) {
+    GtkWidget *box = NULL;
+    GtkWidget *pop = bm_popover_new(anchor, &box);
+    GtkWidget *html = bm_menu_button("Export as HTML (Netscape)…", app, NULL, NULL, G_CALLBACK(on_bm_export_choice));
+    g_object_set_data(G_OBJECT(html), "bm-html", GINT_TO_POINTER(1));
+    GtkWidget *ini = bm_menu_button("Export Bookmark File (.ini)…", app, NULL, NULL, G_CALLBACK(on_bm_export_choice));
+    g_object_set_data(G_OBJECT(ini), "bm-html", GINT_TO_POINTER(0));
+    gtk_box_append(GTK_BOX(box), html);
+    gtk_box_append(GTK_BOX(box), ini);
+    gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    GtkWidget *html_dl = bm_menu_button("Save HTML to Downloads", app, NULL, NULL,
+                                        G_CALLBACK(on_bm_export_downloads_choice));
+    g_object_set_data(G_OBJECT(html_dl), "bm-html", GINT_TO_POINTER(1));
+    GtkWidget *ini_dl = bm_menu_button("Save Bookmark File to Downloads", app, NULL, NULL,
+                                       G_CALLBACK(on_bm_export_downloads_choice));
+    g_object_set_data(G_OBJECT(ini_dl), "bm-html", GINT_TO_POINTER(0));
+    gtk_box_append(GTK_BOX(box), html_dl);
+    gtk_box_append(GTK_BOX(box), ini_dl);
+    gtk_popover_popup(GTK_POPOVER(pop));
+}
+
+static void on_bm_bar_folder_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    const char *folder = g_object_get_data(G_OBJECT(button), "bm-folder");
+    if (app && folder) open_folder_items_popover(app, GTK_WIDGET(button), folder);
+}
+
+static void on_bm_new_folder_btn(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    open_bookmark_prompt(app, "New Folder", "Folder name; A/B makes a nested folder.", "", "Create",
+                         bm_new_folder_commit, NULL);
+}
+
+static void on_bm_sort_btn(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    if (app) open_sort_popover(app, GTK_WIDGET(button));
+}
+
+static void on_bm_export_btn(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "bm-app");
+    if (app) open_export_popover(app, GTK_WIDGET(button));
+}
+
+static void on_bm_import_btn(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    start_bookmark_import(app);
+}
+
+static void panel_add_bookmark_controls(App *app, GtkListBoxRow *row, const char *url) {
     GtkWidget *box = gtk_list_box_row_get_child(row);
-    GtkWidget *btn = gtk_button_new_with_label("\xe2\x9c\x95");
-    gtk_widget_add_css_class(btn, "panel-row-remove");
-    gtk_widget_set_focusable(btn, FALSE);
-    gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
-    gtk_widget_set_tooltip_text(btn, "Remove bookmark");
-    g_object_set_data(G_OBJECT(btn), "app", app);
-    g_object_set_data_full(G_OBJECT(btn), "url", g_strdup(url), g_free);
-    g_signal_connect(btn, "clicked", G_CALLBACK(on_bookmark_remove), NULL);
-    gtk_box_append(GTK_BOX(box), btn);
+    GtkWidget *up = panel_action_new(app, "\xe2\x86\x91", "Move up", url, NULL);
+    g_signal_connect(up, "clicked", G_CALLBACK(on_bm_up_clicked), NULL);
+    GtkWidget *down = panel_action_new(app, "\xe2\x86\x93", "Move down", url, NULL);
+    g_signal_connect(down, "clicked", G_CALLBACK(on_bm_down_clicked), NULL);
+    GtkWidget *move = panel_action_new(app, "\xe2\x86\x92", "Move to Folder", url, NULL);
+    g_signal_connect(move, "clicked", G_CALLBACK(on_bm_move_popover_clicked), NULL);
+    GtkWidget *rename = panel_action_new(app, "\xe2\x9c\x8e", "Rename", url, NULL);
+    g_signal_connect(rename, "clicked", G_CALLBACK(on_bm_rename_clicked), NULL);
+    GtkWidget *del = panel_action_new(app, "\xe2\x9c\x95", "Delete", url, NULL);
+    g_signal_connect(del, "clicked", G_CALLBACK(on_bm_delete_clicked), NULL);
+    gtk_box_append(GTK_BOX(box), up);
+    gtk_box_append(GTK_BOX(box), down);
+    gtk_box_append(GTK_BOX(box), move);
+    gtk_box_append(GTK_BOX(box), rename);
+    gtk_box_append(GTK_BOX(box), del);
+    bm_set_data(GTK_WIDGET(row), app, url, NULL);
+    attach_right_click(GTK_WIDGET(row), row);
+}
+
+static GtkListBoxRow *panel_folder_row_new(App *app, const char *folder, int depth) {
+    GtkWidget *row = gtk_list_box_row_new();
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(box, "panel-row");
+    if (depth > 0) gtk_widget_set_margin_start(box, depth * 12);
+    GtkWidget *texts = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+    gtk_widget_set_hexpand(texts, TRUE);
+    char *title = g_strdup_printf("\xe2\x96\xb8 %s", folder_leaf(folder));
+    GtkWidget *tl = gtk_label_new(title);
+    g_free(title);
+    gtk_label_set_ellipsize(GTK_LABEL(tl), PANGO_ELLIPSIZE_END);
+    gtk_label_set_xalign(GTK_LABEL(tl), 0.0f);
+    gtk_widget_add_css_class(tl, "panel-row-title");
+    gtk_box_append(GTK_BOX(texts), tl);
+    gtk_box_append(GTK_BOX(box), texts);
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), FALSE);
+    gtk_list_box_append(app->panel_rows, row);
+
+    GtkWidget *all = panel_action_new(app, "\xe2\x96\xb6", "Open All in Tabs", NULL, folder);
+    g_signal_connect(all, "clicked", G_CALLBACK(on_bm_folder_open_all), NULL);
+    GtkWidget *rename = panel_action_new(app, "\xe2\x9c\x8e", "Rename Folder", NULL, folder);
+    g_signal_connect(rename, "clicked", G_CALLBACK(on_bm_folder_rename_clicked), NULL);
+    GtkWidget *del = panel_action_new(app, "\xe2\x9c\x95", "Delete Folder", NULL, folder);
+    g_signal_connect(del, "clicked", G_CALLBACK(on_bm_folder_delete_clicked), NULL);
+    gtk_box_append(GTK_BOX(box), all);
+    gtk_box_append(GTK_BOX(box), rename);
+    gtk_box_append(GTK_BOX(box), del);
+    bm_set_data(row, app, NULL, folder);
+    attach_right_click(row, row);
+    return GTK_LIST_BOX_ROW(row);
+}
+
+static GtkWidget *panel_add_mark_row(App *app, Bookmark *b, int indent) {
+    GtkListBoxRow *row = panel_row_new_indented(app, b->title, b->url, b->url, indent);
+    panel_add_bookmark_controls(app, row, b->url);
+    return GTK_WIDGET(row);
 }
 
 static void render_panel(App *app) {
@@ -2409,18 +3060,43 @@ static void render_panel(App *app) {
     while ((child = gtk_widget_get_first_child(GTK_WIDGET(app->panel_rows))) != NULL) {
         gtk_list_box_remove(app->panel_rows, child);
     }
+    if (app->bookmark_panel_tools != NULL)
+        gtk_widget_set_visible(app->bookmark_panel_tools, app->panel_mode == PANEL_BOOKMARKS);
     const char *filter = gtk_editable_get_text(GTK_EDITABLE(app->panel_filter));
 
     if (app->panel_mode == PANEL_BOOKMARKS) {
-        GPtrArray *rows = filter && filter[0] ? bookmarks_suggest(app->bookmarks, filter, 500)
-                                              : bookmarks_all(app->bookmarks);
-        if (rows->len == 0) panel_add_empty(app, filter && filter[0] ? "No bookmarks match" : "No bookmarks yet");
-        for (guint i = 0; i < rows->len; i++) {
-            Bookmark *b = g_ptr_array_index(rows, i);
-            GtkListBoxRow *row = panel_row_new(app, b->title, b->url, b->url);
-            panel_add_remove_button(app, row, b->url);
+        gboolean filtering = filter && filter[0];
+        if (filtering) {
+            GPtrArray *rows = bookmarks_suggest(app->bookmarks, filter, 500);
+            if (rows->len == 0) panel_add_empty(app, "No bookmarks match");
+            for (guint i = 0; i < rows->len; i++) {
+                Bookmark *b = g_ptr_array_index(rows, i);
+                panel_add_mark_row(app, b, 0);
+            }
+            bookmarks_entries_free(rows);
+        } else {
+            GPtrArray *folders = bookmarks_folders(app->bookmarks);
+            for (guint i = 0; i < folders->len; i++) {
+                const char *folder = g_ptr_array_index(folders, i);
+                int depth = folder_depth(folder);
+                panel_folder_row_new(app, folder, depth);
+                GPtrArray *items = bookmarks_in_folder(app->bookmarks, folder, FALSE);
+                for (guint j = 0; j < items->len; j++) {
+                    Bookmark *b = g_ptr_array_index(items, j);
+                    panel_add_mark_row(app, b, depth + 1);
+                }
+                bookmarks_entries_free(items);
+            }
+            bookmarks_strings_free(folders);
+            GPtrArray *root = bookmarks_in_folder(app->bookmarks, "", FALSE);
+            for (guint i = 0; i < root->len; i++) {
+                Bookmark *b = g_ptr_array_index(root, i);
+                panel_add_mark_row(app, b, 0);
+            }
+            bookmarks_entries_free(root);
+            if (bookmarks_count(app->bookmarks) == 0 && bookmarks_folder_count(app->bookmarks) == 0)
+                panel_add_empty(app, "No bookmarks yet");
         }
-        bookmarks_entries_free(rows);
     } else if (app->panel_mode == PANEL_HISTORY) {
         GPtrArray *rows = history_suggest(app->history, filter ? filter : "", 500);
         if (rows->len == 0) panel_add_empty(app, filter && filter[0] ? "Nothing matches" : "No history yet");
@@ -2485,6 +3161,115 @@ static void toggle_bookmark(App *app) {
     if (url == NULL) return;
     if (!(g_str_has_prefix(url, "http://") || g_str_has_prefix(url, "https://"))) return;
     bookmarks_toggle(app->bookmarks, url, app->active->name);
+    bookmarks_ui_refresh(app);
+}
+
+// ── the bookmarks bar above the page ────────────────────────────────────────
+
+static GtkWidget *bar_button_new(const char *text, const char *tooltip, gboolean ellipsize) {
+    GtkWidget *btn = gtk_button_new();
+    GtkWidget *label = gtk_label_new(text ? text : "");
+    if (ellipsize) {
+        gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+        gtk_label_set_max_width_chars(GTK_LABEL(label), 18);
+    }
+    gtk_button_set_child(GTK_BUTTON(btn), label);
+    gtk_widget_add_css_class(btn, "bookmarks-bar-item");
+    gtk_widget_set_focusable(btn, FALSE);
+    gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
+    if (tooltip) gtk_widget_set_tooltip_text(btn, tooltip);
+    return btn;
+}
+
+static void on_bm_bar_add_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    toggle_bookmark(data);
+}
+
+static void on_bm_bar_new_folder_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    open_bookmark_prompt(app, "New Folder", "Folder name; A/B makes a nested folder.", "", "Create",
+                         bm_new_folder_commit, NULL);
+}
+
+static void render_bookmarks_bar(App *app) {
+    if (app->bookmarks_bar == NULL) return;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(app->bookmarks_bar)) != NULL) {
+        gtk_box_remove(GTK_BOX(app->bookmarks_bar), child);
+    }
+    if (!app->settings->bookmarks_bar) {
+        gtk_widget_set_visible(app->bookmarks_bar, FALSE);
+        return;
+    }
+    gtk_widget_set_visible(app->bookmarks_bar, TRUE);
+
+    // Folder buttons first, then top-level bookmarks.
+    GPtrArray *folders = bookmarks_folders(app->bookmarks);
+    for (guint i = 0; i < folders->len; i++) {
+        const char *folder = g_ptr_array_index(folders, i);
+        if (strchr(folder, '/') != NULL) continue;
+        char *label;
+        if (app->settings->bookmarks_bar_icons) {
+            const char *leaf = folder_leaf(folder);
+            if (leaf[0]) {
+                gunichar uc = g_unichar_toupper(g_utf8_get_char(leaf));
+                char buf[8] = {0};
+                int n = g_unichar_to_utf8(uc, buf);
+                label = g_strndup(buf, (gsize)n);
+            } else {
+                label = g_strdup("\xe2\x96\xb8");
+            }
+        } else {
+            label = g_strdup_printf("\xe2\x96\xb8 %s", folder);
+        }
+        GtkWidget *btn = bar_button_new(label, folder, !app->settings->bookmarks_bar_icons);
+        g_free(label);
+        bm_set_data(btn, app, NULL, folder);
+        g_signal_connect(btn, "clicked", G_CALLBACK(on_bm_bar_folder_clicked), NULL);
+        attach_right_click(btn, btn);
+        gtk_box_append(GTK_BOX(app->bookmarks_bar), btn);
+    }
+    bookmarks_strings_free(folders);
+
+    GPtrArray *marks = bookmarks_in_folder(app->bookmarks, "", FALSE);
+    for (guint i = 0; i < marks->len; i++) {
+        Bookmark *b = g_ptr_array_index(marks, i);
+        char *label;
+        if (app->settings->bookmarks_bar_icons) {
+            label = letter_for(b->url, b->title);
+        } else {
+            label = g_strdup(b->title && b->title[0] ? b->title : b->url);
+        }
+        char *tip = g_strdup_printf("%s\n%s", b->title && b->title[0] ? b->title : b->url, b->url);
+        GtkWidget *btn = bar_button_new(label, tip, !app->settings->bookmarks_bar_icons);
+        g_free(label);
+        g_free(tip);
+        bm_set_data(btn, app, b->url, NULL);
+        g_signal_connect(btn, "clicked", G_CALLBACK(on_bm_open_new), NULL);
+        attach_right_click(btn, btn);
+        gtk_box_append(GTK_BOX(app->bookmarks_bar), btn);
+    }
+    bookmarks_entries_free(marks);
+
+    GtkWidget *add = gtk_button_new_with_label("\xe2\x98\x85");
+    gtk_widget_add_css_class(add, "bookmarks-bar-item");
+    gtk_widget_set_focusable(add, FALSE);
+    gtk_widget_set_tooltip_text(add, "Bookmark this page (Ctrl+D)");
+    g_signal_connect(add, "clicked", G_CALLBACK(on_bm_bar_add_clicked), app);
+    gtk_box_append(GTK_BOX(app->bookmarks_bar), add);
+
+    GtkWidget *new_folder = gtk_button_new_with_label("+");
+    gtk_widget_add_css_class(new_folder, "bookmarks-bar-item");
+    gtk_widget_set_focusable(new_folder, FALSE);
+    gtk_widget_set_tooltip_text(new_folder, "New Bookmark Folder");
+    g_signal_connect(new_folder, "clicked", G_CALLBACK(on_bm_bar_new_folder_clicked), app);
+    gtk_box_append(GTK_BOX(app->bookmarks_bar), new_folder);
+}
+
+static void bookmarks_ui_refresh(App *app) {
+    render_bookmarks_bar(app);
     if (app->panel_mode == PANEL_BOOKMARKS) render_panel(app);
     menu_refresh(app);
 }
@@ -3107,6 +3892,84 @@ static GtkWidget *build_general_page(App *app) {
     return box;
 }
 
+static void on_bm_bar_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->bookmarks_bar = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    render_bookmarks_bar(app);
+    menu_refresh(app);
+}
+
+static void on_bm_bar_style(GObject *dropdown, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(dropdown));
+    if (selected == GTK_INVALID_LIST_POSITION) return;
+    app->settings->bookmarks_bar_icons = selected == 1;
+    settings_save(app->settings);
+    render_bookmarks_bar(app);
+}
+
+static void on_settings_export_html(GtkButton *button, gpointer data) {
+    (void)button;
+    start_bookmark_export(data, TRUE);
+}
+
+static void on_settings_export_file(GtkButton *button, gpointer data) {
+    (void)button;
+    start_bookmark_export(data, FALSE);
+}
+
+static void on_settings_import_bookmarks(GtkButton *button, gpointer data) {
+    (void)button;
+    start_bookmark_import(data);
+}
+
+static GtkWidget *build_bookmarks_page(App *app) {
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
+
+    GtkWidget *bar_switch = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(bar_switch), app->settings->bookmarks_bar);
+    g_signal_connect(bar_switch, "notify::active", G_CALLBACK(on_bm_bar_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Bookmarks bar",
+                                      "Show the bookmarks bar above the page (Ctrl+Shift+M toggles it too).",
+                                      bar_switch));
+
+    static const char *bar_styles[] = {"Titles and folder names", "Icons only", NULL};
+    GtkWidget *style = gtk_drop_down_new_from_strings(bar_styles);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(style), app->settings->bookmarks_bar_icons ? 1 : 0);
+    g_signal_connect(style, "notify::selected", G_CALLBACK(on_bm_bar_style), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Bar style", "Bookmarks on the bar as titles, or as compact letters.",
+                                      style));
+
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Folders and order",
+        "Folders live in ~/.config/search-linux/bookmarks.ini. Right-click a bookmark on the bar "
+        "or in the Bookmarks panel to rename, move or delete it; folders have Open All in Tabs.",
+        NULL));
+
+    GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *export_html = gtk_button_new_with_label("Export HTML…");
+    g_signal_connect(export_html, "clicked", G_CALLBACK(on_settings_export_html), app);
+    GtkWidget *export_file = gtk_button_new_with_label("Export Bookmark File…");
+    g_signal_connect(export_file, "clicked", G_CALLBACK(on_settings_export_file), app);
+    GtkWidget *import = gtk_button_new_with_label("Import Bookmarks…");
+    g_signal_connect(import, "clicked", G_CALLBACK(on_settings_import_bookmarks), app);
+    gtk_box_append(GTK_BOX(actions), export_html);
+    gtk_box_append(GTK_BOX(actions), export_file);
+    gtk_box_append(GTK_BOX(actions), import);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Import and export",
+                                      "Netscape bookmark HTML for Chrome, Firefox, Safari and Search, "
+                                      "or a copy of the bookmark file itself.",
+                                      actions));
+    return box;
+}
+
 static GtkWidget *build_keyboard_page(SettingsUi *ui) {
     App *app = ui->app;
     GtkWidget *scroll = gtk_scrolled_window_new();
@@ -3225,6 +4088,7 @@ static void open_settings(App *app) {
     gtk_box_append(GTK_BOX(outer), switcher);
 
     gtk_stack_add_titled(GTK_STACK(stack), build_general_page(app), "general", "General");
+    gtk_stack_add_titled(GTK_STACK(stack), build_bookmarks_page(app), "bookmarks", "Bookmarks");
     gtk_stack_add_titled(GTK_STACK(stack), build_keyboard_page(ui), "keyboard", "Keyboard & Mouse");
     gtk_box_append(GTK_BOX(outer), stack);
 
@@ -3832,7 +4696,7 @@ static gboolean on_permission_request(WebKitWebView *view, WebKitPermissionReque
     return TRUE;
 }
 
-// ── importing bookmarks from another browser's HTML export ──────────────────
+// ── importing and exporting bookmarks ──────────────────────────────────────
 
 static void on_import_file(GObject *source, GAsyncResult *res, gpointer data) {
     App *app = data;
@@ -3852,11 +4716,16 @@ static void on_import_file(GObject *source, GAsyncResult *res, gpointer data) {
         guint added = 0;
         for (guint i = 0; i < links->len; i++) {
             ImportedLink *link = g_ptr_array_index(links, i);
-            if (bookmarks_add(app->bookmarks, link->url, link->title)) added++;
+            if (bookmarks_add_in(app->bookmarks, link->url, link->title, link->folder)) added++;
         }
         importer_links_free(links);
         g_free(html);
-        if (added > 0) toggle_panel(app, PANEL_BOOKMARKS);
+        bookmarks_ui_refresh(app);
+        if (added > 0) {
+            gboolean panel_open = gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer)) &&
+                                  app->panel_mode == PANEL_BOOKMARKS;
+            if (!panel_open) toggle_panel(app, PANEL_BOOKMARKS);
+        }
     }
     g_free(path);
 }
@@ -3865,6 +4734,71 @@ static void start_bookmark_import(App *app) {
     GtkFileDialog *dialog = gtk_file_dialog_new();
     gtk_file_dialog_set_title(dialog, "Import Bookmarks (HTML)");
     gtk_file_dialog_open(dialog, GTK_WINDOW(app->window), NULL, on_import_file, app);
+    g_object_unref(dialog);
+}
+
+typedef struct {
+    App *app;
+    gboolean html;
+} ExportCtx;
+
+static void export_bookmarks_to(App *app, const char *path, gboolean html) {
+    GError *write_error = NULL;
+    gboolean ok = html ? bookmarks_export_html(app->bookmarks, path, &write_error)
+                       : bookmarks_export_file(app->bookmarks, path, &write_error);
+    if (!ok) {
+        g_warning("search: could not export bookmarks to %s: %s", path,
+                  write_error ? write_error->message : "unknown error");
+        if (write_error) g_error_free(write_error);
+    } else {
+        g_message("search: bookmarks exported to %s", path);
+    }
+}
+
+static char *default_export_path(gboolean html) {
+    const char *dir = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+    if (dir == NULL || dir[0] == '\0') dir = g_get_home_dir();
+    return g_build_filename(dir, html ? "bookmarks.html" : "bookmarks.ini", NULL);
+}
+
+static void export_bookmarks_direct(App *app, gboolean html) {
+    char *path = default_export_path(html);
+    export_bookmarks_to(app, path, html);
+    g_free(path);
+}
+
+static void on_export_file(GObject *source, GAsyncResult *res, gpointer data) {
+    ExportCtx *ctx = data;
+    App *app = ctx->app;
+    gboolean html = ctx->html;
+    GError *error = NULL;
+    GFile *file = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(source), res, &error);
+    if (error) {
+        if (!g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED))
+            g_warning("search: export dialog failed: %s", error->message);
+        g_error_free(error);
+        g_free(ctx);
+        return;
+    }
+    if (file != NULL) {
+        char *path = g_file_get_path(file);
+        g_object_unref(file);
+        if (path != NULL) {
+            export_bookmarks_to(app, path, html);
+            g_free(path);
+        }
+    }
+    g_free(ctx);
+}
+
+static void start_bookmark_export(App *app, gboolean html) {
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, html ? "Export Bookmarks (HTML)" : "Export Bookmark File");
+    gtk_file_dialog_set_initial_name(dialog, html ? "bookmarks.html" : "bookmarks.ini");
+    ExportCtx *ctx = g_new0(ExportCtx, 1);
+    ctx->app = app;
+    ctx->html = html;
+    gtk_file_dialog_save(dialog, GTK_WINDOW(app->window), NULL, on_export_file, ctx);
     g_object_unref(dialog);
 }
 
@@ -4210,6 +5144,7 @@ static void menu_fill_context(App *app, MenuContext *ctx) {
     ctx->theme = settings_theme_name(app->settings->theme);
     ctx->block_ads = app->settings->block_ads;
     ctx->restore_session = app->settings->restore_session;
+    ctx->bookmarks_bar = app->settings->bookmarks_bar;
     ctx->full_screen = gtk_window_is_fullscreen(GTK_WINDOW(app->window));
     gboolean panel = gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer));
     ctx->panel_bookmarks = panel && app->panel_mode == PANEL_BOOKMARKS;
@@ -4478,6 +5413,10 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
         }
     } else if (strcmp(id, "show-bookmarks") == 0) {
         menu_set_panel(app, PANEL_BOOKMARKS, state);
+    } else if (strcmp(id, "bookmarks-bar") == 0) {
+        app->settings->bookmarks_bar = state;
+        settings_save(app->settings);
+        render_bookmarks_bar(app);
     } else if (strcmp(id, "back") == 0) {
         if (tab != NULL) webkit_web_view_go_back(WEBKIT_WEB_VIEW(tab->view));
     } else if (strcmp(id, "forward") == 0) {
@@ -5085,7 +6024,15 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_box_append(GTK_BOX(sidebar), scrolled);
     gtk_box_append(GTK_BOX(app->root), sidebar);
 
-    // The pages, with the field, find bar, panels and switcher floating over.
+    // The pages, with the field, find bar, panels and switcher floating over,
+    // and the bookmarks bar above them.
+    GtkWidget *mainbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_hexpand(mainbox, TRUE);
+    gtk_widget_set_vexpand(mainbox, TRUE);
+    app->bookmarks_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    gtk_widget_add_css_class(app->bookmarks_bar, "bookmarks-bar");
+    gtk_box_append(GTK_BOX(mainbox), app->bookmarks_bar);
+
     app->stack = gtk_stack_new();
     gtk_widget_set_hexpand(app->stack, TRUE);
     gtk_widget_set_vexpand(app->stack, TRUE);
@@ -5099,6 +6046,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(content_drop), GTK_PHASE_CAPTURE);
     g_signal_connect(content_drop, "drop", G_CALLBACK(on_content_drop), app);
     gtk_widget_add_controller(app->content_overlay, GTK_EVENT_CONTROLLER(content_drop));
+    gtk_box_append(GTK_BOX(mainbox), app->content_overlay);
 
     // The field
     app->entry_wrap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
@@ -5178,6 +6126,38 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_box_append(GTK_BOX(pfilter), GTK_WIDGET(app->panel_filter));
     gtk_box_append(GTK_BOX(panel), pfilter);
 
+    // Bookmarks panel tools: folders, sorting, import/export.
+    GtkWidget *tools = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_add_css_class(tools, "panel-tools");
+    GtkWidget *nb = gtk_button_new_with_label("+ Folder");
+    gtk_widget_add_css_class(nb, "panel-tool");
+    gtk_widget_set_focusable(nb, FALSE);
+    gtk_widget_set_tooltip_text(nb, "New bookmark folder");
+    g_signal_connect(nb, "clicked", G_CALLBACK(on_bm_new_folder_btn), app);
+    GtkWidget *sort = gtk_button_new_with_label("Sort");
+    gtk_widget_add_css_class(sort, "panel-tool");
+    gtk_widget_set_focusable(sort, FALSE);
+    gtk_widget_set_tooltip_text(sort, "Sort bookmarks");
+    g_object_set_data(G_OBJECT(sort), "bm-app", app);
+    g_signal_connect(sort, "clicked", G_CALLBACK(on_bm_sort_btn), NULL);
+    GtkWidget *exp = gtk_button_new_with_label("Export");
+    gtk_widget_add_css_class(exp, "panel-tool");
+    gtk_widget_set_focusable(exp, FALSE);
+    gtk_widget_set_tooltip_text(exp, "Export bookmarks");
+    g_object_set_data(G_OBJECT(exp), "bm-app", app);
+    g_signal_connect(exp, "clicked", G_CALLBACK(on_bm_export_btn), NULL);
+    GtkWidget *imp = gtk_button_new_with_label("Import");
+    gtk_widget_add_css_class(imp, "panel-tool");
+    gtk_widget_set_focusable(imp, FALSE);
+    gtk_widget_set_tooltip_text(imp, "Import bookmarks from HTML");
+    g_signal_connect(imp, "clicked", G_CALLBACK(on_bm_import_btn), app);
+    gtk_box_append(GTK_BOX(tools), nb);
+    gtk_box_append(GTK_BOX(tools), sort);
+    gtk_box_append(GTK_BOX(tools), exp);
+    gtk_box_append(GTK_BOX(tools), imp);
+    app->bookmark_panel_tools = tools;
+    gtk_box_append(GTK_BOX(panel), tools);
+
     app->panel_rows = GTK_LIST_BOX(gtk_list_box_new());
     gtk_widget_add_css_class(GTK_WIDGET(app->panel_rows), "panel-rows");
     gtk_list_box_set_selection_mode(app->panel_rows, GTK_SELECTION_NONE);
@@ -5253,7 +6233,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->fill_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->menu_button_float);
 
-    gtk_box_append(GTK_BOX(app->root), app->content_overlay);
+    gtk_box_append(GTK_BOX(app->root), mainbox);
     gtk_window_set_child(GTK_WINDOW(app->window), app->root);
 
     GtkEventController *keys = gtk_event_controller_key_new();
@@ -5285,6 +6265,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_box_append(GTK_BOX(app->spaces_box), app->add_space_button);
     open_startup_urls(app);
     menu_apply_sidebar(app);
+    render_bookmarks_bar(app);
     menu_register_actions(app);
     app->menu_ready = TRUE;
     menu_refresh(app);

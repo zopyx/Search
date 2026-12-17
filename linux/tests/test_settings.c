@@ -23,12 +23,16 @@ int main(void) {
     EXPECT(s->block_ads == TRUE, "block ads on by default");
     EXPECT(s->restore_session == TRUE, "restore session on by default");
     EXPECT(s->sidebar == TRUE, "sidebar shown by default");
+    EXPECT(s->bookmarks_bar == TRUE, "bookmarks bar shown by default");
+    EXPECT(s->bookmarks_bar_icons == FALSE, "bookmarks bar titles by default");
     EXPECT(s->theme == THEME_SYSTEM, "system theme by default");
 
     s->engine = ENGINE_DUCKDUCKGO;
     s->block_ads = FALSE;
     s->restore_session = FALSE;
     s->sidebar = FALSE;
+    s->bookmarks_bar = FALSE;
+    s->bookmarks_bar_icons = TRUE;
     s->theme = THEME_DARK;
     settings_save(s);
     settings_free(s);
@@ -38,6 +42,8 @@ int main(void) {
     EXPECT(again->block_ads == FALSE, "block ads saved");
     EXPECT(again->restore_session == FALSE, "restore saved");
     EXPECT(again->sidebar == FALSE, "sidebar saved");
+    EXPECT(again->bookmarks_bar == FALSE, "bookmarks bar saved");
+    EXPECT(again->bookmarks_bar_icons == TRUE, "bookmarks bar style saved");
     EXPECT(again->theme == THEME_DARK, "theme saved");
     settings_free(again);
 

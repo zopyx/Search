@@ -58,6 +58,143 @@ int main(void) {
     EXPECT(bookmarks_remove(again, "https://www.heise.de/") == FALSE, "remove twice false");
     bookmarks_free(again);
 
+    // ── folders, ordering, sort, export ────────────────────────────────
+    Bookmarks *f = bookmarks_open(path);
+    EXPECT(bookmarks_count(f) == 1, "one bookmark left from earlier section");
+    bookmarks_remove(f, "https://www.spiegel.de/");
+    EXPECT(bookmarks_folder_count(f) == 0, "no folders at start");
+    EXPECT(bookmarks_folder_add(f, "Work/Projects"), "add nested folder creates parents");
+    EXPECT(bookmarks_folder_count(f) == 2, "parents created");
+    EXPECT(bookmarks_folder_exists(f, "Work"), "parent folder exists");
+    EXPECT(bookmarks_folder_exists(f, "Work/Projects"), "child folder exists");
+    EXPECT(!bookmarks_folder_add(f, "Work"), "adding an existing folder is false");
+
+    EXPECT(bookmarks_add_in(f, "https://a.example/", "Alpha", "Work/Projects"), "add in folder");
+    EXPECT(bookmarks_add_in(f, "https://b.example/", "Beta", "Work/Projects"), "add second in folder");
+    EXPECT(bookmarks_add_in(f, "https://c.example/", "Gamma", "Work"), "add in parent");
+    EXPECT(bookmarks_add_in(f, "https://d.example/", "Delta", ""), "add at top level");
+    EXPECT(!bookmarks_add_in(f, "https://d.example/", "Dup", "Work"), "duplicate url refused");
+    EXPECT(bookmarks_count(f) == 4, "four bookmarks across folders");
+
+    GPtrArray *in_projects = bookmarks_in_folder(f, "Work/Projects", FALSE);
+    EXPECT(in_projects->len == 2, "two bookmarks in child folder");
+    EXPECT(strcmp(((Bookmark *)g_ptr_array_index(in_projects, 0))->url, "https://b.example/") == 0,
+           "newest first in folder");
+    EXPECT(strcmp(((Bookmark *)g_ptr_array_index(in_projects, 0))->folder, "Work/Projects") == 0,
+           "folder saved on bookmark");
+    bookmarks_entries_free(in_projects);
+    GPtrArray *in_work_all = bookmarks_in_folder(f, "Work", TRUE);
+    EXPECT(in_work_all->len == 3, "recursive folder contains child bookmarks");
+    bookmarks_entries_free(in_work_all);
+
+    GPtrArray *folders = bookmarks_folders(f);
+    EXPECT(folders->len == 2, "two folder paths");
+    if (folders->len == 2) {
+        EXPECT(strcmp(g_ptr_array_index(folders, 0), "Work") == 0, "parent first");
+        EXPECT(strcmp(g_ptr_array_index(folders, 1), "Work/Projects") == 0, "child second");
+    }
+    bookmarks_strings_free(folders);
+
+    // Reorder inside a folder.
+    EXPECT(bookmarks_shift(f, "https://a.example/", -1), "shift bookmark up");
+    in_projects = bookmarks_in_folder(f, "Work/Projects", FALSE);
+    EXPECT(strcmp(((Bookmark *)g_ptr_array_index(in_projects, 0))->url, "https://a.example/") == 0,
+           "shift reordered");
+    bookmarks_entries_free(in_projects);
+    EXPECT(!bookmarks_shift(f, "https://a.example/", -1), "already on top");
+
+    // Rename bookmark and folder (children follow).
+    EXPECT(bookmarks_rename(f, "https://a.example/", "Alpha Two"), "rename bookmark");
+    EXPECT(bookmarks_folder_rename(f, "Work/Projects", "Active"), "rename folder");
+    EXPECT(bookmarks_folder_exists(f, "Work/Active"), "renamed folder exists");
+    EXPECT(!bookmarks_folder_exists(f, "Work/Projects"), "old folder gone");
+    GPtrArray *moved = bookmarks_in_folder(f, "Work/Active", FALSE);
+    EXPECT(moved->len == 2, "bookmarks followed renamed folder");
+    if (moved->len == 2)
+        EXPECT(strcmp(((Bookmark *)g_ptr_array_index(moved, 0))->title, "Alpha Two") == 0,
+               "renamed title persisted");
+    bookmarks_entries_free(moved);
+    EXPECT(bookmarks_folder_add(f, "Work/Other"), "add sibling folder");
+    EXPECT(!bookmarks_folder_rename(f, "Work/Active", "Other"), "rename refuses existing folder");
+    EXPECT(!bookmarks_folder_rename(f, "Work/Active", "Bad/Name"), "rename refuses slash");
+    EXPECT(bookmarks_folder_remove(f, "Work/Other"), "remove sibling folder");
+
+    // Move bookmark to another folder (and create folders on the way).
+    EXPECT(bookmarks_move_to_folder(f, "https://d.example/", "Links/Daily"), "move creates folder");
+    EXPECT(bookmarks_folder_exists(f, "Links/Daily"), "move creates folder path");
+    GPtrArray *daily = bookmarks_in_folder(f, "Links/Daily", FALSE);
+    EXPECT(daily->len == 1 && strcmp(((Bookmark *)g_ptr_array_index(daily, 0))->url, "https://d.example/") == 0,
+           "moved bookmark in target folder");
+    bookmarks_entries_free(daily);
+    GPtrArray *root_now = bookmarks_in_folder(f, "", FALSE);
+    EXPECT(root_now->len == 0, "top level empty after move");
+    bookmarks_entries_free(root_now);
+
+    // Sort by title.
+    bookmarks_add_in(f, "https://z.example/", "Zeta", "Work");
+    bookmarks_sort(f, "Work", BOOKMARK_SORT_TITLE);
+    GPtrArray *sorted = bookmarks_in_folder(f, "Work", FALSE);
+    EXPECT(sorted->len == 2, "two in Work before sort check");
+    if (sorted->len == 2)
+        EXPECT(strcmp(((Bookmark *)g_ptr_array_index(sorted, 0))->title, "Gamma") == 0 &&
+                   strcmp(((Bookmark *)g_ptr_array_index(sorted, 1))->title, "Zeta") == 0,
+               "sorted by title");
+    bookmarks_entries_free(sorted);
+
+    // HTML export round-trips folders and titles.
+    char *html_path = g_build_filename(dir, "export.html", NULL);
+    GError *err = NULL;
+    EXPECT(bookmarks_export_html(f, html_path, &err), "export HTML");
+    char *html = NULL;
+    EXPECT(g_file_get_contents(html_path, &html, NULL, NULL), "read exported HTML");
+    if (html) {
+        EXPECT(strstr(html, "<!DOCTYPE NETSCAPE-Bookmark-file-1>") != NULL, "Netscape header");
+        EXPECT(strstr(html, "<DT><H3>Active</H3>") != NULL, "folder exported");
+        EXPECT(strstr(html, "https://a.example/") != NULL, "bookmark exported");
+        EXPECT(strstr(html, "Gamma") != NULL, "title exported");
+        g_free(html);
+    }
+    char *ini_out = g_build_filename(dir, "copy.ini", NULL);
+    EXPECT(bookmarks_export_file(f, ini_out, &err), "export bookmark file");
+    Bookmarks *copy = bookmarks_open(ini_out);
+    EXPECT(bookmarks_count(copy) == 5, "exported bookmark file reopens");
+    EXPECT(bookmarks_folder_exists(copy, "Links/Daily"), "exported file keeps folders");
+    bookmarks_free(copy);
+    g_remove(ini_out);
+    g_free(ini_out);
+    g_remove(html_path);
+    g_free(html_path);
+
+    // Removing a folder moves its bookmarks and subfolders up to the parent.
+    EXPECT(bookmarks_folder_remove(f, "Work/Active"), "remove nested folder");
+    EXPECT(!bookmarks_folder_exists(f, "Work/Active"), "removed folder gone");
+    EXPECT(bookmarks_folder_exists(f, "Work/Projects") == FALSE, "child folder removed");
+    GPtrArray *after_remove = bookmarks_in_folder(f, "Work", FALSE);
+    EXPECT(after_remove->len == 4, "bookmarks moved to parent");
+    bookmarks_entries_free(after_remove);
+    Bookmarks *reopened = bookmarks_open(path);
+    EXPECT(bookmarks_folder_count(reopened) == bookmarks_folder_count(f), "folders persisted");
+    EXPECT(bookmarks_count(reopened) == 5, "bookmarks persisted after folder churn");
+    bookmarks_free(reopened);
+    bookmarks_free(f);
+
+    // The original flat format still loads (no [folders], no folder key).
+    char *old_path = g_build_filename(dir, "old.ini", NULL);
+    g_file_set_contents(old_path,
+                        "[bookmarks]\ncount=2\n\n[bookmark0]\nurl=https://old.example/\ntitle=Old One\ntime=1\n\n"
+                        "[bookmark1]\nurl=https://old2.example/\ntitle=Old Two\ntime=2\n",
+                        -1, NULL);
+    Bookmarks *old = bookmarks_open(old_path);
+    EXPECT(bookmarks_count(old) == 2, "old flat file loads");
+    EXPECT(bookmarks_folder_count(old) == 0, "old flat file has no folders");
+    EXPECT(bookmarks_contains(old, "https://old.example/"), "old bookmark present");
+    GPtrArray *old_root = bookmarks_in_folder(old, "", FALSE);
+    EXPECT(old_root->len == 2, "old bookmarks at top level");
+    bookmarks_entries_free(old_root);
+    bookmarks_free(old);
+    g_remove(old_path);
+    g_free(old_path);
+
     g_remove(path);
     g_rmdir(dir);
     g_free(path);
