@@ -47,6 +47,28 @@ gboolean secrets_store(Secrets *secrets, const char *origin, const char *usernam
     return ok;
 }
 
+static void append_found(GPtrArray *out, const char *fallback_origin, GList *found) {
+    for (GList *l = found; l != NULL; l = l->next) {
+        SecretRetrievable *item = l->data;
+        GHashTable *item_attrs = secret_retrievable_get_attributes(item);
+        const char *user = item_attrs ? g_hash_table_lookup(item_attrs, "username") : NULL;
+        const char *item_origin = item_attrs ? g_hash_table_lookup(item_attrs, "origin") : NULL;
+        const char *origin = (item_origin && item_origin[0]) ? item_origin : fallback_origin;
+        SecretValue *value = secret_retrievable_retrieve_secret_sync(item, NULL, NULL);
+        const char *password = value ? secret_value_get_text(value) : NULL;
+        if (password != NULL && password[0] && origin != NULL && origin[0]) {
+            Credential *c = g_new0(Credential, 1);
+            c->origin = g_strdup(origin);
+            c->username = g_strdup(user ? user : "");
+            c->password = g_strdup(password);
+            g_ptr_array_add(out, c);
+        }
+        if (value) secret_value_unref(value);
+        if (item_attrs) g_hash_table_unref(item_attrs);
+        g_object_unref(item);
+    }
+}
+
 GPtrArray *secrets_list(Secrets *secrets, const char *origin) {
     GPtrArray *out = g_ptr_array_new_with_free_func(credential_free);
     if (secrets == NULL || origin == NULL || origin[0] == '\0') return out;
@@ -59,23 +81,24 @@ GPtrArray *secrets_list(Secrets *secrets, const char *origin) {
         g_warning("search: could not read the password store: %s", error->message);
         g_error_free(error);
     }
-    for (GList *l = found; l != NULL; l = l->next) {
-        SecretRetrievable *item = l->data;
-        GHashTable *item_attrs = secret_retrievable_get_attributes(item);
-        const char *user = item_attrs ? g_hash_table_lookup(item_attrs, "username") : NULL;
-        SecretValue *value = secret_retrievable_retrieve_secret_sync(item, NULL, NULL);
-        const char *password = value ? secret_value_get_text(value) : NULL;
-        if (password != NULL && password[0]) {
-            Credential *c = g_new0(Credential, 1);
-            c->origin = g_strdup(origin);
-            c->username = g_strdup(user ? user : "");
-            c->password = g_strdup(password);
-            g_ptr_array_add(out, c);
-        }
-        if (value) secret_value_unref(value);
-        if (item_attrs) g_hash_table_unref(item_attrs);
-        g_object_unref(item);
+    append_found(out, origin, found);
+    g_list_free(found);
+    g_hash_table_unref(attrs);
+    return out;
+}
+
+GPtrArray *secrets_list_all(Secrets *secrets) {
+    GPtrArray *out = g_ptr_array_new_with_free_func(credential_free);
+    if (secrets == NULL) return out;
+    GHashTable *attrs = g_hash_table_new(g_str_hash, g_str_equal);
+    GError *error = NULL;
+    GList *found = secret_password_searchv_sync(secrets->schema, attrs, SECRET_SEARCH_ALL | SECRET_SEARCH_LOAD_SECRETS,
+                                                NULL, &error);
+    if (error) {
+        g_warning("search: could not read the password store: %s", error->message);
+        g_error_free(error);
     }
+    append_found(out, NULL, found);
     g_list_free(found);
     g_hash_table_unref(attrs);
     return out;

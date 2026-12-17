@@ -82,11 +82,12 @@ so the frame is rebuilt in GTK.
   in a small dialog before the page gets them.
 - **Addresses on the command line**: `./search heise.de spiegel.de` opens them
   as tabs (also how a link from another program gets here).
-- **Settings** (`Ctrl+,`), two pages: *General* — search engine (Google,
+- **Settings** (`Ctrl+,`), three pages: *General* — search engine (Google,
   DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
   (system/light/dark), ad blocking, session restore, proxy (empty follows the
   desktop's own); *Keyboard & Mouse* — the **Shortcuts** editor (see below),
-  the **space number keys** option and the **link peek modifier**.
+  the **space number keys** option and the **link peek modifier**; *Passwords*
+  — the password manager (see below).
 - **Keyboard shortcuts** (`src/shortcuts.c`): every default of the Mac app,
   mapped to Linux (`⌘` → `Ctrl`, `⌥` → `Alt`), shown in the menus and listed
   under Help › Keyboard Shortcuts. Settings › Keyboard & Mouse › Shortcuts
@@ -110,6 +111,19 @@ so the frame is rebuilt in GTK.
   input events), nothing is filled on its own. After a form with a password
   is submitted, Search asks "Save the password for …?" once and stores it in
   the keyring. Passkeys and one-time codes are not ported.
+- **Password manager** (Settings › Passwords): lists every saved login from
+  libsecret (schema `app.searchbrowser.SearchLinux.Password`), with search over
+  site and username, passwords masked until **Show** is clicked, **Copy** to
+  the clipboard with a toast, **Edit**, and **Delete** with confirmation. The
+  Add/Edit dialog has a password generator (length, lowercase/uppercase/digits/
+  symbols, live entropy in bits and a strength label) and a Show toggle;
+  passwords are never logged or auto-filled. **Import CSV…** reads Chrome,
+  Arc, Brave, Edge and Dia exports (columns `url`, `username`, `password`,
+  found by header name, or the first three columns without a header),
+  handling RFC 4180 quoting, commas/newlines inside quoted fields, CRLF and a
+  UTF-8 BOM. Invalid or duplicate rows are skipped and reported by line
+  number without exposing passwords. Apple Passwords / iCloud shared groups
+  have no Linux counterpart; local logins live only in the desktop keyring.
 - **Light or dark**, the same greys `Design.swift` uses; links that ask for a
   new window open a tab.
 
@@ -156,10 +170,10 @@ Settings › Keyboard & Mouse › Shortcuts (stored in
 
 The Edit entries (`Ctrl+Z/X/C/V/A`, `Ctrl+Shift+Z`, `Ctrl+Alt+Shift+V` for
 paste-and-match-style) stand aside while the caret is in a text field, as in
-the Mac app. The Mac's `⇧⌘P` (float video), `⌥⌘L` (passwords window) and
-`⌘D` duplicate-tab has no Linux counterpart yet — floating video and the
-passwords window are still to port, and Duplicate Tab here is
-`Ctrl+Shift+D` because `Ctrl+D` bookmarks the page.
+the Mac app. The Mac's `⇧⌘P` (float video) and `⌘D` duplicate-tab have no
+Linux counterpart yet — floating video is still to port, the password manager
+is in Settings › Passwords, and Duplicate Tab here is `Ctrl+Shift+D` because
+`Ctrl+D` bookmarks the page.
 
 ## Building
 
@@ -167,9 +181,14 @@ passwords window are still to port, and Duplicate Tab here is
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-make test          # address, history, settings, bookmarks, session logic
+make test          # address, history, settings, bookmarks, session, password tools logic
 ./search           # start it
 ```
+
+`tests/ui_passwords_test.sh` is an end-to-end check of Settings › Passwords
+(add, reveal, copy, search, edit, CSV import/errors, delete) against an
+isolated keyring under Xvfb `:80`, driven with `xdotool` (the task setup has
+it in `/tmp/xdo`; `EVIDENCE_DIR=…` copies screenshots and the app log).
 
 `setup-dev.sh` needs no root: it fetches the `-dev` packages with
 `apt-get download` and unpacks them under `linux/.sysroot` (about 155 MB),
@@ -202,6 +221,7 @@ WebKit libraries to the helpers.
 | `src/hides.c` | Per-host hidden-element rules |
 | `src/importer.c` | Bookmarks HTML export parser |
 | `src/secrets.c` | Saved passwords in the system keyring (libsecret) |
+| `src/password_tools.c` | Password generator, validation, search matching, CSV import parser |
 | `data/login.js` | Login form detection and filling |
 | `src/internal.c` | `search://` pages as HTML |
 | `src/zoom.c` | Zoom levels remembered per site |
@@ -210,7 +230,7 @@ WebKit libraries to the helpers.
 | `data/style.css` | Colours and spacing (`Design.swift`) |
 | `data/reader.js` | Reader mode extraction |
 | `data/trackers.json` | Tracker/ad blocking list |
-| `tests/` | Unit tests for the logic modules |
+| `tests/` | Unit tests for the logic modules, plus `ui_passwords_test.sh` (Xvfb) |
 
 ## Still to port
 
@@ -220,8 +240,8 @@ WebKit libraries to the helpers.
 - Settings and spaces as internal pages (Settings is a dialog, spaces are
   chips in the column).
 - Extensions (WebKitGTK has no extension model like Safari's), iCloud sync,
-  Handoff, Messages verification codes, Apple Passwords, the Mac auto-updater:
-  no Linux counterpart.
+  Handoff, Messages verification codes, Apple Passwords shared groups, the Mac
+  auto-updater: no Linux counterpart.
 
 ## WebKit from source
 
