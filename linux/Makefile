@@ -66,7 +66,7 @@ CFLAGS ?= -O2 -g
 ALL_CFLAGS := $(CFLAGS) $(WARN) $(INCLUDES) $(GLIB_CFLAGS)
 
 RESOURCES := $(BUILD)/resources.c
-CORE := src/address.c src/history.c src/settings.c src/bookmarks.c src/session.c src/hides.c src/importer.c src/secrets.c src/internal.c src/zoom.c src/menu.c src/shortcuts.c src/main.c
+CORE := src/address.c src/history.c src/settings.c src/bookmarks.c src/session.c src/hides.c src/importer.c src/secrets.c src/internal.c src/zoom.c src/menu.c src/shortcuts.c src/translate.c src/main.c
 OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE)) $(BUILD)/resources.o
 
 .PHONY: all test run clean
@@ -77,7 +77,7 @@ all: search.bin
 search.bin: $(OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $(OBJS) $(LIBS)
 
-$(BUILD)/%.o: src/%.c src/address.h src/history.h src/settings.h src/bookmarks.h src/session.h src/hides.h src/importer.h src/secrets.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/address.h src/history.h src/settings.h src/bookmarks.h src/session.h src/hides.h src/importer.h src/secrets.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/translate.h | $(BUILD)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 
 $(RESOURCES): $(wildcard data/*) | $(BUILD)
@@ -97,8 +97,11 @@ $(BUILD)/test_address: tests/test_address.c src/address.c src/address.h | $(BUIL
 $(BUILD)/test_history: tests/test_history.c src/history.c src/history.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_history.c src/history.c -lglib-2.0
 
-$(BUILD)/test_settings: tests/test_settings.c src/settings.c src/settings.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_settings.c src/settings.c -lglib-2.0
+$(BUILD)/test_settings: tests/test_settings.c src/settings.c src/settings.h src/translate.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_settings.c src/settings.c src/translate.c -lglib-2.0
+
+$(BUILD)/test_translate: tests/test_translate.c src/translate.c src/translate.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_translate.c src/translate.c -lglib-2.0
 
 $(BUILD)/test_bookmarks: tests/test_bookmarks.c src/bookmarks.c src/bookmarks.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_bookmarks.c src/bookmarks.c -lglib-2.0
@@ -124,7 +127,7 @@ $(BUILD)/test_menu: tests/test_menu.c src/menu.c src/menu.h src/shortcuts.c src/
 $(BUILD)/test_shortcuts: tests/test_shortcuts.c src/shortcuts.c src/shortcuts.h src/menu.c src/menu.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_shortcuts.c src/shortcuts.c src/menu.c -lglib-2.0 -lgio-2.0 -lgobject-2.0
 
-test: $(BUILD)/test_address $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_hides $(BUILD)/test_importer $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_menu $(BUILD)/test_shortcuts
+test: $(BUILD)/test_address $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_hides $(BUILD)/test_importer $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_translate
 	$(BUILD)/test_address
 	$(BUILD)/test_history
 	$(BUILD)/test_settings
@@ -136,6 +139,7 @@ test: $(BUILD)/test_address $(BUILD)/test_history $(BUILD)/test_settings $(BUILD
 	$(BUILD)/test_zoom
 	$(BUILD)/test_menu
 	$(BUILD)/test_shortcuts
+	$(BUILD)/test_translate
 
 run: search.bin
 	./search

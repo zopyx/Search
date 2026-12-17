@@ -30,6 +30,9 @@ typedef struct {
     gboolean sidebar;         // the column of tabs on the left (on by default)
     Theme theme;
     char *proxy; // "http://host:port", empty for the system's own
+    gboolean translate_enabled; // page context menu offers Translate to …
+    char *translate_target;     // target language code, "en" by default
+    char *translate_endpoint;   // endpoint template with {lang} and {q}
 } Settings;
 
 Settings *settings_open(const char *path);

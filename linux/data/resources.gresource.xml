@@ -7,5 +7,6 @@
     <file>hide-picker.js</file>
     <file>login.js</file>
     <file>peek.js</file>
+    <file>translate.js</file>
   </gresource>
 </gresources>

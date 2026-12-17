@@ -44,6 +44,25 @@ so the frame is rebuilt in GTK.
   Esc closes.
 - **Reader mode** (`Ctrl+Shift+R`): extracts the article (`data/reader.js`),
   toggling again reloads the page.
+- **Page translation**: right-click a page (not a link) → **Translate to …**
+  and pick English, German, French, Spanish, Italian, Dutch, Polish, Russian
+  or Chinese. The page script (`data/translate.js`, isolated script world)
+  collects visible text nodes plus `title`, `alt`, `placeholder` and
+  `aria-label` values, skipping `script`, `style`, `code`, `input`,
+  `textarea`, `contenteditable`, `translate="no"` and `.notranslate`; the
+  backend (`src/translate.c`, async libsoup3) chunks long text, sends it to
+  the configured Google Translate gtx endpoint (no API key; the unofficial
+  `https://translate.googleapis.com/translate_a/single?...&dt=t&q=…`
+  endpoint by default), caches duplicate strings in memory and writes the
+  translation back to the same text nodes and attributes without replacing
+  elements. A status bar shows **Translated to X** / **Show Original** (also
+  in the page context menu) and restores the original text exactly; failures
+  show a clear message and leave the page untouched. **Google Translate (or
+  whatever endpoint is configured) receives the text of translated pages,
+  including titles and alt/placeholder labels; only pages you explicitly
+  translate are sent.** Settings › General has the toggle, target language
+  and endpoint template (`{lang}`, `{q}`). Private tabs can translate too
+  without using the shared cache or changing remembered settings.
 - **Zoom** per tab: `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, remembered per site in
   `~/.config/search-linux/zooms.ini`.
 - **Internal pages**: `search://history`, `search://bookmarks`,
@@ -72,7 +91,9 @@ so the frame is rebuilt in GTK.
   close a pane to leave the split.
 - **Link menu** (right-click a link): **Open Link in New Tab**, **Open Link in
   Private Tab**, **Open Link in Split View**, **Copy Link Address**; elsewhere
-  the WebKit default page menu (Back/Forward/Stop/Reload) appears.
+  the WebKit default page menu (Back/Forward/Stop/Reload) appears with a
+  separator and **Translate to …** (and **Show Original** while translated)
+  appended.
 - **Private tabs**: an ephemeral WebKit network session (no cookies, cache or
   storage kept), never written to history or the saved session, no password
   offer.
@@ -85,8 +106,11 @@ so the frame is rebuilt in GTK.
 - **Settings** (`Ctrl+,`), two pages: *General* — search engine (Google,
   DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
   (system/light/dark), ad blocking, session restore, proxy (empty follows the
-  desktop's own); *Keyboard & Mouse* — the **Shortcuts** editor (see below),
-  the **space number keys** option and the **link peek modifier**.
+  desktop's own), and page translation (target language, endpoint template
+  with `{lang}`/`{q}`, enable toggle; default Google Translate gtx endpoint,
+  saved in `settings.ini`); *Keyboard & Mouse* — the **Shortcuts** editor
+  (see below), the **space number keys** option and the **link peek
+  modifier**.
 - **Keyboard shortcuts** (`src/shortcuts.c`): every default of the Mac app,
   mapped to Linux (`⌘` → `Ctrl`, `⌥` → `Alt`), shown in the menus and listed
   under Help › Keyboard Shortcuts. Settings › Keyboard & Mouse › Shortcuts
@@ -167,9 +191,17 @@ passwords window are still to port, and Duplicate Tab here is
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-make test          # address, history, settings, bookmarks, session logic
+make test          # address, history, settings, bookmarks, session, translate logic
+./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
 ./search           # start it
 ```
+
+`tests/ui_translate_xvfb.sh` starts a local mock HTTP endpoint and a local
+test page under `Xvfb :75` (`UI_DISPLAY=:76` overrides), drives the page
+context menu with `/tmp/xdo/usr/bin/xdotool` and checks the translated page,
+status bar, **Show Original** and the failure message; it never uses the
+external network. tesseract, ImageMagick and python3 are used for the
+checks.
 
 `setup-dev.sh` needs no root: it fetches the `-dev` packages with
 `apt-get download` and unpacks them under `linux/.sysroot` (about 155 MB),
@@ -192,6 +224,7 @@ WebKit libraries to the helpers.
 | | |
 |---|---|
 | `src/main.c` | Window, column, spaces, pins, tabs, field, find, panels, switcher, downloads, ad blocking, settings, session, menu wiring |
+| `src/translate.c` | Page translation logic: languages, chunking, Google gtx response parser, JSON quoting, cache |
 | `src/menu.c` | The main menu table: entries, keys, enable/tick rules, `GMenuModel` |
 | `src/address.c` | Typed text → URL or search (`Address.swift`, `Engine.swift`) |
 | `src/history.c` | History file, JSON-lines, suggestions |
@@ -209,14 +242,15 @@ WebKit libraries to the helpers.
 | `data/peek.js` | Link peek badge under the configured modifier |
 | `data/style.css` | Colours and spacing (`Design.swift`) |
 | `data/reader.js` | Reader mode extraction |
+| `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
 | `data/trackers.json` | Tracker/ad blocking list |
-| `tests/` | Unit tests for the logic modules |
+| `tests/` | Unit tests for the logic modules, plus mock endpoint and Xvfb UI test for translation |
 
 ## Still to port
 
 - Passkeys (WebAuthn) and one-time codes from authenticators.
 - Spaces import (from another Search profile).
-- Picture-in-picture, page translation, theme wallpapers.
+- Picture-in-picture, theme wallpapers.
 - Settings and spaces as internal pages (Settings is a dialog, spaces are
   chips in the column).
 - Extensions (WebKitGTK has no extension model like Safari's), iCloud sync,
