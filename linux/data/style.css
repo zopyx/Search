@@ -423,3 +423,35 @@ row.tab-group > box { padding: 0 8px; }
 .adblock-source { font-size: 11px; opacity: 0.7; }
 .adblock-status { font-size: 11px; opacity: 0.7; }
 .adblock-tabs { font-size: 12px; padding: 1px 0; }
+
+/* Settings › Appearance: new tab background presets drawn in CSS */
+.preset-row { padding: 2px 0; }
+.preset-swatch {
+  min-height: 32px; padding: 4px 10px; border-radius: 9px;
+  border: 1px solid #cfcfcf; background-image: none;
+  color: #ffffff; font-size: 12px; font-weight: 600;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+}
+.dark .preset-swatch { border-color: #444444; }
+.preset-swatch:hover { border-color: #8c8c8c; }
+.preset-swatch.active { border-color: #0090ff; box-shadow: 0 0 0 2px rgba(0, 144, 255, 0.45); }
+.dark .preset-swatch.active { border-color: #4da3ff; box-shadow: 0 0 0 2px rgba(77, 163, 255, 0.45); }
+
+.preset-color-slate { background-color: #34495e; min-width: 30px; min-height: 26px; padding: 0; border-radius: 7px; }
+.preset-color-navy { background-color: #1e3a5f; min-width: 30px; min-height: 26px; padding: 0; border-radius: 7px; }
+.preset-color-moss { background-color: #3d5a40; min-width: 30px; min-height: 26px; padding: 0; border-radius: 7px; }
+.preset-color-plum { background-color: #5b3a5e; min-width: 30px; min-height: 26px; padding: 0; border-radius: 7px; }
+.preset-color-clay { background-color: #7a4a2b; min-width: 30px; min-height: 26px; padding: 0; border-radius: 7px; }
+.preset-color-charcoal { background-color: #2f2f33; min-width: 30px; min-height: 26px; padding: 0; border-radius: 7px; }
+
+.preset-gradient-dusk { background-image: linear-gradient(135deg, #0f2027 0%, #203a43 45%, #2c5364 100%); }
+.preset-gradient-dawn { background-image: linear-gradient(135deg, #ffecd2 0%, #fcb69f 100%); }
+.preset-gradient-ocean { background-image: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%); }
+.preset-gradient-forest { background-image: linear-gradient(135deg, #134e5e 0%, #71b280 100%); }
+.preset-gradient-plum { background-image: linear-gradient(135deg, #41295a 0%, #2f0743 100%); }
+
+.preset-mural-stars { background-image: linear-gradient(135deg, #0b1020 0%, #1b2a4a 55%, #0b1020 100%); }
+.preset-mural-dunes { background-image: linear-gradient(180deg, #f6d7b0 0%, #e8b88a 55%, #b36b46 100%); }
+.preset-mural-rings { background-image: linear-gradient(135deg, #0d1b2a 0%, #1b3a5c 35%, #0d1b2a 55%, #1b3a5c 80%, #0d1b2a 100%); }
+.preset-mural-grid { background-image: linear-gradient(135deg, #0f141b 0%, #243447 50%, #0f141b 100%); }
+.preset-mural-aurora { background-image: linear-gradient(135deg, #0a1220 0%, #1e5f6e 35%, #3b2a73 65%, #152238 100%); }

@@ -33,6 +33,22 @@ so the frame is rebuilt in GTK.
   `https://` unless the host is local (`localhost`, `*.local`, `*.lan`,
   private ranges, `127.0.0.1`, `0.0.0.0`, `[::1]`), a path that exists opens as
   `file://`, a dotted thing with a numeric TLD or an email is a search.
+- **New tab background and page darkening** (Settings › Appearance): the
+  blank new tab is an internal `search://newtab` page that shows plain, a
+  colour (`#rrggbb` plus colour swatches), a bundled CSS gradient preset
+  (Dusk, Dawn, Ocean, Forest, Plum), a bundled CSS-drawn mural preset (Stars,
+  Dunes, Rings, Grid, Aurora) or a local PNG/JPEG. A picked image is copied
+  into `~/.config/search-linux/backgrounds/` and embedded in the page, and a
+  soft scrim plus the field and `Search` badge keep it readable. The optional
+  **Darken pages that stay light** switch injects a user style sheet (and a
+  live `<style>`) with `@media (prefers-color-scheme: light)` and an
+  `invert(1) hue-rotate(180deg)` filter, re-inverting images/video/canvas/SVG;
+  it is off by default. WebKitGTK limits: it is only a visual filter (some
+  colours/fixed elements may look off), does not reach cross-origin frames,
+  and follows the desktop's `prefers-color-scheme` rather than the app's
+  light/dark choice. All choices live in `settings.ini` (`theme`,
+  `newtab-background`, `newtab-color`, `newtab-gradient`, `newtab-mural`,
+  `newtab-image`, `darken-light-pages`).
 - **History** and **bookmarks** in `~/.local/share/search-linux/history.jsonl`
   and `~/.config/search-linux/bookmarks.ini`; the field completes from both;
   `Ctrl+D` toggles a bookmark for the page.
@@ -229,13 +245,17 @@ so the frame is rebuilt in GTK.
   Settings toggle applies.
 - **Addresses on the command line**: `./search heise.de spiegel.de` opens them
   as tabs (also how a link from another program gets here).
-- **Settings** (`Ctrl+,`), eight pages: *General* — search engine (Google,
-  DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
-  (system/light/dark), ad blocking, session restore, live search suggestions
+- **Settings** (`Ctrl+,`), nine pages: *General* — search engine (Google,
+  DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), ad blocking,
+  session restore, live search suggestions
   (off), proxy (empty follows the
   desktop's own), and page translation (target language, endpoint template
   with `{lang}`/`{q}`, enable toggle; default Google Translate gtx endpoint,
-  saved in `settings.ini`); *Bookmarks* — **Bookmarks bar** on/off and bar style
+  saved in `settings.ini`); *Appearance* — theme (system/light/dark) and the
+  new-tab background page (plain, colour/swatches, CSS gradients, CSS murals,
+  local PNG/JPEG picker copied into `~/.config/search-linux/backgrounds/`) plus
+  **Darken pages that stay light** (off by default; CSS filter, WebKitGTK
+  limits above); *Bookmarks* — **Bookmarks bar** on/off and bar style
   (titles / icons only), plus Export HTML, Export Bookmark File and Import;
   Downloads (warn before downloading again, ask where to save each file,
   remember last folder, always show downloads button, all in
@@ -351,6 +371,7 @@ cd linux
 make               # ./search.bin, started by ./search
 make test          # address, history, settings, bookmarks, session, password tools, downloads, filter/adblock/suggest/translate/privacy logic
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
+./tests/ui_themes_xvfb.sh      # optional Xvfb UI test (new-tab backgrounds/darken, display :65)
 ./search           # start it
 ```
 
@@ -365,6 +386,15 @@ context menu with `/tmp/xdo/usr/bin/xdotool` and checks the translated page,
 status bar, **Show Original** and the failure message; it never uses the
 external network. tesseract, ImageMagick and python3 are used for the
 checks.
+
+`tests/ui_themes_xvfb.sh` runs on `Xvfb :65` (`UI_DISPLAY` overrides), checks
+the blank new tab's Ocean gradient, opens Settings › Appearance, clicks a
+colour swatch and the Dunes mural preset, picks a local PNG through the file
+chooser (verifying the copy in `~/.config/search-linux/backgrounds/` and the
+saved path), toggles **Darken pages that stay light**, restarts to check the
+cached image background, and compares a light test page with the darken
+setting on and off. `UI_SHOT_DIR=…` copies the screenshots and
+`KEEP_UI_WORK=1` keeps the temporary profile and app log.
 
 `setup-dev.sh` needs no root: it fetches the `-dev` packages with
 `apt-get download` and unpacks them under `linux/.sysroot` (about 155 MB),
@@ -418,7 +448,7 @@ WebKit libraries to the helpers.
 | `data/adblock-media.txt` | Built-in ABP list: YouTube and SoundCloud rules |
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-| `tests/` | Unit tests for the logic modules, including a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI test for translation, plus `ui_passwords_test.sh` (Xvfb) |
+| `tests/` | Unit tests for the logic modules, including a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI test for translation, Xvfb UI test for themes/new-tab backgrounds, plus `ui_passwords_test.sh` (Xvfb) |
 
 ## Still to port
 
@@ -430,7 +460,8 @@ WebKit libraries to the helpers.
   Inspector colour skinning (Chrome/dark colours) and the floating Dev Mode
   bar are not ported; the Developer Mode setting and per-site state are.
 - Spaces import (from another Search profile).
-- Picture-in-picture, theme wallpapers.
+- Picture-in-picture; separate sticker packs (the bundled CSS murals cover the
+  new-tab background presets).
 - Settings and spaces as internal pages (Settings is a dialog, spaces are
   chips in the column).
 - Extensions (WebKitGTK has no extension model like Safari's), iCloud sync,

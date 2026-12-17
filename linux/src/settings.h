@@ -22,6 +22,16 @@ typedef enum {
     THEME_DARK,
 } Theme;
 
+typedef enum {
+    NEWTAB_BG_PLAIN,
+    NEWTAB_BG_COLOR,
+    NEWTAB_BG_GRADIENT,
+    NEWTAB_BG_MURAL,
+    NEWTAB_BG_IMAGE,
+} NewTabBackground;
+
+#define SETTINGS_DEFAULT_NEWTAB_COLOR "#34495e"
+
 typedef struct {
     char *path;
     Engine engine;
@@ -36,6 +46,14 @@ typedef struct {
     gboolean web_inspector;   // WebKit developer extras: Inspect Element everywhere (on)
     gboolean developer_local; // Developer Mode on local sites by itself (on)
     Theme theme;
+    // New tab background: plain, a colour, a gradient preset, a CSS-drawn
+    // mural preset, or a local image copied into the config folder.
+    NewTabBackground newtab_bg;
+    char *newtab_color;    // "#rrggbb"
+    char *newtab_gradient; // preset id
+    char *newtab_mural;    // preset id
+    char *newtab_image;    // cached path, empty for none
+    gboolean darken_light_pages; // CSS filter on pages that stay light
     char *proxy; // "http://host:port", empty for the system's own
     // Downloads (Settings › General › Downloads, and the downloads panel).
     gboolean warn_download_duplicates; // ask before downloading an address again (on)
@@ -58,5 +76,31 @@ const char *settings_engine_template(Engine engine);
 
 const char *settings_theme_name(Theme theme);
 Theme settings_theme_from_name(const char *name);
+
+const char *settings_newtab_bg_name(NewTabBackground bg);
+NewTabBackground settings_newtab_bg_from_name(const char *name);
+gboolean settings_valid_hex_color(const char *color);
+
+// Bundled presets, in the order the Appearance page lists them.
+typedef struct {
+    const char *id;
+    const char *label;
+    const char *css;
+} BackgroundPreset;
+
+gsize settings_gradient_count(void);
+const BackgroundPreset *settings_gradient_at(gsize index);
+const BackgroundPreset *settings_gradient_find(const char *id);
+gsize settings_mural_count(void);
+const BackgroundPreset *settings_mural_at(gsize index);
+const BackgroundPreset *settings_mural_find(const char *id);
+gsize settings_color_preset_count(void);
+const char *settings_color_preset_at(gsize index);
+
+// Full body background declarations for a new tab; image_data_uri is a
+// data:image/... URL supplied by the caller when the image is cached.
+char *settings_newtab_css(const Settings *settings, gboolean dark, const char *image_data_uri);
+// The user style sheet that darkens light pages when enabled (a CSS filter).
+const char *settings_darken_light_pages_css(void);
 
 #endif

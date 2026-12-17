@@ -52,6 +52,7 @@ typedef struct {
     GtkWidget *private_badge; // "⊘" before the title on a private tab
     char *name;             // title, "Private" or "New Tab" until the page says otherwise
     char *pending_uri;      // restored tab, loaded when first activated
+    gboolean newtab;        // showing the internal new-tab background page
     double zoom;
     gboolean reader;
     int group;    // 0: not in a group
@@ -194,6 +195,9 @@ struct App {
     DevMode *devmode;
     GtkWidget *settings_window;
     gpointer settings_ui; // SettingsUi, NULL while the dialog is closed
+    GtkWidget *appearance_bg_dropdown;
+    GtkWidget *appearance_color_entry;
+    GtkWidget *appearance_image_label;
 
     WebKitUserContentFilter *custom_filter;
     WebKitUserContentFilterStore *filter_store;
@@ -255,6 +259,9 @@ static void switch_space(App *app, Space *space);
 static void schedule_save(App *app);
 static void save_session_now(App *app);
 static void apply_theme(App *app);
+static void refresh_newtab_pages(App *app);
+static void refresh_page_styles_all(App *app);
+static gboolean app_theme_is_dark(App *app);
 static void apply_block_ads(App *app);
 static void apply_adblock_to_all_views(App *app);
 static void adblock_page_refresh(App *app);
@@ -271,6 +278,7 @@ static void show_download_in_folder(DownloadItem *item);
 static void close_panel(App *app);
 static void on_counted_matches(WebKitFindController *fc, guint count, gpointer data);
 static void apply_hide_rules(Tab *tab);
+static void apply_css_now(Tab *tab);
 static gboolean on_row_drop(GtkDropTarget *target, const GValue *value, double x, double y, gpointer data);
 static GdkContentProvider *on_row_drag_prepare(GtkDragSource *source, double x, double y, gpointer data);
 static gboolean on_permission_request(WebKitWebView *view, WebKitPermissionRequest *request, gpointer data);
@@ -404,6 +412,7 @@ static char *letter_for(const char *uri, const char *title) {
 
 static const char *tab_url(Tab *tab) {
     if (tab == NULL) return NULL;
+    if (tab->newtab) return NULL;
     if (tab->pending_uri && tab->pending_uri[0]) return tab->pending_uri;
     const char *uri = webkit_web_view_get_uri(WEBKIT_WEB_VIEW(tab->view));
     return uri && uri[0] ? uri : NULL;
@@ -628,7 +637,7 @@ static void activate_tab(App *app, Tab *tab) {
         g_free(uri);
     } else {
         const char *uri = webkit_web_view_get_uri(WEBKIT_WEB_VIEW(tab->view));
-        if (uri == NULL || uri[0] == '\0') {
+        if (tab->newtab || uri == NULL || uri[0] == '\0') {
             gtk_editable_set_text(GTK_EDITABLE(app->entry), "");
             show_entry(app, TRUE);
         } else {
@@ -642,6 +651,12 @@ static void activate_tab(App *app, Tab *tab) {
 static void on_view_title(GObject *object, GParamSpec *spec, gpointer data) {
     (void)spec;
     Tab *tab = data;
+    if (tab->newtab) {
+        // The internal new-tab page keeps the blank title, "New Tab" or
+        // "Private" for a private tab; the page's own <title> is not used.
+        tab_rename(tab->app, tab, NULL);
+        return;
+    }
     const char *title = webkit_web_view_get_title(WEBKIT_WEB_VIEW(object));
     const char *uri = webkit_web_view_get_uri(WEBKIT_WEB_VIEW(object));
     if (title == NULL || title[0] == '\0') {
@@ -657,8 +672,11 @@ static void on_view_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpo
     Tab *tab = data;
     App *app = tab->app;
     if (event == WEBKIT_LOAD_STARTED) {
+        const char *started = webkit_web_view_get_uri(view);
+        if (started != NULL && started[0] != '\0')
+            tab->newtab = g_strcmp0(started, "search://newtab") == 0;
         tab->reader = FALSE;
-        adblock_tab_apply(tab, webkit_web_view_get_uri(view));
+        adblock_tab_apply(tab, tab->newtab ? NULL : started);
         tab->adblock_started_with_filter = tab->adblock_active;
         tab->translate_gen++;
         tab->translated = FALSE;
@@ -675,8 +693,13 @@ static void on_view_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpo
         return;
     }
     if (event != WEBKIT_LOAD_FINISHED) return;
+    if (tab->newtab) return;
     const char *uri = webkit_web_view_get_uri(view);
     if (uri == NULL || uri[0] == '\0') return;
+    // Re-assert the hide rules and darken filter now that the URI is certain
+    // and the document exists, so pages already open match the setting.
+    apply_hide_rules(tab);
+    apply_css_now(tab);
     const char *title = webkit_web_view_get_title(view);
     if (privacy_record_history(tab->is_private, uri)) {
         history_add(app->history, uri, title ? title : "", g_get_real_time());
@@ -1272,6 +1295,9 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
         } else {
             webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), uri);
         }
+    } else {
+        tab->newtab = TRUE;
+        webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), "search://newtab");
     }
     if (!app->restoring && space == app->active_space) rebuild_sidebar(app);
     if (!app->restoring && space == app->active_space && !background) {
@@ -2571,6 +2597,7 @@ static void on_entry_activate(GtkEntry *entry, gpointer data) {
     char *url = address_url_from_text(text, settings_engine_template(app->settings->engine));
     if (url == NULL) return;
     if (app->active) {
+        app->active->newtab = FALSE;
         hide_entry(app);
         webkit_web_view_load_uri(WEBKIT_WEB_VIEW(app->active->view), url);
     }
@@ -5394,6 +5421,232 @@ static void on_theme_changed(GObject *dropdown, GParamSpec *spec, gpointer data)
     apply_theme(app);
 }
 
+// ── Settings › Appearance: new tab background and page darkening ────────────
+
+static const char *COLOR_SWATCH_CLASSES[] = {
+    "preset-color-slate", "preset-color-navy", "preset-color-moss",
+    "preset-color-plum", "preset-color-clay", "preset-color-charcoal",
+};
+
+static void appearance_update_bg_dropdown(App *app) {
+    if (app->appearance_bg_dropdown != NULL && GTK_IS_DROP_DOWN(app->appearance_bg_dropdown)) {
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(app->appearance_bg_dropdown),
+                                   (guint)app->settings->newtab_bg);
+    }
+}
+
+static void appearance_update_image_label(App *app) {
+    if (app->appearance_image_label == NULL || !GTK_IS_LABEL(app->appearance_image_label)) return;
+    const char *path = app->settings->newtab_image;
+    if (path != NULL && path[0] != '\0') {
+        char *base = g_path_get_basename(path);
+        char *text = g_strdup_printf("Using %s", base);
+        gtk_label_set_text(GTK_LABEL(app->appearance_image_label), text);
+        g_free(text);
+        g_free(base);
+    } else {
+        gtk_label_set_text(GTK_LABEL(app->appearance_image_label), "No image selected.");
+    }
+}
+
+static void appearance_mark_preset_active(GtkWidget *button) {
+    GtkWidget *parent = gtk_widget_get_parent(button);
+    if (parent == NULL) return;
+    for (GtkWidget *child = gtk_widget_get_first_child(parent); child != NULL;
+         child = gtk_widget_get_next_sibling(child)) {
+        if (!gtk_widget_has_css_class(child, "preset-swatch")) continue;
+        if (child == button) gtk_widget_add_css_class(child, "active");
+        else gtk_widget_remove_css_class(child, "active");
+    }
+}
+
+static void on_newtab_bg_changed(GObject *dropdown, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(dropdown));
+    if (selected == GTK_INVALID_LIST_POSITION || selected > NEWTAB_BG_IMAGE) return;
+    NewTabBackground bg = (NewTabBackground)selected;
+    if (bg == app->settings->newtab_bg) return;
+    app->settings->newtab_bg = bg;
+    settings_save(app->settings);
+    refresh_newtab_pages(app);
+}
+
+static void on_newtab_color_changed(GtkEditable *editable, gpointer data) {
+    App *app = data;
+    char *trim = g_strstrip(g_strdup(gtk_editable_get_text(editable)));
+    if (!settings_valid_hex_color(trim)) {
+        g_free(trim);
+        return;
+    }
+    gboolean changed = FALSE;
+    if (g_strcmp0(trim, app->settings->newtab_color) != 0) {
+        g_free(app->settings->newtab_color);
+        app->settings->newtab_color = g_strdup(trim);
+        changed = TRUE;
+    }
+    if (app->settings->newtab_bg != NEWTAB_BG_COLOR) {
+        app->settings->newtab_bg = NEWTAB_BG_COLOR;
+        changed = TRUE;
+        appearance_update_bg_dropdown(app);
+    }
+    g_free(trim);
+    if (changed) {
+        settings_save(app->settings);
+        refresh_newtab_pages(app);
+    }
+}
+
+static void on_color_preset_clicked(GtkButton *button, gpointer data) {
+    App *app = data;
+    const char *color = g_object_get_data(G_OBJECT(button), "color");
+    if (color == NULL || !settings_valid_hex_color(color)) return;
+    if (app->appearance_color_entry != NULL && GTK_IS_EDITABLE(app->appearance_color_entry))
+        gtk_editable_set_text(GTK_EDITABLE(app->appearance_color_entry), color);
+    gboolean changed = FALSE;
+    if (g_strcmp0(color, app->settings->newtab_color) != 0) {
+        g_free(app->settings->newtab_color);
+        app->settings->newtab_color = g_strdup(color);
+        changed = TRUE;
+    }
+    if (app->settings->newtab_bg != NEWTAB_BG_COLOR) {
+        app->settings->newtab_bg = NEWTAB_BG_COLOR;
+        changed = TRUE;
+    }
+    appearance_mark_preset_active(GTK_WIDGET(button));
+    appearance_update_bg_dropdown(app);
+    if (changed) {
+        settings_save(app->settings);
+        refresh_newtab_pages(app);
+    }
+}
+
+static void on_gradient_preset_clicked(GtkButton *button, gpointer data) {
+    App *app = data;
+    const char *id = g_object_get_data(G_OBJECT(button), "preset-id");
+    if (id == NULL || settings_gradient_find(id) == NULL) return;
+    g_free(app->settings->newtab_gradient);
+    app->settings->newtab_gradient = g_strdup(id);
+    app->settings->newtab_bg = NEWTAB_BG_GRADIENT;
+    appearance_mark_preset_active(GTK_WIDGET(button));
+    appearance_update_bg_dropdown(app);
+    settings_save(app->settings);
+    refresh_newtab_pages(app);
+}
+
+static void on_mural_preset_clicked(GtkButton *button, gpointer data) {
+    App *app = data;
+    const char *id = g_object_get_data(G_OBJECT(button), "preset-id");
+    if (id == NULL || settings_mural_find(id) == NULL) return;
+    g_free(app->settings->newtab_mural);
+    app->settings->newtab_mural = g_strdup(id);
+    app->settings->newtab_bg = NEWTAB_BG_MURAL;
+    appearance_mark_preset_active(GTK_WIDGET(button));
+    appearance_update_bg_dropdown(app);
+    settings_save(app->settings);
+    refresh_newtab_pages(app);
+}
+
+static void apply_background_image_file(App *app, GFile *file) {
+    char *src = g_file_get_path(file);
+    if (src == NULL) return;
+    char *lower = g_ascii_strdown(src, -1);
+    gboolean png = g_str_has_suffix(lower, ".png");
+    gboolean jpg = g_str_has_suffix(lower, ".jpg") || g_str_has_suffix(lower, ".jpeg");
+    g_free(lower);
+    if (!png && !jpg) {
+        if (app->appearance_image_label != NULL && GTK_IS_LABEL(app->appearance_image_label))
+            gtk_label_set_text(GTK_LABEL(app->appearance_image_label), "Please choose a PNG or JPEG image.");
+        g_free(src);
+        return;
+    }
+    char *dir = config_path("backgrounds");
+    g_mkdir_with_parents(dir, 0700);
+    char *base = g_path_get_basename(src);
+    char *dest = g_build_filename(dir, base, NULL);
+    gboolean ok = TRUE;
+    if (g_strcmp0(src, dest) != 0) {
+        GFile *df = g_file_new_for_path(dest);
+        GError *copy_error = NULL;
+        ok = g_file_copy(file, df, G_FILE_COPY_OVERWRITE, NULL, NULL, NULL, &copy_error);
+        g_object_unref(df);
+        if (!ok && copy_error != NULL) {
+            g_warning("search: could not copy background image: %s", copy_error->message);
+            g_error_free(copy_error);
+        }
+    }
+    if (ok) {
+        g_free(app->settings->newtab_image);
+        app->settings->newtab_image = g_strdup(dest);
+        app->settings->newtab_bg = NEWTAB_BG_IMAGE;
+        appearance_update_bg_dropdown(app);
+        appearance_update_image_label(app);
+        settings_save(app->settings);
+        refresh_newtab_pages(app);
+    } else if (app->appearance_image_label != NULL && GTK_IS_LABEL(app->appearance_image_label)) {
+        gtk_label_set_text(GTK_LABEL(app->appearance_image_label), "Could not copy that image.");
+    }
+    g_free(base);
+    g_free(dest);
+    g_free(dir);
+    g_free(src);
+}
+
+static void on_background_chooser_response(GtkDialog *dialog, gint response, gpointer data) {
+    App *app = data;
+    if (response == GTK_RESPONSE_ACCEPT) {
+        GFile *file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
+        if (file != NULL) {
+            apply_background_image_file(app, file);
+            g_object_unref(file);
+        }
+    }
+    gtk_window_destroy(GTK_WINDOW(dialog));
+}
+
+static void on_background_choose_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    GtkWindow *parent = app->settings_window != NULL ? GTK_WINDOW(app->settings_window)
+                                                     : GTK_WINDOW(app->window);
+    GtkWidget *dialog = gtk_file_chooser_dialog_new(
+        "Choose New Tab Background", parent, GTK_FILE_CHOOSER_ACTION_OPEN,
+        "_Cancel", GTK_RESPONSE_CANCEL, "_Open", GTK_RESPONSE_ACCEPT, NULL);
+    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 820, 600);
+    GtkFileFilter *filter = gtk_file_filter_new();
+    gtk_file_filter_set_name(filter, "Images (PNG, JPEG)");
+    gtk_file_filter_add_mime_type(filter, "image/png");
+    gtk_file_filter_add_mime_type(filter, "image/jpeg");
+    gtk_file_filter_add_suffix(filter, "png");
+    gtk_file_filter_add_suffix(filter, "jpg");
+    gtk_file_filter_add_suffix(filter, "jpeg");
+    gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), filter);
+    g_object_unref(filter);
+    g_signal_connect(dialog, "response", G_CALLBACK(on_background_chooser_response), app);
+    gtk_window_present(GTK_WINDOW(dialog));
+}
+
+static void on_background_remove_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    g_free(app->settings->newtab_image);
+    app->settings->newtab_image = g_strdup("");
+    if (app->settings->newtab_bg == NEWTAB_BG_IMAGE) app->settings->newtab_bg = NEWTAB_BG_PLAIN;
+    appearance_update_bg_dropdown(app);
+    appearance_update_image_label(app);
+    settings_save(app->settings);
+    refresh_newtab_pages(app);
+}
+
+static void on_darken_light_pages_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->darken_light_pages = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    refresh_page_styles_all(app);
+}
+
 static void on_adblock_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     (void)spec;
     App *app = data;
@@ -5776,6 +6029,9 @@ static void on_settings_closed(GtkWindow *window, gpointer data) {
     app->settings_window = NULL;
     app->settings_ui = NULL;
     app->adblock_page_box = NULL;
+    app->appearance_bg_dropdown = NULL;
+    app->appearance_color_entry = NULL;
+    app->appearance_image_label = NULL;
 }
 
 static void on_settings_close_clicked(GtkButton *button, gpointer data) {
@@ -6272,6 +6528,143 @@ static GtkWidget *build_privacy_page(SettingsUi *ui) {
     return scroll;
 }
 
+static GtkWidget *build_appearance_page(App *app) {
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
+
+    static const char *theme_names[] = {"System", "Light", "Dark", NULL};
+    GtkWidget *theme = gtk_drop_down_new_from_strings(theme_names);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(theme), (guint)app->settings->theme);
+    g_signal_connect(theme, "notify::selected", G_CALLBACK(on_theme_changed), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Theme", "Follow the desktop, or pick light or dark.", theme));
+
+    static const char *bg_names[] = {"Plain", "Colour", "Gradient", "Mural", "Image", NULL};
+    GtkWidget *bg = gtk_drop_down_new_from_strings(bg_names);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(bg), (guint)app->settings->newtab_bg);
+    g_signal_connect(bg, "notify::selected", G_CALLBACK(on_newtab_bg_changed), app);
+    app->appearance_bg_dropdown = bg;
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("New tab background",
+                                      "What a blank new tab shows behind the field. Presets are drawn in CSS; "
+                                      "an image is copied into the profile.",
+                                      bg));
+
+    GtkWidget *color_control = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    GtkWidget *color_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(color_entry), SETTINGS_DEFAULT_NEWTAB_COLOR);
+    gtk_editable_set_width_chars(GTK_EDITABLE(color_entry), 10);
+    gtk_editable_set_text(GTK_EDITABLE(color_entry),
+                          app->settings->newtab_color ? app->settings->newtab_color
+                                                      : SETTINGS_DEFAULT_NEWTAB_COLOR);
+    g_signal_connect(color_entry, "changed", G_CALLBACK(on_newtab_color_changed), app);
+    app->appearance_color_entry = color_entry;
+    gtk_box_append(GTK_BOX(color_control), color_entry);
+
+    GtkWidget *swatches = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(swatches, "preset-row");
+    gsize color_count = settings_color_preset_count();
+    for (gsize i = 0; i < color_count; i++) {
+        const char *color = settings_color_preset_at(i);
+        if (color == NULL) continue;
+        GtkWidget *btn = gtk_button_new();
+        gtk_widget_add_css_class(btn, "preset-swatch");
+        if (i < G_N_ELEMENTS(COLOR_SWATCH_CLASSES))
+            gtk_widget_add_css_class(btn, COLOR_SWATCH_CLASSES[i]);
+        gtk_widget_set_tooltip_text(btn, color);
+        gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
+        g_object_set_data(G_OBJECT(btn), "color", (gpointer)color);
+        g_signal_connect(btn, "clicked", G_CALLBACK(on_color_preset_clicked), app);
+        if (app->settings->newtab_bg == NEWTAB_BG_COLOR &&
+            g_strcmp0(app->settings->newtab_color, color) == 0)
+            gtk_widget_add_css_class(btn, "active");
+        gtk_box_append(GTK_BOX(swatches), btn);
+    }
+    gtk_box_append(GTK_BOX(color_control), swatches);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Colour", "Enter a hex colour like #1e3a5f, or pick a preset swatch.",
+                                      color_control));
+
+    GtkWidget *gradient_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(gradient_row, "preset-row");
+    gsize gradient_count = settings_gradient_count();
+    for (gsize i = 0; i < gradient_count; i++) {
+        const BackgroundPreset *p = settings_gradient_at(i);
+        if (p == NULL) continue;
+        GtkWidget *btn = gtk_button_new_with_label(p->label);
+        gtk_widget_add_css_class(btn, "preset-swatch");
+        char *cls = g_strdup_printf("preset-gradient-%s", p->id);
+        gtk_widget_add_css_class(btn, cls);
+        g_free(cls);
+        g_object_set_data(G_OBJECT(btn), "preset-id", (gpointer)p->id);
+        g_signal_connect(btn, "clicked", G_CALLBACK(on_gradient_preset_clicked), app);
+        if (app->settings->newtab_bg == NEWTAB_BG_GRADIENT &&
+            g_strcmp0(app->settings->newtab_gradient, p->id) == 0)
+            gtk_widget_add_css_class(btn, "active");
+        gtk_box_append(GTK_BOX(gradient_row), btn);
+    }
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Gradients", "Bundled colour gradients drawn with CSS.", gradient_row));
+
+    GtkWidget *mural_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(mural_row, "preset-row");
+    gsize mural_count = settings_mural_count();
+    for (gsize i = 0; i < mural_count; i++) {
+        const BackgroundPreset *p = settings_mural_at(i);
+        if (p == NULL) continue;
+        GtkWidget *btn = gtk_button_new_with_label(p->label);
+        gtk_widget_add_css_class(btn, "preset-swatch");
+        char *cls = g_strdup_printf("preset-mural-%s", p->id);
+        gtk_widget_add_css_class(btn, cls);
+        g_free(cls);
+        g_object_set_data(G_OBJECT(btn), "preset-id", (gpointer)p->id);
+        g_signal_connect(btn, "clicked", G_CALLBACK(on_mural_preset_clicked), app);
+        if (app->settings->newtab_bg == NEWTAB_BG_MURAL &&
+            g_strcmp0(app->settings->newtab_mural, p->id) == 0)
+            gtk_widget_add_css_class(btn, "active");
+        gtk_box_append(GTK_BOX(mural_row), btn);
+    }
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Murals", "Bundled simple murals drawn in CSS, no image files.", mural_row));
+
+    GtkWidget *image_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *choose = gtk_button_new_with_label("Choose Image…");
+    g_signal_connect(choose, "clicked", G_CALLBACK(on_background_choose_clicked), app);
+    GtkWidget *remove_img = gtk_button_new_with_label("Remove Image");
+    g_signal_connect(remove_img, "clicked", G_CALLBACK(on_background_remove_clicked), app);
+    GtkWidget *image_label = gtk_label_new("");
+    gtk_widget_add_css_class(image_label, "hint");
+    gtk_label_set_ellipsize(GTK_LABEL(image_label), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_widget_set_hexpand(image_label, TRUE);
+    app->appearance_image_label = image_label;
+    gtk_box_append(GTK_BOX(image_row), choose);
+    gtk_box_append(GTK_BOX(image_row), remove_img);
+    gtk_box_append(GTK_BOX(image_row), image_label);
+    appearance_update_image_label(app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Own image",
+                                      "PNG or JPEG from this computer. It is copied into "
+                                      "~/.config/search-linux/backgrounds/ and shown on blank new tabs.",
+                                      image_row));
+
+    GtkWidget *darken = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(darken), app->settings->darken_light_pages);
+    g_signal_connect(darken, "notify::active", G_CALLBACK(on_darken_light_pages_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Darken pages that stay light",
+                                      "Adds a CSS invert filter to web pages while the desktop reports "
+                                      "prefers-color-scheme: light. Off by default; WebKitGTK limits: it "
+                                      "is only a visual filter, can shift colours and fixed elements, does "
+                                      "not reach cross-origin frames, and follows the desktop's colour scheme.",
+                                      darken));
+
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    return scroll;
+}
+
 static GtkWidget *build_general_page(App *app) {
     GtkWidget *scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -6285,12 +6678,6 @@ static GtkWidget *build_general_page(App *app) {
     gtk_drop_down_set_selected(GTK_DROP_DOWN(engine), (guint)app->settings->engine);
     g_signal_connect(engine, "notify::selected", G_CALLBACK(on_engine_changed), app);
     gtk_box_append(GTK_BOX(box), settings_label_row("Search engine", "Where words typed in the field go.", engine));
-
-    static const char *theme_names[] = {"System", "Light", "Dark", NULL};
-    GtkWidget *theme = gtk_drop_down_new_from_strings(theme_names);
-    gtk_drop_down_set_selected(GTK_DROP_DOWN(theme), (guint)app->settings->theme);
-    g_signal_connect(theme, "notify::selected", G_CALLBACK(on_theme_changed), app);
-    gtk_box_append(GTK_BOX(box), settings_label_row("Appearance", "Follow the desktop, or pick light or dark.", theme));
 
     GtkWidget *proxy = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(proxy), "http://host:3128");
@@ -7454,7 +7841,7 @@ static void open_settings(App *app) {
     gtk_window_set_title(GTK_WINDOW(dlg), "Settings");
     gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(app->window));
     gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
-    gtk_window_set_default_size(GTK_WINDOW(dlg), 700, 700);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 760, 800);
     g_signal_connect(dlg, "destroy", G_CALLBACK(on_settings_closed), app);
 
     SettingsUi *ui = g_new0(SettingsUi, 1);
@@ -7475,6 +7862,7 @@ static void open_settings(App *app) {
     gtk_box_append(GTK_BOX(outer), switcher);
 
     gtk_stack_add_titled(GTK_STACK(stack), build_general_page(app), "general", "General");
+    gtk_stack_add_titled(GTK_STACK(stack), build_appearance_page(app), "appearance", "Appearance");
     gtk_stack_add_titled(GTK_STACK(stack), build_bookmarks_page(app), "bookmarks", "Bookmarks");
     gtk_stack_add_titled(GTK_STACK(stack), build_privacy_page(ui), "privacy", "Privacy");
     gtk_stack_add_titled(GTK_STACK(stack), build_adblock_page(app), "adblock", "Ad Blocking");
@@ -7774,15 +8162,43 @@ static void tab_add_private_hide(Tab *tab, const char *host, const char *selecto
     g_ptr_array_add(tab->private_hides, g_strdup(selector));
 }
 
+static gboolean tab_darken_page(Tab *tab, const char *uri) {
+    if (tab == NULL || tab->app == NULL || tab->app->settings == NULL) return FALSE;
+    if (!tab->app->settings->darken_light_pages) return FALSE;
+    if (tab->newtab) return FALSE;
+    if (uri == NULL || uri[0] == '\0') return FALSE;
+    if (g_str_has_prefix(uri, "search://")) return FALSE;
+    return TRUE;
+}
+
+// The hide rules of the page's host, plus the optional darken filter. Kept
+// in one place so the user style sheet and the live <style> always agree.
+static char *tab_page_css(Tab *tab, const char *host, const char *uri) {
+    GString *out = g_string_new(NULL);
+    if (host != NULL && tab != NULL && tab->app != NULL && tab->app->hides != NULL) {
+        char *hide = tab_hides_css(tab, host);
+        if (hide != NULL) {
+            g_string_append(out, hide);
+            g_free(hide);
+        }
+    }
+    if (tab_darken_page(tab, uri)) g_string_append(out, settings_darken_light_pages_css());
+    if (out->len == 0) {
+        g_string_free(out, TRUE);
+        return NULL;
+    }
+    return g_string_free(out, FALSE);
+}
+
 // The saved selectors for the page's host go in before anything is drawn.
 static void apply_hide_rules(Tab *tab) {
-    if (tab->app->hides == NULL) return;
+    if (tab == NULL || tab->view == NULL) return;
     WebKitUserContentManager *manager =
         webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view));
     webkit_user_content_manager_remove_all_style_sheets(manager);
-    char *host = host_of(webkit_web_view_get_uri(WEBKIT_WEB_VIEW(tab->view)));
-    if (host == NULL) return;
-    char *css = tab_hides_css(tab, host);
+    const char *uri = webkit_web_view_get_uri(WEBKIT_WEB_VIEW(tab->view));
+    char *host = (uri != NULL && !tab->newtab) ? host_of(uri) : NULL;
+    char *css = tab_page_css(tab, host, uri);
     g_free(host);
     if (css == NULL) return;
     WebKitUserStyleSheet *sheet = webkit_user_style_sheet_new(
@@ -7793,10 +8209,12 @@ static void apply_hide_rules(Tab *tab) {
 }
 
 static void apply_css_now(Tab *tab) {
-    char *host = host_of(tab_url(tab));
-    if (host == NULL) return;
-    char *css = tab_hides_css(tab, host);
+    if (tab == NULL || tab->view == NULL || tab->newtab) return;
+    const char *uri = tab_url(tab);
+    char *host = host_of(uri);
+    char *css = tab_page_css(tab, host, uri);
     g_free(host);
+    if (css == NULL && uri == NULL) return;
     // An empty sheet takes the rules back out when the last one was removed.
     char *quoted = js_quote(css ? css : "");
     g_free(css);
@@ -7808,6 +8226,21 @@ static void apply_css_now(Tab *tab) {
     g_free(quoted);
     webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), js, -1, NULL, NULL, NULL, NULL, NULL);
     g_free(js);
+}
+
+// Re-applies the hide rules and darken filter to every open tab (used when
+// the setting is switched, so pages already open change at once).
+static void refresh_page_styles_all(App *app) {
+    if (app == NULL || app->spaces == NULL) return;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            if (tab->view == NULL) continue;
+            apply_hide_rules(tab);
+            apply_css_now(tab);
+        }
+    }
 }
 
 // Puts the rules and the live style sheet back in step on every open tab of
@@ -9425,6 +9858,90 @@ static void on_proxy_activate(GtkEntry *entry, gpointer data) {
 
 // ── search:// pages ─────────────────────────────────────────────────────────
 
+// Whether the frame is drawn dark: the chosen theme, or the desktop's own
+// when the theme follows the system.
+static gboolean app_theme_is_dark(App *app) {
+    if (app == NULL || app->settings == NULL) return FALSE;
+    if (app->settings->theme == THEME_DARK) return TRUE;
+    if (app->settings->theme == THEME_LIGHT) return FALSE;
+    gboolean dark = FALSE;
+    GtkSettings *settings = gtk_settings_get_default();
+    if (settings == NULL) return FALSE;
+    g_object_get(settings, "gtk-application-prefer-dark-theme", &dark, NULL);
+    if (!dark) {
+        char *theme_name = NULL;
+        g_object_get(settings, "gtk-theme-name", &theme_name, NULL);
+        if (theme_name && strstr(theme_name, "dark") != NULL) dark = TRUE;
+        g_free(theme_name);
+    }
+    return dark;
+}
+
+// A locally cached background image as a data: URL for the new-tab page.
+// Embedding it avoids giving search:// file access and keeps the page simple.
+static char *file_to_data_uri(const char *path) {
+    if (path == NULL || path[0] == '\0') return NULL;
+    char *lower = g_ascii_strdown(path, -1);
+    const char *mime = NULL;
+    if (g_str_has_suffix(lower, ".png")) mime = "image/png";
+    else if (g_str_has_suffix(lower, ".jpg") || g_str_has_suffix(lower, ".jpeg")) mime = "image/jpeg";
+    else if (g_str_has_suffix(lower, ".webp")) mime = "image/webp";
+    else if (g_str_has_suffix(lower, ".gif")) mime = "image/gif";
+    g_free(lower);
+    if (mime == NULL) return NULL;
+    char *data = NULL;
+    gsize len = 0;
+    if (!g_file_get_contents(path, &data, &len, NULL)) {
+        g_free(data);
+        return NULL;
+    }
+    if (len == 0 || len > 16 * 1024 * 1024) {
+        g_free(data);
+        return NULL;
+    }
+    char *b64 = g_base64_encode((const guchar *)data, len);
+    g_free(data);
+    char *uri = g_strdup_printf("data:%s;base64,%s", mime, b64);
+    g_free(b64);
+    return uri;
+}
+
+static char *newtab_page_html(App *app) {
+    Settings *settings = app->settings;
+    gboolean dark = app_theme_is_dark(app);
+    char *data_uri = NULL;
+    if (settings->newtab_bg == NEWTAB_BG_IMAGE) data_uri = file_to_data_uri(settings->newtab_image);
+    char *bg_css = settings_newtab_css(settings, dark, data_uri);
+    gboolean has_picture = settings->newtab_bg != NEWTAB_BG_PLAIN &&
+                           (settings->newtab_bg != NEWTAB_BG_IMAGE || data_uri != NULL);
+    g_free(data_uri);
+    const char *fg = dark ? "#ededed" : "#171717";
+    GString *html = g_string_new(NULL);
+    g_string_append(html,
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+                    "<meta name=\"color-scheme\" content=\"light dark\">"
+                    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                    "<title>New Tab</title><style>"
+                    "html,body{height:100%;margin:0;padding:0;}"
+                    "body{font-family:-apple-system,\"Segoe UI\",Cantarell,sans-serif;");
+    g_string_append_printf(html, "color:%s;%s}", fg, bg_css);
+    g_free(bg_css);
+    if (has_picture) {
+        g_string_append(html,
+                        "body::before{content:\"\";position:fixed;inset:0;pointer-events:none;"
+                        "background:linear-gradient(180deg,rgba(0,0,0,.20) 0%,rgba(0,0,0,.38) 100%);}");
+    }
+    g_string_append(html,
+                    ".newtab-meta{position:fixed;left:0;right:0;bottom:14px;display:flex;"
+                    "justify-content:center;pointer-events:none;}"
+                    ".newtab-mark{font-size:11px;font-weight:600;letter-spacing:.08em;"
+                    "text-transform:uppercase;color:#ffffff;background:rgba(0,0,0,.48);"
+                    "padding:5px 11px;border-radius:999px;border:1px solid rgba(255,255,255,.16);}"
+                    "</style></head><body><div class=\"newtab-meta\">"
+                    "<div class=\"newtab-mark\">Search</div></div></body></html>");
+    return g_string_free(html, FALSE);
+}
+
 static void on_uri_scheme(WebKitURISchemeRequest *request, gpointer data) {
     App *app = data;
     const char *uri = webkit_uri_scheme_request_get_uri(request);
@@ -9433,6 +9950,16 @@ static void on_uri_scheme(WebKitURISchemeRequest *request, gpointer data) {
     if (page == NULL || page[0] == '\0') {
         const char *path = parsed ? g_uri_get_path(parsed) : NULL;
         page = (path && path[0]) ? (path[0] == '/' ? path + 1 : path) : "about";
+    }
+
+    if (g_strcmp0(page, "newtab") == 0) {
+        char *html = newtab_page_html(app);
+        gsize len = strlen(html);
+        GInputStream *stream = g_memory_input_stream_new_from_data(html, (gssize)len, g_free);
+        webkit_uri_scheme_request_finish(request, stream, (gint64)len, "text/html");
+        g_object_unref(stream);
+        if (parsed) g_uri_unref(parsed);
+        return;
     }
 
     GPtrArray *rows = NULL;
@@ -10206,26 +10733,25 @@ static gboolean on_key_released(GtkEventControllerKey *controller, guint keyval,
 
 // ── the frame ───────────────────────────────────────────────────────────────
 
-// Light, dark or the desktop's own: the same greys Design.swift uses.
-static void apply_theme(App *app) {
-    gboolean dark = FALSE;
-    if (app->settings->theme == THEME_DARK) {
-        dark = TRUE;
-    } else if (app->settings->theme == THEME_LIGHT) {
-        dark = FALSE;
-    } else {
-        GtkSettings *settings = gtk_settings_get_default();
-        g_object_get(settings, "gtk-application-prefer-dark-theme", &dark, NULL);
-        if (!dark) {
-            char *theme_name = NULL;
-            g_object_get(settings, "gtk-theme-name", &theme_name, NULL);
-            if (theme_name && strstr(theme_name, "dark") != NULL) dark = TRUE;
-            g_free(theme_name);
+static void refresh_newtab_pages(App *app) {
+    if (app == NULL || app->spaces == NULL) return;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            if (!tab->newtab || tab->view == NULL) continue;
+            webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), "search://newtab");
         }
     }
+}
+
+// Light, dark or the desktop's own: the same greys Design.swift uses.
+static void apply_theme(App *app) {
+    gboolean dark = app_theme_is_dark(app);
     gtk_widget_remove_css_class(app->window, "light");
     gtk_widget_remove_css_class(app->window, "dark");
     gtk_widget_add_css_class(app->window, dark ? "dark" : "light");
+    refresh_newtab_pages(app);
     menu_refresh(app);
 }
 
@@ -10245,6 +10771,7 @@ static void open_startup_urls(App *app) {
         Tab *tab = app->active;
         const char *current = tab ? tab_url(tab) : NULL;
         if (tab && current == NULL) {
+            tab->newtab = FALSE;
             hide_entry(app);
             webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), url);
         } else {
