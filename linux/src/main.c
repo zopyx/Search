@@ -86,6 +86,8 @@ typedef struct {
     GtkWidget *line;        // horizontal box inside that row
     GtkWidget *title;       // GtkLabel in that row
     GtkWidget *close_button; // ✕ in that row
+    GtkWidget *icon_close_button; // ✕ shown over an icons-only tile after a hover
+    guint icon_close_timeout; // delay before the icons-only ✕ appears
     GtkWidget *favicon;     // GtkStack: "letter" or "icon"
     GtkWidget *favicon_img; // GtkImage
     GtkWidget *letter;      // GtkLabel
@@ -1452,6 +1454,10 @@ static void tab_free_memory_state(Tab *tab) {
         g_source_remove(tab->peek_source);
         tab->peek_source = 0;
     }
+    if (tab->icon_close_timeout) {
+        g_source_remove(tab->icon_close_timeout);
+        tab->icon_close_timeout = 0;
+    }
     if (tab->peek_pop != NULL && gtk_widget_get_parent(tab->peek_pop) != NULL)
         gtk_widget_unparent(tab->peek_pop);
     tab->peek_pop = NULL;
@@ -2246,6 +2252,17 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     g_free(close_acc);
     g_signal_connect(close, "clicked", G_CALLBACK(on_close_clicked), tab);
     tab->close_button = close;
+    gtk_widget_add_css_class(line, "tab-line");
+    GtkWidget *icon_close = gtk_button_new_with_label("\xe2\x9c\x95"); // ✕ over an icons-only tile
+    gtk_widget_add_css_class(icon_close, "tab-icon-close");
+    gtk_widget_set_focusable(icon_close, FALSE);
+    gtk_widget_set_tooltip_text(icon_close, "Close tab");
+    gtk_widget_set_halign(icon_close, GTK_ALIGN_START);
+    gtk_widget_set_valign(icon_close, GTK_ALIGN_START);
+    gtk_widget_set_opacity(icon_close, 0.0);
+    gtk_widget_set_can_target(icon_close, FALSE);
+    g_signal_connect(icon_close, "clicked", G_CALLBACK(on_close_clicked), tab);
+    tab->icon_close_button = icon_close;
     gtk_box_append(GTK_BOX(line), tab->favicon);
     if (is_private) {
         // A visible mark on a tab that keeps nothing, besides its accent.
@@ -2268,7 +2285,10 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     gtk_widget_set_visible(tab->unread_badge, FALSE);
     gtk_box_append(GTK_BOX(line), tab->unread_badge);
     gtk_box_append(GTK_BOX(line), close);
-    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(tab->row), line);
+    GtkWidget *row_overlay = gtk_overlay_new();
+    gtk_overlay_set_child(GTK_OVERLAY(row_overlay), line);
+    gtk_overlay_add_overlay(GTK_OVERLAY(row_overlay), icon_close);
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(tab->row), row_overlay);
     {
         char *row_label = g_strdup_printf("Tab: %s", shown_title);
         widget_set_accessible_label(tab->row, row_label);
@@ -2695,6 +2715,14 @@ static void peek_hide(Tab *tab) {
         g_source_remove(tab->peek_source);
         tab->peek_source = 0;
     }
+    if (tab->icon_close_timeout) {
+        g_source_remove(tab->icon_close_timeout);
+        tab->icon_close_timeout = 0;
+    }
+    if (tab->icon_close_button != NULL) {
+        gtk_widget_set_opacity(tab->icon_close_button, 0.0);
+        gtk_widget_set_can_target(tab->icon_close_button, FALSE);
+    }
     tab->peek_token++;
     if (tab->peek_pop != NULL) gtk_popover_popdown(GTK_POPOVER(tab->peek_pop));
 }
@@ -2823,18 +2851,48 @@ static gboolean on_peek_timeout(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+static gboolean on_icon_close_timeout(gpointer data) {
+    Tab *tab = data;
+    tab->icon_close_timeout = 0;
+    if (tab->app == NULL || tab->app->settings == NULL || !tab->app->settings->sidebar_icons_only)
+        return G_SOURCE_REMOVE;
+    if (tab->row == NULL || !gtk_widget_get_mapped(tab->row)) return G_SOURCE_REMOVE;
+    if (tab->icon_close_button != NULL) {
+        gtk_widget_set_opacity(tab->icon_close_button, 1.0);
+        gtk_widget_set_can_target(tab->icon_close_button, TRUE);
+    }
+    return G_SOURCE_REMOVE;
+}
+
 static void on_row_hover_enter(GtkEventControllerMotion *controller, double x, double y, gpointer data) {
     (void)controller;
     (void)x;
     (void)y;
     Tab *tab = data;
+    if (tab->app != NULL && tab->app->settings != NULL && tab->app->settings->sidebar_icons_only &&
+        tab->icon_close_button != NULL && tab->icon_close_timeout == 0) {
+        tab->icon_close_timeout = g_timeout_add(500, on_icon_close_timeout, tab);
+    }
     if (tab->peek_source) return;
-    tab->peek_source = g_timeout_add(450, on_peek_timeout, tab);
+    // In the icon strip the hover × appears at 500 ms; keep the peek from
+    // popping under the pointer and swallowing the reveal before that.
+    guint peek_delay = (tab->app != NULL && tab->app->settings != NULL &&
+                        tab->app->settings->sidebar_icons_only) ? 1200 : 450;
+    tab->peek_source = g_timeout_add(peek_delay, on_peek_timeout, tab);
 }
 
 static void on_row_hover_leave(GtkEventControllerMotion *controller, gpointer data) {
     (void)controller;
-    peek_hide(data);
+    Tab *tab = data;
+    if (tab->icon_close_timeout) {
+        g_source_remove(tab->icon_close_timeout);
+        tab->icon_close_timeout = 0;
+    }
+    if (tab->icon_close_button != NULL) {
+        gtk_widget_set_opacity(tab->icon_close_button, 0.0);
+        gtk_widget_set_can_target(tab->icon_close_button, FALSE);
+    }
+    peek_hide(tab);
 }
 
 static void open_link_tab(App *app, Tab *from, const char *uri, gboolean is_private, gboolean split) {
@@ -14085,11 +14143,13 @@ static void tab_add_private_hide(Tab *tab, const char *host, const char *selecto
 
 static gboolean tab_darken_page(Tab *tab, const char *uri) {
     if (tab == NULL || tab->app == NULL || tab->app->settings == NULL) return FALSE;
-    if (!tab->app->settings->darken_light_pages) return FALSE;
     if (tab->newtab) return FALSE;
     if (uri == NULL || uri[0] == '\0') return FALSE;
     if (g_str_has_prefix(uri, "search://")) return FALSE;
-    return TRUE;
+    char *host = host_of(uri);
+    gboolean darken = sites_darken(tab->app->sites, host, tab->app->settings->darken_light_pages);
+    g_free(host);
+    return darken;
 }
 
 // The hide rules of the page's host, plus the optional darken filter. Kept
@@ -14331,6 +14391,7 @@ typedef struct {
     char *host;
     GtkWidget *window;
     GtkWidget *adblock_switch;
+    GtkWidget *darken_switch;
     GtkWidget *perm_state[SITE_PERMISSION_COUNT];
     GtkWidget *perm_reset[SITE_PERMISSION_COUNT];
     GtkWidget *hidden_heading;
@@ -14391,6 +14452,14 @@ static void on_site_adblock_changed(GObject *sw, GParamSpec *spec, gpointer data
     gboolean active = gtk_switch_get_active(GTK_SWITCH(sw));
     sites_set_adblock(ui->app->sites, ui->host, active);
     apply_adblock_to_host(ui->app, ui->host, TRUE);
+}
+
+static void on_site_darken_changed(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    SiteCardUi *ui = data;
+    if (ui->updating) return;
+    sites_set_darken(ui->app->sites, ui->host, gtk_switch_get_active(GTK_SWITCH(sw)));
+    refresh_page_styles_all(ui->app);
 }
 
 static void site_card_save_selector(SiteCardUi *ui, const char *old_selector, const char *text) {
@@ -14644,6 +14713,23 @@ static void open_site_card(App *app, const char *host) {
     gtk_box_append(GTK_BOX(ads_row), ui->adblock_switch);
     gtk_box_append(GTK_BOX(box), ads_row);
     gtk_box_append(GTK_BOX(box), site_card_hint("Off disables the tracker filter for this host only."));
+
+    // Appearance, per site.
+    gtk_box_append(GTK_BOX(box), site_card_section("Appearance"));
+    GtkWidget *dark_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    GtkWidget *dark_label = gtk_label_new("Darken this site's light pages");
+    gtk_label_set_xalign(GTK_LABEL(dark_label), 0.0f);
+    gtk_widget_set_hexpand(dark_label, TRUE);
+    ui->darken_switch = gtk_switch_new();
+    ui->updating = TRUE;
+    gtk_switch_set_active(GTK_SWITCH(ui->darken_switch),
+                          sites_darken(app->sites, host, app->settings->darken_light_pages));
+    ui->updating = FALSE;
+    g_signal_connect(ui->darken_switch, "notify::active", G_CALLBACK(on_site_darken_changed), ui);
+    gtk_box_append(GTK_BOX(dark_row), dark_label);
+    gtk_box_append(GTK_BOX(dark_row), ui->darken_switch);
+    gtk_box_append(GTK_BOX(box), dark_row);
+    gtk_box_append(GTK_BOX(box), site_card_hint("Overrides Settings \xe2\x80\xba Appearance \xe2\x80\xba Darken light pages for this host only, and switches off again on the same switch."));
 
     // Permissions.
     gtk_box_append(GTK_BOX(box), site_card_section("Permissions"));
@@ -19761,6 +19847,14 @@ static void apply_layout(App *app) {
             tab_sync_title_label(tab);
             if (tab->title != NULL) gtk_widget_set_visible(tab->title, !icons);
             if (tab->close_button != NULL) gtk_widget_set_visible(tab->close_button, !icons);
+            if (tab->icon_close_button != NULL && !icons) {
+                gtk_widget_set_opacity(tab->icon_close_button, 0.0);
+                gtk_widget_set_can_target(tab->icon_close_button, FALSE);
+            }
+            if (tab->icon_close_timeout && !icons) {
+                g_source_remove(tab->icon_close_timeout);
+                tab->icon_close_timeout = 0;
+            }
             if (tab->private_badge != NULL) gtk_widget_set_visible(tab->private_badge, !icons);
             if (tab->line != NULL)
                 gtk_widget_set_halign(tab->line, icons ? GTK_ALIGN_CENTER : GTK_ALIGN_FILL);

@@ -20,6 +20,7 @@ static SiteEntry *site_entry_new(const char *host) {
     e->host = g_strdup(host);
     for (guint i = 0; i < SITE_PERMISSION_COUNT; i++) e->permissions[i] = SITE_DECISION_ASK;
     e->adblock = TRUE;
+    e->darken = FALSE;
     return e;
 }
 
@@ -27,10 +28,12 @@ static void entry_clear(SiteEntry *e) {
     for (guint i = 0; i < SITE_PERMISSION_COUNT; i++) e->permissions[i] = SITE_DECISION_ASK;
     e->has_adblock = FALSE;
     e->adblock = TRUE;
+    e->has_darken = FALSE;
+    e->darken = FALSE;
 }
 
 static gboolean entry_empty(const SiteEntry *e) {
-    if (e->has_adblock) return FALSE;
+    if (e->has_adblock || e->has_darken) return FALSE;
     for (guint i = 0; i < SITE_PERMISSION_COUNT; i++) {
         if (e->permissions[i] != SITE_DECISION_ASK) return FALSE;
     }
@@ -62,6 +65,7 @@ static void save(Sites *sites) {
                                   sites_decision_name(e->permissions[p]));
         }
         if (e->has_adblock) g_key_file_set_boolean(file, group, "adblock", e->adblock);
+        if (e->has_darken) g_key_file_set_boolean(file, group, "darken", e->darken);
         g_free(group);
     }
     char *data = g_key_file_to_data(file, NULL, NULL);
@@ -144,6 +148,14 @@ Sites *sites_open(const char *path) {
                 } else {
                     g_error_free(e2);
                 }
+                GError *e3 = NULL;
+                gboolean darken = g_key_file_get_boolean(file, group, "darken", &e3);
+                if (e3 == NULL) {
+                    e->has_darken = TRUE;
+                    e->darken = darken;
+                } else {
+                    g_error_free(e3);
+                }
                 if (entry_empty(e)) {
                     g_ptr_array_remove(sites->entries, e);
                 }
@@ -222,6 +234,39 @@ void sites_reset_adblock(Sites *sites, const char *host) {
     save(sites);
 }
 
+gboolean sites_darken(const Sites *sites, const char *host, gboolean global_on) {
+    if (sites == NULL || host == NULL || host[0] == '\0') return global_on;
+    SiteEntry *e = entry_find(sites, host, FALSE);
+    if (e == NULL || !e->has_darken) return global_on;
+    return e->darken;
+}
+
+void sites_set_darken(Sites *sites, const char *host, gboolean enabled) {
+    if (sites == NULL || host == NULL || host[0] == '\0') return;
+    SiteEntry *e = entry_find(sites, host, TRUE);
+    e->has_darken = TRUE;
+    e->darken = enabled;
+    save(sites);
+}
+
+void sites_reset_darken(Sites *sites, const char *host) {
+    if (sites == NULL || host == NULL || host[0] == '\0') return;
+    SiteEntry *e = entry_find(sites, host, FALSE);
+    if (e == NULL) return;
+    e->has_darken = FALSE;
+    e->darken = FALSE;
+    if (entry_empty(e)) g_ptr_array_remove(sites->entries, e);
+    save(sites);
+}
+
+gboolean sites_darken_overridden(const Sites *sites, const char *host, gboolean *enabled) {
+    if (sites == NULL || host == NULL || host[0] == '\0') return FALSE;
+    SiteEntry *e = entry_find(sites, host, FALSE);
+    if (e == NULL || !e->has_darken) return FALSE;
+    if (enabled) *enabled = e->darken;
+    return TRUE;
+}
+
 gboolean sites_adblock_overridden(const Sites *sites, const char *host, gboolean *enabled) {
     if (sites == NULL || host == NULL || host[0] == '\0') return FALSE;
     SiteEntry *e = entry_find(sites, host, FALSE);
@@ -258,6 +303,8 @@ GPtrArray *sites_entries(const Sites *sites) {
         for (guint p = 0; p < SITE_PERMISSION_COUNT; p++) copy->permissions[p] = src->permissions[p];
         copy->has_adblock = src->has_adblock;
         copy->adblock = src->adblock;
+        copy->has_darken = src->has_darken;
+        copy->darken = src->darken;
         g_ptr_array_add(out, copy);
     }
     g_ptr_array_sort(out, entry_compare);

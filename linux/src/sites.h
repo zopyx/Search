@@ -24,6 +24,8 @@ typedef struct {
     SiteDecision permissions[SITE_PERMISSION_COUNT];
     gboolean adblock;      // only meaningful when has_adblock is TRUE
     gboolean has_adblock;  // an explicit per-site override is stored
+    gboolean darken;       // only meaningful when has_darken is TRUE
+    gboolean has_darken;   // an explicit dark-mode override is stored
 } SiteEntry;
 
 typedef struct Sites Sites;
@@ -47,6 +49,13 @@ gboolean sites_adblock(const Sites *sites, const char *host, gboolean global_on)
 void sites_set_adblock(Sites *sites, const char *host, gboolean enabled);
 void sites_reset_adblock(Sites *sites, const char *host);
 gboolean sites_adblock_overridden(const Sites *sites, const char *host, gboolean *enabled);
+
+// Effective dark-page filter for a host. A stored per-site override wins over
+// the global setting; without one the global setting is used.
+gboolean sites_darken(const Sites *sites, const char *host, gboolean global_on);
+void sites_set_darken(Sites *sites, const char *host, gboolean enabled);
+void sites_reset_darken(Sites *sites, const char *host);
+gboolean sites_darken_overridden(const Sites *sites, const char *host, gboolean *enabled);
 
 // Clears every stored setting for the host (used by Settings › Site permissions).
 void sites_reset_host(Sites *sites, const char *host);

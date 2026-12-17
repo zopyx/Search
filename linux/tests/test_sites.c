@@ -61,6 +61,18 @@ int main(void) {
     sites_set_adblock(sites, "heise.de", TRUE);
     EXPECT(sites_adblock(sites, "heise.de", FALSE) == TRUE, "site keeps blocking when global off");
 
+    // Per-site dark-page overrides the global setting both ways.
+    EXPECT(sites_darken(sites, "example.com", TRUE) == TRUE, "dark follows global on");
+    EXPECT(sites_darken(sites, "example.com", FALSE) == FALSE, "dark follows global off");
+    sites_set_darken(sites, "example.com", TRUE);
+    EXPECT(sites_darken(sites, "example.com", FALSE) == TRUE, "site forces dark on");
+    sites_set_darken(sites, "heise.de", FALSE);
+    EXPECT(sites_darken(sites, "heise.de", TRUE) == FALSE, "site forces dark off");
+    gboolean dark_on = FALSE;
+    EXPECT(sites_darken_overridden(sites, "example.com", &dark_on) && dark_on == TRUE,
+           "dark override reported");
+    EXPECT(!sites_darken_overridden(sites, "other.test", &dark_on), "no dark override elsewhere");
+
     // Saved and read back.
     sites_free(sites);
     Sites *again = sites_open(path);
@@ -70,6 +82,8 @@ int main(void) {
            "notification persisted");
     EXPECT(sites_adblock(again, "example.com", TRUE) == FALSE, "adblock off persisted");
     EXPECT(sites_adblock(again, "heise.de", TRUE) == TRUE, "adblock on persisted");
+    EXPECT(sites_darken(again, "example.com", FALSE) == TRUE, "dark on persisted");
+    EXPECT(sites_darken(again, "heise.de", TRUE) == FALSE, "dark off persisted");
     GPtrArray *entries = sites_entries(again);
     EXPECT(entries->len == 2, "two hosts listed");
     if (entries->len == 2) {
@@ -77,6 +91,7 @@ int main(void) {
         SiteEntry *second = g_ptr_array_index(entries, 1);
         EXPECT(strcmp(first->host, "example.com") == 0, "entries sorted");
         EXPECT(first->has_adblock && !first->adblock, "entry carries adblock");
+        EXPECT(first->has_darken && first->darken, "entry carries dark mode");
         EXPECT(second->permissions[SITE_PERMISSION_NOTIFICATION] == SITE_DECISION_ALLOW,
                "entry carries permission");
     }
@@ -88,6 +103,7 @@ int main(void) {
            "permissions reset");
     EXPECT(sites_has_exceptions(again, "example.com"), "adblock override keeps the host");
     sites_reset_adblock(again, "example.com");
+    sites_reset_darken(again, "example.com");
     EXPECT(!sites_has_exceptions(again, "example.com"), "host dropped when empty");
     sites_reset_host(again, "heise.de");
     EXPECT(!sites_has_exceptions(again, "heise.de"), "reset host removes it");

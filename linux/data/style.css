@@ -70,7 +70,14 @@
 
 .tabs, .tabs row { background-color: transparent; }
 row.tab-row { padding: 0; margin: 1px 7px; border-radius: 6px; min-height: 28px; }
-row.tab-row > box { padding: 0 7px 0 9px; }
+row.tab-row .tab-line { padding: 0 7px 0 9px; }
+.tab-icon-close {
+  min-width: 16px; min-height: 16px; padding: 0; margin: 2px 0 0 2px;
+  border: none; box-shadow: none; border-radius: 50%;
+  font-size: 9px; font-weight: 700;
+  background: rgba(0, 0, 0, 0.62); background-image: none; color: #ffffff;
+}
+.tab-icon-close:hover { background: #d93025; background-image: none; }
 .tab-favicon { min-width: 16px; min-height: 16px; }
 .tab-letter { font-size: 11px; font-weight: 600; }
 .light .tab-letter { color: #8c8c8c; }
@@ -609,7 +616,7 @@ row.tab-group > box { padding: 0 8px; }
 .sidebar.icons-only .pins { padding: 2px 4px; }
 .sidebar.icons-only .pin { min-width: 24px; min-height: 24px; }
 .sidebar.icons-only row.tab-row { margin: 1px 4px; min-height: 30px; }
-.sidebar.icons-only row.tab-row > box { padding: 0 4px; }
+.sidebar.icons-only row.tab-row .tab-line { padding: 0 4px; }
 .sidebar.icons-only .newtab,
 .sidebar.icons-only .downloads-button { padding: 6px 0; margin: 2px 4px; font-size: 13px; }
 
@@ -719,7 +726,7 @@ row.tab-group > box { padding: 0 8px; }
 .dark .high-contrast-tabs .adblock-source,
 .dark .high-contrast-tabs .adblock-status { color: #f0f0f0; opacity: 1; }
 .roomy-tabs row.tab-row { min-height: 38px; margin: 2px 7px; }
-.roomy-tabs row.tab-row > box { padding: 0 10px 0 12px; }
+.roomy-tabs row.tab-row .tab-line { padding: 0 10px 0 12px; }
 .roomy-tabs .tab-title { font-size: 14px; }
 .roomy-tabs .top-tabs-bar { padding: 6px 8px; }
 .roomy-tabs .top-tab-title { min-height: 36px; padding: 8px 6px 8px 12px; font-size: 14px; }

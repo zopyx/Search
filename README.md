@@ -36,7 +36,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Peek / hover tab previews | ✅ | ✅ | Delayed WebKit snapshot popover on tab rows (pins: tooltip/folder only) |
 | Unread badges, tab offers | ✅ | 🟡 | Unread dot/count implemented; tab offers not ported |
 | Pinned folders / live folders | ✅ | ✅ | Named pin folders, collapsible headers, Keep Awake persisted |
-| Sidebar layouts / tabs across the top / icons only | ✅ | ✅ | Layout sidebar/top, compact icons-only strip, configurable buttons; top layout hides sidebar |
+| Sidebar layouts / tabs across the top / icons only | ✅ | ✅ | Layout sidebar/top, compact icons-only strip (hover-× on every tile after 0.5 s), configurable buttons; top layout hides sidebar |
 | What's playing | ✅ | ✅ | JS media bridge: Play/Pause/Mute/go to tab in sidebar foot |
 | Bookmarks bar + folders + manager | ✅ | ✅ | Bar (titles/icons), folders, context menus, manager, HTML/INI export/import; ordering via ↑/↓ (no drag) |
 | Bookmarks import from browsers | ✅ Chrome/Arc/Firefox/Zen/Safari etc. | 🟡 | Netscape HTML + folders; broader formats in import card |
@@ -49,7 +49,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Passkeys / WebAuthn | ✅ Apple Passwords | ❌ | WebKitGTK 2.54.5 has no public WebAuthn API (`ENABLE_WEB_AUTHN=OFF`); documented |
 | Verification codes / one-time codes | ✅ Messages codes | 🟡 | Clipboard OTP offer (click to fill); no Messages integration on Linux |
 | Autofill addresses / payment cards | ✅ | ✅ | Keyring storage, field detection, click-only suggestion bar, Settings › Autofill; no capture prompt yet |
-| Forms hardening / secure input | ✅ SecureInput/Vault | 🟡 | Passwords in keyring; history/session plain files (at-rest encryption pending) |
+| Forms hardening / secure input | ✅ SecureInput/Vault | 🟡 | AES-256-GCM (libnettle) at-rest option for history/session/closed tabs with keyring key, 0600/0700 hardening, Settings › Security, password-field hardening; bookmarks/settings stay plaintext mode 0600, no OS secure-input equivalent |
 | Privacy: clear browsing data | ✅ | ✅ | History/cache/cookies/site data/downloads, time ranges, confirmation |
 | Popup blocker | ✅ | ✅ | Toggle + “Popup blocked” bar with show blocked popups |
 | Custom filters / filter lists | ✅ EasyList/uBlock style + updates | ✅ | ABP subset parser → WebKit content rules; local/URL lists, pause per site, diagnostics |
@@ -60,30 +60,30 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Page outline / find rail / scroll memory / wheel zoom / autoscroll | ✅ | ✅ | Outline panel Ctrl+Shift+O, find count+rail, per-tab scroll memory (live tabs), Ctrl+Wheel zoom, AutoScroll |
 | Translate page | ✅ Apple Translation framework | ✅ | Google Translate endpoint (configurable), “Translate to…”, in-place text nodes, Show Original, cache |
 | DevTools / Web Inspector | ✅ | ✅ | Developer extras, View/context Inspect Element everywhere, Ctrl+Shift+I/J/C, Developer Mode; no Chrome color skin |
-| AI / Agent / MCP / Scripting | ✅ local AI engine, page questions, MCP | ❌ | In progress (`wt3/ai-agent`); OpenAI-compatible panel slice planned |
-| Picture-in-Picture / media keys | ✅ always-on-top video window | ❌ | In progress (`wt3/pip-video`); no floating PiP yet |
-| Chrome extensions | ✅ WebKit extension engine + shims | ❌ | In progress (`wt3/extensions`); WebKitGTK has no public WebExtensions engine — documented |
+| AI / Agent / MCP / Scripting | ✅ local AI engine, page questions, MCP | 🟡 | Opt-in OpenAI-compatible AI panel (Summarize/Ask/Draft, SSE), Settings › AI + keyring, local `linux/search-mcp` stdio server; macOS llama.cpp engine, agent.sock/AgentControl and scripting API not ported |
+| Picture-in-Picture / media keys | ✅ always-on-top video window | ✅ | Float window with live frames, Play/Pause/Mute/Seek, MPRIS media keys, HTML5 video fullscreen in-window; Wayland always-on-top limited to transient parent |
+| Chrome extensions | ✅ WebKit extension engine + shims | 🟡 | Lightweight loader: unpacked + CRX2/CRX3 containers, MV2/MV3 subset, `chrome.*` shim, content scripts, popup/options, one-shot native messaging; no real WebKit engine/service workers, CRX signatures not cryptographically verified |
 | Profiles | ✅ | ✅ | Profile switcher, separate config/data/keyring namespace |
 | Multiple windows | ✅ | ✅ | Ctrl+N / Ctrl+Shift+W, shared profile stores; geometry restore absent |
 | Spaces extras (colours, gradients, export) | ✅ | ✅ | Space Settings colour/gradient/icon, Spaces export/import JSON |
 | Themes / new-tab background | ✅ murals, sticker packs, gradients, own image | ✅ | Colour/gradient/mural CSS presets, own image (copied to config), `search://newtab`; sticker packs not ported |
-| Darken light pages | ✅ | 🟡 | CSS filter setting; WebKitGTK limits (cross-origin frames, fixed elements) |
+| Darken light pages | ✅ per-site toggle | ✅ | Global setting plus per-site override in Site Settings (both ways); CSS filter limits (cross-origin frames, fixed elements) |
 | Settings: multi-page, search, transfer, reset | ✅ ~40 sections | ✅ | Sidebar pages, live search, export/import settings+shortcuts, reset; some Mac-only sections absent |
 | Omnibox commands / keywords / clean links | ✅ | ✅ | `@keyword` searches, `priv tab`, `hide el`, fuzzy, email typo, CleanLink open/copy, IDN; Go-to-Selection absent |
 | Local files: Markdown preview/editor | ✅ local + remote | ✅ | Safe Markdown renderer, Edit/Ctrl+S save, remote fetch/reload |
 | Text viewer / archives / PDF | ✅ | ✅ | Encoding detection, ZIP/TAR list + safe extract, PDF via WebKit; no ZIP64/encrypted ZIP |
-| Import / export / welcome / what's new | ✅ all browsers + passwords + extensions | 🟡 | Bookmarks HTML + CSV passwords exist; broader import/export/welcome in progress (`wt3/import-export`) |
-| Auto-updater / About / relaunch | ✅ signed Office Commun updates | 🟡 | Version/About exists; GitHub release check/banner/relaunch in progress (`wt3/updater`) |
-| HTTP auth / proxy auth / client certificates | ✅ | 🟡 | In progress (`wt3/http-auth`); Basic/Digest dialog + keyring planned |
-| DNS retry / captive portal | ✅ | ❌ | In progress with `wt3/http-auth` |
-| Fullscreen / motion / scrollbar / transparency polish | ✅ | 🟡 | F11 exists; reduced motion/scrollbars/glass/pointer lock/screenshot in progress (`wt3/ui-polish`) |
-| Default browser / `.desktop` / desktop notifications / single instance | ✅ system integration | ❌ | In progress (`wt3/linux-integration`); CLI URLs and launcher work today |
-| Accessibility / high contrast / i18n / TidyTitles | ✅ | 🟡 | Light/dark themes + settings; accessibility page, TidyTitles, a11y audit in progress (`wt3/a11y`) |
+| Import / export / welcome / what's new | ✅ all browsers + passwords + extensions | ✅ | Import dialog (Netscape, Chrome/Edge/Brave JSON, Firefox JSON, Safari XML plist, Chrome History/Firefox places SQLite, password CSV, spaces/settings), Export menu incl. Folder, Welcome/What's New; no Safari binary plist/history, password keychain extraction or open-tab/extension import |
+| Auto-updater / About / relaunch | ✅ signed Office Commun updates | ✅ | Version 0.0.1 in About, GitHub Releases check/banner, SHA-256 verified tarball download, Relaunch, Settings › Updates; manual install, no signature policy, `releases/latest` only |
+| HTTP auth / proxy auth / client certificates | ✅ | ✅ | Basic/Digest/Proxy auth dialog + libsecret remember, PEM/PKCS#12 client certs + PIN; cert choice session-only, no keyring enumeration |
+| DNS retry / captive portal | ✅ | ✅ | Friendly error page + native Retry, DNS retries 1/3/8 s, captive-portal probe + banner/Open Login Page; always on after failed loads |
+| Fullscreen / motion / scrollbar / transparency polish | ✅ | ✅ | F11/Esc fullscreen + sidebar hide, reduce motion, scrollbar system/overlay/hidden, glass CSS when composited, pointer lock, screenshot to Downloads + notification; no backdrop blur/desktop screenshot watcher |
+| Default browser / `.desktop` / desktop notifications / single instance | ✅ system integration | ✅ | `search.desktop` + installer/`make install-desktop`, xdg-mime/xdg-settings, Settings › Integration, GApplication single instance + URL forwarding, download notifications; mailto/webmail handler only documented |
+| Accessibility / high contrast / i18n / TidyTitles | ✅ | 🟡 | Settings › Accessibility (contrast, larger tabs, reduced motion, focus rings, TidyTitles), accessible labels/focus; i18n scaffolding + German catalogue only for Settings frame/Accessibility, rest English |
 | iCloud sync | ✅ | ➖ | No Linux counterpart; folder-sync alternative documented in integration card |
 | Handoff / Messages codes / Apple Passwords / Safari apps / AppleScript automation | ✅ | ➖ | macOS-only services; documented as unavailable on Linux |
 | App Store / notarized auto-update | ✅ | ➖ | No Linux counterpart; GitHub Releases tarball instead |
 
-_Tracked as 33 cards on the local Kanban board `search-linux-parity`; status is checked in as features are ported._
+_Tracked as 33 cards on the local Kanban board `search-linux-parity`; all 33 cards are implemented, remaining gaps are noted per row._
 
 ---
 
