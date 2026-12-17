@@ -12,6 +12,7 @@
 #include "secrets.h"
 #include "internal.h"
 #include "zoom.h"
+#include "menu.h"
 
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
@@ -102,6 +103,12 @@ struct App {
     GtkApplication *gapp;
     GtkWidget *window;
     GtkWidget *root;
+    GtkWidget *sidebar;
+    GtkWidget *menu_button;       // ☰ in the sidebar
+    GtkWidget *menu_button_float; // ☰ over the page while the sidebar is hidden
+    GtkWidget *shortcuts_window;
+    gboolean menu_ready;
+    gboolean alt_alone;
     GtkWidget *spaces_box;
     GtkWidget *pins_box;
     GtkListBox *list;
@@ -215,6 +222,14 @@ static void rename_space_dialog(App *app, Space *space);
 static void on_add_space_clicked(GtkButton *button, gpointer data);
 static void pin_remove(App *app, const char *url);
 static gboolean pin_contains(App *app, const char *url);
+static void menu_refresh(App *app);
+static void menu_toggle(App *app);
+static void menu_apply_sidebar(App *app);
+static void open_shortcuts(App *app);
+static void separate_split(App *app, Tab *tab);
+static void cycle_tab(App *app, int delta);
+static void open_file_dialog(App *app);
+static void on_fullscreen_changed(GObject *window, GParamSpec *spec, gpointer data);
 
 static char *config_path(const char *name) {
     return g_build_filename(g_get_user_config_dir(), "search-linux", name, NULL);
@@ -291,6 +306,7 @@ static void mark_active(App *app) {
         }
     }
     sync_window_title(app);
+    menu_refresh(app);
 }
 
 static char *space_letter(const char *name) {
@@ -483,6 +499,7 @@ static void on_view_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpo
             gtk_revealer_get_reveal_child(GTK_REVEALER(app->fill_revealer))) {
             gtk_revealer_set_reveal_child(GTK_REVEALER(app->fill_revealer), FALSE);
         }
+        menu_refresh(app);
         return;
     }
     if (event != WEBKIT_LOAD_FINISHED) return;
@@ -505,6 +522,7 @@ static void on_view_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpo
     if (app->active == tab) sync_window_title(app);
     if (app->panel_mode == PANEL_HISTORY) render_panel(app);
     schedule_save(app);
+    menu_refresh(app);
 }
 
 static void push_closed(App *app, const char *url, const char *title) {
@@ -1322,6 +1340,7 @@ static void rebuild_sidebar(App *app) {
     }
     for (guint i = 0; i < old->len; i++) g_object_unref(g_ptr_array_index(old, i));
     g_ptr_array_unref(old);
+    menu_refresh(app);
 }
 
 typedef struct {
@@ -1722,6 +1741,7 @@ static void open_find(App *app) {
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->find_revealer), TRUE);
     gtk_editable_set_text(GTK_EDITABLE(app->find_entry), "");
     gtk_widget_grab_focus(GTK_WIDGET(app->find_entry));
+    menu_refresh(app);
 }
 
 static void close_find(App *app) {
@@ -1732,6 +1752,7 @@ static void close_find(App *app) {
     }
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->find_revealer), FALSE);
     if (app->active) gtk_widget_grab_focus(app->active->view);
+    menu_refresh(app);
 }
 
 static void on_find_changed(GtkEditable *editable, gpointer data) {
@@ -1780,6 +1801,7 @@ static void toggle_reader(App *app) {
     if (tab->reader) {
         tab->reader = FALSE;
         webkit_web_view_reload(WEBKIT_WEB_VIEW(tab->view));
+        menu_refresh(app);
         return;
     }
     if (app->reader_js == NULL) return;
@@ -1787,6 +1809,7 @@ static void toggle_reader(App *app) {
     webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), app->reader_js, -1, NULL, NULL, NULL,
                                         NULL, NULL);
     gtk_widget_grab_focus(tab->view);
+    menu_refresh(app);
 }
 
 // ── bookmarks, history and downloads panels ─────────────────────────────────
@@ -1915,6 +1938,7 @@ static void toggle_panel(App *app, enum PanelMode mode) {
     gtk_editable_set_text(GTK_EDITABLE(app->panel_filter), "");
     render_panel(app);
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->panel_revealer), TRUE);
+    menu_refresh(app);
 }
 
 static void close_panel(App *app) {
@@ -1922,6 +1946,7 @@ static void close_panel(App *app) {
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->panel_revealer), FALSE);
     app->panel_mode = PANEL_NONE;
     if (app->active) gtk_widget_grab_focus(app->active->view);
+    menu_refresh(app);
 }
 
 static void on_panel_close(GtkButton *button, gpointer data) {
@@ -1936,6 +1961,7 @@ static void toggle_bookmark(App *app) {
     if (!(g_str_has_prefix(url, "http://") || g_str_has_prefix(url, "https://"))) return;
     bookmarks_toggle(app->bookmarks, url, app->active->name);
     if (app->panel_mode == PANEL_BOOKMARKS) render_panel(app);
+    menu_refresh(app);
 }
 
 // ── the tab switcher (Ctrl+K) ───────────────────────────────────────────────
@@ -2229,6 +2255,7 @@ static void on_adblock_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     app->settings->block_ads = gtk_switch_get_active(GTK_SWITCH(sw));
     settings_save(app->settings);
     apply_block_ads(app);
+    menu_refresh(app);
 }
 
 static void on_restore_switch(GObject *sw, GParamSpec *spec, gpointer data) {
@@ -2236,6 +2263,7 @@ static void on_restore_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     App *app = data;
     app->settings->restore_session = gtk_switch_get_active(GTK_SWITCH(sw));
     settings_save(app->settings);
+    menu_refresh(app);
 }
 
 static void on_settings_closed(GtkWindow *window, gpointer data) {
@@ -3006,6 +3034,497 @@ static void on_uri_scheme(WebKitURISchemeRequest *request, gpointer data) {
     if (parsed) g_uri_unref(parsed);
 }
 
+// ── the application menu ────────────────────────────────────────────────────
+
+static gboolean is_web_uri(const char *uri) {
+    return uri != NULL && (g_str_has_prefix(uri, "http://") || g_str_has_prefix(uri, "https://"));
+}
+
+static void menu_fill_context(App *app, MenuContext *ctx) {
+    memset(ctx, 0, sizeof(*ctx));
+    Tab *tab = app->active;
+    ctx->has_tab = tab != NULL;
+    const char *uri = tab ? tab_url(tab) : NULL;
+    ctx->web_page = is_web_uri(uri);
+    if (tab != NULL) {
+        WebKitWebView *view = WEBKIT_WEB_VIEW(tab->view);
+        ctx->can_back = webkit_web_view_can_go_back(view);
+        ctx->can_forward = webkit_web_view_can_go_forward(view);
+        ctx->reader = tab->reader;
+        ctx->in_split = tab->split_id != 0;
+        ctx->bookmarked = ctx->web_page && bookmarks_contains(app->bookmarks, uri);
+    }
+    ctx->find_open = find_open(app);
+    ctx->closed_tabs = app->closed->len > 0;
+    if (app->active_space != NULL) {
+        ctx->tab_count = app->active_space->tabs->len;
+        if (tab != NULL) {
+            guint index = 0;
+            if (g_ptr_array_find(app->active_space->tabs, tab, &index)) ctx->tab_index = index + 1;
+        }
+    }
+    ctx->sidebar = app->settings->sidebar;
+    ctx->theme = settings_theme_name(app->settings->theme);
+    ctx->block_ads = app->settings->block_ads;
+    ctx->restore_session = app->settings->restore_session;
+    ctx->full_screen = gtk_window_is_fullscreen(GTK_WINDOW(app->window));
+    gboolean panel = gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer));
+    ctx->panel_bookmarks = panel && app->panel_mode == PANEL_BOOKMARKS;
+    ctx->panel_history = panel && app->panel_mode == PANEL_HISTORY;
+    ctx->panel_downloads = panel && app->panel_mode == PANEL_DOWNLOADS;
+}
+
+static void menu_apply_sidebar(App *app) {
+    gboolean visible = app->settings->sidebar;
+    if (app->sidebar != NULL) gtk_widget_set_visible(app->sidebar, visible);
+    if (app->menu_button_float != NULL) gtk_widget_set_visible(app->menu_button_float, !visible);
+}
+
+static void menu_refresh(App *app) {
+    if (app == NULL || !app->menu_ready || app->window == NULL) return;
+    MenuContext ctx;
+    menu_fill_context(app, &ctx);
+    gsize count = 0;
+    const MenuItem *items = menu_items(&count);
+    for (gsize i = 0; i < count; i++) {
+        const MenuItem *it = &items[i];
+        if (it->action == NULL) continue;
+        GAction *ga = g_action_map_lookup_action(G_ACTION_MAP(app->window), it->action);
+        if (ga == NULL || !G_IS_SIMPLE_ACTION(ga)) continue;
+        GSimpleAction *sa = G_SIMPLE_ACTION(ga);
+        g_simple_action_set_enabled(sa, menu_item_enabled(it, &ctx));
+        if (it->kind == MENU_ITEM_CHECK) {
+            gboolean on = menu_item_checked(it, &ctx);
+            GVariant *cur = g_action_get_state(ga);
+            gboolean cur_on = cur != NULL && g_variant_is_of_type(cur, G_VARIANT_TYPE_BOOLEAN) &&
+                              g_variant_get_boolean(cur);
+            if (cur != NULL) g_variant_unref(cur);
+            if (cur_on != on) g_simple_action_set_state(sa, g_variant_new_boolean(on));
+        } else if (it->kind == MENU_ITEM_RADIO) {
+            if (!menu_item_checked(it, &ctx)) continue;
+            GVariant *cur = g_action_get_state(ga);
+            gboolean same = cur != NULL && g_variant_is_of_type(cur, G_VARIANT_TYPE_STRING) &&
+                            g_strcmp0(g_variant_get_string(cur, NULL), it->target) == 0;
+            if (cur != NULL) g_variant_unref(cur);
+            if (!same) g_simple_action_set_state(sa, g_variant_new_string(it->target));
+        }
+    }
+}
+
+static void menu_set_panel(App *app, enum PanelMode mode, gboolean open) {
+    gboolean visible = gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer));
+    if (open) {
+        if (!(visible && app->panel_mode == mode)) toggle_panel(app, mode);
+    } else if (visible && app->panel_mode == mode) {
+        close_panel(app);
+    }
+}
+
+static void menu_editing_command(App *app, const char *command) {
+    if (app->active == NULL) return;
+    gtk_widget_grab_focus(app->active->view);
+    webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(app->active->view), command);
+}
+
+static void menu_perform(App *app, const char *id, GVariant *value) {
+    if (id == NULL) return;
+    gboolean state = value != NULL && g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN)
+                         ? g_variant_get_boolean(value)
+                         : FALSE;
+    const char *text = value != NULL && g_variant_is_of_type(value, G_VARIANT_TYPE_STRING)
+                           ? g_variant_get_string(value, NULL)
+                           : NULL;
+    Tab *tab = app->active;
+
+    if (strcmp(id, "new-tab") == 0) {
+        app_open_tab(app, NULL);
+    } else if (strcmp(id, "new-private-tab") == 0) {
+        app_open_tab_ex(app, app->active_space, NULL, FALSE, NULL, TRUE, FALSE);
+    } else if (strcmp(id, "new-space") == 0) {
+        char *name = unique_space_name(app);
+        Space *space = add_space_ui(app, name, FALSE);
+        g_free(name);
+        switch_space(app, space);
+    } else if (strcmp(id, "reopen-tab") == 0) {
+        reopen_closed_tab(app);
+    } else if (strcmp(id, "open-address") == 0) {
+        if (app->active != NULL) {
+            const char *uri = webkit_web_view_get_uri(WEBKIT_WEB_VIEW(app->active->view));
+            gtk_editable_set_text(GTK_EDITABLE(app->entry), uri ? uri : "");
+            show_entry(app, FALSE);
+        }
+    } else if (strcmp(id, "open-file") == 0) {
+        open_file_dialog(app);
+    } else if (strcmp(id, "import-bookmarks") == 0) {
+        start_bookmark_import(app);
+    } else if (strcmp(id, "close-tab") == 0) {
+        if (tab != NULL) close_tab(app, tab);
+    } else if (strcmp(id, "close-window") == 0) {
+        gtk_window_close(GTK_WINDOW(app->window));
+    } else if (strcmp(id, "print") == 0) {
+        if (tab != NULL && is_web_uri(tab_url(tab))) {
+            WebKitPrintOperation *op = webkit_print_operation_new(WEBKIT_WEB_VIEW(tab->view));
+            webkit_print_operation_run_dialog(op, GTK_WINDOW(app->window));
+            g_object_unref(op);
+        }
+    } else if (strcmp(id, "undo") == 0) {
+        menu_editing_command(app, WEBKIT_EDITING_COMMAND_UNDO);
+    } else if (strcmp(id, "redo") == 0) {
+        menu_editing_command(app, WEBKIT_EDITING_COMMAND_REDO);
+    } else if (strcmp(id, "cut") == 0) {
+        menu_editing_command(app, WEBKIT_EDITING_COMMAND_CUT);
+    } else if (strcmp(id, "copy") == 0) {
+        menu_editing_command(app, WEBKIT_EDITING_COMMAND_COPY);
+    } else if (strcmp(id, "paste") == 0) {
+        menu_editing_command(app, WEBKIT_EDITING_COMMAND_PASTE);
+    } else if (strcmp(id, "paste-match") == 0) {
+        menu_editing_command(app, WEBKIT_EDITING_COMMAND_PASTE_AS_PLAIN_TEXT);
+    } else if (strcmp(id, "select-all") == 0) {
+        menu_editing_command(app, WEBKIT_EDITING_COMMAND_SELECT_ALL);
+    } else if (strcmp(id, "find") == 0) {
+        open_find(app);
+    } else if (strcmp(id, "find-next") == 0) {
+        if (tab != NULL) {
+            WebKitFindController *fc = webkit_web_view_get_find_controller(WEBKIT_WEB_VIEW(tab->view));
+            webkit_find_controller_search_next(fc);
+        }
+    } else if (strcmp(id, "find-previous") == 0) {
+        if (tab != NULL) {
+            WebKitFindController *fc = webkit_web_view_get_find_controller(WEBKIT_WEB_VIEW(tab->view));
+            webkit_find_controller_search_previous(fc);
+        }
+    } else if (strcmp(id, "show-sidebar") == 0) {
+        app->settings->sidebar = state;
+        settings_save(app->settings);
+        menu_apply_sidebar(app);
+    } else if (strcmp(id, "theme") == 0) {
+        app->settings->theme = settings_theme_from_name(text ? text : "system");
+        settings_save(app->settings);
+        apply_theme(app);
+    } else if (strcmp(id, "zoom-in") == 0) {
+        if (tab != NULL) apply_zoom(app, tab->zoom * 1.1);
+    } else if (strcmp(id, "zoom-out") == 0) {
+        if (tab != NULL) apply_zoom(app, tab->zoom / 1.1);
+    } else if (strcmp(id, "actual-size") == 0) {
+        if (tab != NULL) apply_zoom(app, 1.0);
+    } else if (strcmp(id, "reload") == 0) {
+        if (tab != NULL) webkit_web_view_reload(WEBKIT_WEB_VIEW(tab->view));
+    } else if (strcmp(id, "reload-origin") == 0) {
+        if (tab != NULL) webkit_web_view_reload_bypass_cache(WEBKIT_WEB_VIEW(tab->view));
+    } else if (strcmp(id, "reader") == 0) {
+        if (tab != NULL && is_web_uri(tab_url(tab)) && tab->reader != state) toggle_reader(app);
+    } else if (strcmp(id, "hide-elements") == 0) {
+        start_hide_picker(app);
+    } else if (strcmp(id, "full-screen") == 0) {
+        if (state) gtk_window_fullscreen(GTK_WINDOW(app->window));
+        else gtk_window_unfullscreen(GTK_WINDOW(app->window));
+    } else if (strcmp(id, "block-ads") == 0) {
+        app->settings->block_ads = state;
+        settings_save(app->settings);
+        apply_block_ads(app);
+    } else if (strcmp(id, "restore-session") == 0) {
+        app->settings->restore_session = state;
+        settings_save(app->settings);
+    } else if (strcmp(id, "split-view") == 0) {
+        if (tab != NULL && app->active_space != NULL && app->active_space->tabs->len >= 2) {
+            Tab *other = NULL;
+            for (guint i = 0; i < app->active_space->tabs->len; i++) {
+                Tab *cand = g_ptr_array_index(app->active_space->tabs, i);
+                if (cand != tab) {
+                    other = cand;
+                    break;
+                }
+            }
+            if (other != NULL) split_tabs(app, tab, other);
+        }
+    } else if (strcmp(id, "separate-split") == 0) {
+        if (tab != NULL) separate_split(app, tab);
+    } else if (strcmp(id, "previous-tab") == 0) {
+        cycle_tab(app, -1);
+    } else if (strcmp(id, "next-tab") == 0) {
+        cycle_tab(app, 1);
+    } else if (strcmp(id, "switch-tab") == 0) {
+        open_switcher(app);
+    } else if (g_str_has_prefix(id, "goto-tab-") && id[9] >= '1' && id[9] <= '9') {
+        guint index = (guint)(id[9] - '1');
+        if (app->active_space != NULL && index < app->active_space->tabs->len)
+            activate_tab(app, g_ptr_array_index(app->active_space->tabs, index));
+    } else if (strcmp(id, "bookmark-this-page") == 0) {
+        if (tab != NULL && is_web_uri(tab_url(tab))) {
+            gboolean have = bookmarks_contains(app->bookmarks, tab_url(tab));
+            if (have != state) toggle_bookmark(app);
+        }
+    } else if (strcmp(id, "show-bookmarks") == 0) {
+        menu_set_panel(app, PANEL_BOOKMARKS, state);
+    } else if (strcmp(id, "back") == 0) {
+        if (tab != NULL) webkit_web_view_go_back(WEBKIT_WEB_VIEW(tab->view));
+    } else if (strcmp(id, "forward") == 0) {
+        if (tab != NULL) webkit_web_view_go_forward(WEBKIT_WEB_VIEW(tab->view));
+    } else if (strcmp(id, "show-history") == 0) {
+        menu_set_panel(app, PANEL_HISTORY, state);
+    } else if (strcmp(id, "show-downloads") == 0) {
+        menu_set_panel(app, PANEL_DOWNLOADS, state);
+    } else if (strcmp(id, "minimize") == 0) {
+        gtk_window_minimize(GTK_WINDOW(app->window));
+    } else if (strcmp(id, "zoom-window") == 0) {
+        if (gtk_window_is_maximized(GTK_WINDOW(app->window))) gtk_window_unmaximize(GTK_WINDOW(app->window));
+        else gtk_window_maximize(GTK_WINDOW(app->window));
+    } else if (strcmp(id, "shortcuts") == 0) {
+        open_shortcuts(app);
+    } else if (strcmp(id, "about") == 0) {
+        app_open_tab(app, "search://about");
+    } else if (strcmp(id, "settings") == 0) {
+        open_settings(app);
+    } else if (strcmp(id, "quit") == 0) {
+        g_application_quit(G_APPLICATION(app->gapp));
+    } else {
+        g_warning("search: no handler for menu action %s", id);
+    }
+}
+
+static void on_menu_action(GSimpleAction *action, GVariant *parameter, gpointer data) {
+    (void)parameter;
+    App *app = data;
+    const char *id = g_object_get_data(G_OBJECT(action), "menu-action-id");
+    menu_perform(app, id, NULL);
+    if (g_strcmp0(id, "quit") != 0) menu_refresh(app);
+}
+
+static void on_menu_state(GSimpleAction *action, GVariant *value, gpointer data) {
+    App *app = data;
+    const char *id = g_object_get_data(G_OBJECT(action), "menu-action-id");
+    g_simple_action_set_state(action, value);
+    menu_perform(app, id, value);
+    menu_refresh(app);
+}
+
+static void on_menu_button_active(GObject *button, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    if (gtk_menu_button_get_active(GTK_MENU_BUTTON(button))) menu_refresh(data);
+}
+
+static void menu_register_actions(App *app) {
+    gsize count = 0;
+    const MenuItem *items = menu_items(&count);
+    MenuContext ctx;
+    menu_fill_context(app, &ctx);
+    for (gsize i = 0; i < count; i++) {
+        const MenuItem *it = &items[i];
+        if (it->action == NULL) continue;
+        if (g_action_map_lookup_action(G_ACTION_MAP(app->window), it->action) != NULL) continue;
+        GSimpleAction *action = NULL;
+        if (it->kind == MENU_ITEM_CHECK) {
+            action = g_simple_action_new_stateful(it->action, NULL,
+                                                 g_variant_new_boolean(menu_item_checked(it, &ctx)));
+        } else if (it->kind == MENU_ITEM_RADIO) {
+            const char *initial = "system";
+            for (gsize j = 0; j < count; j++) {
+                if (items[j].kind == MENU_ITEM_RADIO && items[j].action &&
+                    strcmp(items[j].action, it->action) == 0 && menu_item_checked(&items[j], &ctx)) {
+                    initial = items[j].target;
+                    break;
+                }
+            }
+            action = g_simple_action_new_stateful(it->action, G_VARIANT_TYPE_STRING,
+                                                 g_variant_new_string(initial));
+        } else {
+            action = g_simple_action_new(it->action, NULL);
+        }
+        g_object_set_data_full(G_OBJECT(action), "menu-action-id", g_strdup(it->action), g_free);
+        if (it->kind == MENU_ITEM_CHECK || it->kind == MENU_ITEM_RADIO)
+            g_signal_connect(action, "change-state", G_CALLBACK(on_menu_state), app);
+        else
+            g_signal_connect(action, "activate", G_CALLBACK(on_menu_action), app);
+        g_action_map_add_action(G_ACTION_MAP(app->window), G_ACTION(action));
+        g_object_unref(action);
+        if (it->accel != NULL) {
+            char *full = g_strdup_printf("win.%s", it->action);
+            const char *accels[] = {it->accel, NULL};
+            gtk_application_set_accels_for_action(app->gapp, full, accels);
+            g_free(full);
+        }
+    }
+}
+
+static void menu_toggle(App *app) {
+    GtkWidget *btn = app->menu_button;
+    if (btn == NULL || !gtk_widget_get_visible(btn)) btn = app->menu_button_float;
+    if (btn == NULL) return;
+    GtkMenuButton *button = GTK_MENU_BUTTON(btn);
+    if (gtk_menu_button_get_active(button)) gtk_menu_button_popdown(button);
+    else gtk_menu_button_popup(button);
+}
+
+static gboolean menu_toggle_idle(gpointer data) {
+    menu_toggle(data);
+    return G_SOURCE_REMOVE;
+}
+
+// Popups opened from a key event are closed again by that same event's
+// release, so open after the event has been handled.
+static void menu_toggle_from_key(App *app) {
+    g_idle_add(menu_toggle_idle, app);
+}
+
+static void separate_split(App *app, Tab *tab) {
+    if (tab == NULL || tab->split_id == 0) return;
+    Space *space = tab->space;
+    Split *s = split_find(space, tab->split_id);
+    if (s == NULL) {
+        tab->split_id = 0;
+        return;
+    }
+    if (g_ptr_array_find(s->tabs, tab, NULL)) g_ptr_array_remove(s->tabs, tab);
+    move_view_to_stack(app, tab);
+    tab->split_id = 0;
+    if (s->tabs->len < 2) {
+        if (s->tabs->len == 1) {
+            Tab *last = g_ptr_array_index(s->tabs, 0);
+            move_view_to_stack(app, last);
+            last->split_id = 0;
+        }
+        gtk_stack_remove(GTK_STACK(app->stack), s->box);
+        g_ptr_array_remove(space->splits, s);
+        g_ptr_array_unref(s->tabs);
+        g_free(s);
+    }
+    activate_tab(app, tab);
+    schedule_save(app);
+}
+
+static void cycle_tab(App *app, int delta) {
+    Space *space = app->active_space;
+    if (space == NULL || space->tabs->len < 2 || app->active == NULL) return;
+    guint index = 0;
+    if (!g_ptr_array_find(space->tabs, app->active, &index)) return;
+    guint n = space->tabs->len;
+    guint next = delta > 0 ? (index + 1) % n : (index + n - 1) % n;
+    activate_tab(app, g_ptr_array_index(space->tabs, next));
+}
+
+static void on_open_file_ready(GObject *source, GAsyncResult *res, gpointer data) {
+    App *app = data;
+    GError *error = NULL;
+    GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), res, &error);
+    if (file != NULL) {
+        char *path = g_file_get_path(file);
+        if (path != NULL) {
+            char *uri = g_filename_to_uri(path, NULL, NULL);
+            if (uri != NULL) {
+                app_open_tab(app, uri);
+                g_free(uri);
+            }
+            g_free(path);
+        }
+        g_object_unref(file);
+    }
+    if (error != NULL) g_error_free(error);
+}
+
+static void open_file_dialog(App *app) {
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Open File");
+    gtk_file_dialog_open(dialog, GTK_WINDOW(app->window), NULL, on_open_file_ready, app);
+    g_object_unref(dialog);
+}
+
+static void on_shortcuts_closed(GtkWindow *window, gpointer data) {
+    (void)window;
+    App *app = data;
+    app->shortcuts_window = NULL;
+}
+
+static const char *shortcuts_heading(MenuSection section) {
+    const char *title = menu_section_title(section);
+    if (title != NULL) return title;
+    if (section == MENU_GOTO_TAB) return "Tabs · Go to Tab";
+    if (section == MENU_TOP) return "Application";
+    return NULL;
+}
+
+static void on_shortcuts_close_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    if (app->shortcuts_window != NULL) gtk_window_destroy(GTK_WINDOW(app->shortcuts_window));
+}
+
+static void open_shortcuts(App *app) {
+    if (app->shortcuts_window != NULL) {
+        gtk_window_present(GTK_WINDOW(app->shortcuts_window));
+        return;
+    }
+    GtkWidget *win = gtk_window_new();
+    app->shortcuts_window = win;
+    gtk_window_set_title(GTK_WINDOW(win), "Keyboard Shortcuts");
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(app->window));
+    gtk_window_set_default_size(GTK_WINDOW(win), 400, 560);
+    g_signal_connect(win, "destroy", G_CALLBACK(on_shortcuts_closed), app);
+
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 24);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
+    gtk_box_append(GTK_BOX(box), grid);
+
+    int row = 0;
+    MenuSection last = MENU_NONE;
+    gsize count = 0;
+    const MenuItem *items = menu_items(&count);
+    for (gsize i = 0; i < count; i++) {
+        const MenuItem *it = &items[i];
+        if (it->action == NULL || it->accel == NULL || it->kind == MENU_ITEM_SUBMENU) continue;
+        if (it->section != last) {
+            last = it->section;
+            const char *heading = shortcuts_heading(last);
+            if (heading != NULL) {
+                GtkWidget *h = gtk_label_new(heading);
+                gtk_label_set_xalign(GTK_LABEL(h), 0.0f);
+                gtk_widget_add_css_class(h, "heading");
+                gtk_widget_set_margin_top(h, row == 0 ? 0 : 10);
+                gtk_grid_attach(GTK_GRID(grid), h, 0, row, 2, 1);
+                row++;
+            }
+        }
+        guint key = 0;
+        GdkModifierType mods = 0;
+        gchar *display = NULL;
+        gtk_accelerator_parse(it->accel, &key, &mods);
+        if (key != 0) display = gtk_accelerator_get_label(key, mods);
+        GtkWidget *name = gtk_label_new(it->label);
+        gtk_label_set_xalign(GTK_LABEL(name), 0.0f);
+        gtk_widget_set_hexpand(name, TRUE);
+        GtkWidget *keys = gtk_label_new(display ? display : it->accel);
+        gtk_label_set_xalign(GTK_LABEL(keys), 1.0f);
+        gtk_widget_add_css_class(keys, "hint");
+        g_free(display);
+        gtk_grid_attach(GTK_GRID(grid), name, 0, row, 1, 1);
+        gtk_grid_attach(GTK_GRID(grid), keys, 1, row, 1, 1);
+        row++;
+    }
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_append(GTK_BOX(outer), scroll);
+    GtkWidget *close = gtk_button_new_with_label("Close");
+    gtk_widget_set_halign(close, GTK_ALIGN_END);
+    gtk_widget_set_margin_top(close, 8);
+    gtk_widget_set_margin_bottom(close, 12);
+    gtk_widget_set_margin_end(close, 12);
+    g_signal_connect(close, "clicked", G_CALLBACK(on_shortcuts_close_clicked), app);
+    gtk_box_append(GTK_BOX(outer), close);
+    gtk_window_set_child(GTK_WINDOW(win), outer);
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+static void on_fullscreen_changed(GObject *window, GParamSpec *spec, gpointer data) {
+    (void)window;
+    (void)spec;
+    menu_refresh(data);
+}
+
 // ── keys ────────────────────────────────────────────────────────────────────
 
 static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, guint keycode,
@@ -3017,6 +3536,16 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
     gboolean alt = (state & GDK_ALT_MASK) != 0;
     gboolean shift = (state & GDK_SHIFT_MASK) != 0;
     guint lower = gdk_keyval_to_lower(keyval);
+
+    if (keyval == GDK_KEY_F10 && !ctrl) {
+        menu_toggle_from_key(app);
+        return TRUE;
+    }
+    if (keyval == GDK_KEY_Alt_L || keyval == GDK_KEY_Alt_R) {
+        if (!ctrl && !shift) app->alt_alone = TRUE;
+        return FALSE;
+    }
+    app->alt_alone = FALSE;
 
     if (!ctrl && !alt) {
         if (keyval == GDK_KEY_Escape) {
@@ -3143,6 +3672,22 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
     }
 }
 
+// Alt pressed and released on its own opens the menu; any other key in
+// between (Alt+Left, Alt+Tab, ...) cancels that.
+static gboolean on_key_released(GtkEventControllerKey *controller, guint keyval, guint keycode,
+                                GdkModifierType state, gpointer data) {
+    (void)controller;
+    (void)keycode;
+    (void)state;
+    App *app = data;
+    if ((keyval == GDK_KEY_Alt_L || keyval == GDK_KEY_Alt_R) && app->alt_alone) {
+        app->alt_alone = FALSE;
+        menu_toggle_from_key(app);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 // ── the frame ───────────────────────────────────────────────────────────────
 
 // Light, dark or the desktop's own: the same greys Design.swift uses.
@@ -3165,6 +3710,7 @@ static void apply_theme(App *app) {
     gtk_widget_remove_css_class(app->window, "light");
     gtk_widget_remove_css_class(app->window, "dark");
     gtk_widget_add_css_class(app->window, dark ? "dark" : "light");
+    menu_refresh(app);
 }
 
 static void on_settings_changed(GObject *settings, GParamSpec *spec, gpointer data) {
@@ -3273,11 +3819,47 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
 
     // The column: spaces chips, pins, tabs, then "New tab".
     GtkWidget *sidebar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    app->sidebar = sidebar;
     gtk_widget_add_css_class(sidebar, "sidebar");
     gtk_widget_set_size_request(sidebar, SIDEBAR_WIDTH, -1);
 
     app->spaces_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     gtk_widget_add_css_class(app->spaces_box, "spaces");
+
+    // The main menu: a ☰ button at the top right of the column.
+    GMenuModel *menu_model = menu_build_model();
+    app->menu_button = gtk_menu_button_new();
+    gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(app->menu_button), "open-menu-symbolic");
+    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(app->menu_button), menu_model);
+    gtk_widget_set_tooltip_text(app->menu_button, "Main menu (F10)");
+    gtk_widget_add_css_class(app->menu_button, "menu-button");
+    gtk_widget_set_focusable(app->menu_button, FALSE);
+    gtk_widget_set_halign(app->menu_button, GTK_ALIGN_END);
+    gtk_widget_set_valign(app->menu_button, GTK_ALIGN_START);
+    gtk_widget_set_margin_end(app->menu_button, 6);
+    gtk_widget_set_margin_top(app->menu_button, 4);
+    g_signal_connect(app->menu_button, "notify::active", G_CALLBACK(on_menu_button_active), app);
+
+    // The same menu floating over the page while the sidebar is hidden, so
+    // it stays one click away.
+    app->menu_button_float = gtk_menu_button_new();
+    gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(app->menu_button_float), "open-menu-symbolic");
+    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(app->menu_button_float), menu_model);
+    gtk_widget_set_tooltip_text(app->menu_button_float, "Main menu (F10)");
+    gtk_widget_add_css_class(app->menu_button_float, "menu-button");
+    gtk_widget_add_css_class(app->menu_button_float, "floating-menu");
+    gtk_widget_set_focusable(app->menu_button_float, FALSE);
+    gtk_widget_set_halign(app->menu_button_float, GTK_ALIGN_START);
+    gtk_widget_set_valign(app->menu_button_float, GTK_ALIGN_START);
+    gtk_widget_set_margin_start(app->menu_button_float, 10);
+    gtk_widget_set_margin_top(app->menu_button_float, 10);
+    g_signal_connect(app->menu_button_float, "notify::active", G_CALLBACK(on_menu_button_active), app);
+    g_object_unref(menu_model);
+
+    GtkWidget *topbar = gtk_overlay_new();
+    gtk_widget_add_css_class(topbar, "topbar");
+    gtk_overlay_set_child(GTK_OVERLAY(topbar), app->spaces_box);
+    gtk_overlay_add_overlay(GTK_OVERLAY(topbar), app->menu_button);
 
     app->pins_box = gtk_flow_box_new();
     gtk_widget_add_css_class(app->pins_box, "pins");
@@ -3295,7 +3877,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     g_signal_connect(app->list, "row-activated", G_CALLBACK(on_row_activated), app);
 
     GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_box_append(GTK_BOX(column), app->spaces_box);
+    gtk_box_append(GTK_BOX(column), topbar);
     gtk_box_append(GTK_BOX(column), app->pins_box);
     gtk_box_append(GTK_BOX(column), GTK_WIDGET(app->list));
     GtkWidget *newtab = gtk_button_new_with_label("+  New tab");
@@ -3469,6 +4051,7 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     gtk_revealer_set_child(GTK_REVEALER(app->fill_revealer), fillbar);
     watch_revealer(app->fill_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->fill_revealer);
+    gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->menu_button_float);
 
     gtk_box_append(GTK_BOX(app->root), app->content_overlay);
     gtk_window_set_child(GTK_WINDOW(app->window), app->root);
@@ -3476,7 +4059,9 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     GtkEventController *keys = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
     g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), app);
+    g_signal_connect(keys, "key-released", G_CALLBACK(on_key_released), app);
     gtk_widget_add_controller(app->window, keys);
+    g_signal_connect(app->window, "notify::fullscreened", G_CALLBACK(on_fullscreen_changed), app);
 
     apply_theme(app);
     connect_download_signals(app);
@@ -3499,6 +4084,10 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     g_signal_connect(app->add_space_button, "clicked", G_CALLBACK(on_add_space_clicked), app);
     gtk_box_append(GTK_BOX(app->spaces_box), app->add_space_button);
     open_startup_urls(app);
+    menu_apply_sidebar(app);
+    menu_register_actions(app);
+    app->menu_ready = TRUE;
+    menu_refresh(app);
     gtk_window_present(GTK_WINDOW(app->window));
 }
 

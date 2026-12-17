@@ -204,3 +204,18 @@ row.tab-group > box { padding: 0 8px; }
 }
 .light .fillbar-close { color: #8c8c8c; }
 .dark .fillbar-close { color: #949494; }
+
+/* The main menu button (☰) at the top of the column, and the floating one
+   over the page while the sidebar is hidden. */
+.topbar { padding: 0; }
+.menu-button {
+  border: none; box-shadow: none; background: transparent;
+  min-width: 28px; min-height: 28px; padding: 0; border-radius: 6px;
+}
+.light .menu-button { color: #8c8c8c; }
+.dark .menu-button { color: #949494; }
+.light .menu-button:hover { background-color: #f6f6f6; color: #171717; }
+.dark .menu-button:hover { background-color: #262626; color: #ededed; }
+.floating-menu { border-width: 1px; border-style: solid; }
+.light .floating-menu { background-color: #ffffff; border-color: #e8e8e8; color: #8c8c8c; }
+.dark .floating-menu { background-color: #262626; border-color: #333333; color: #949494; }

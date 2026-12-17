@@ -10,6 +10,14 @@ so the frame is rebuilt in GTK.
 
 ## What it does
 
+- **Main menu** (`☰` at the top of the column, or `F10` / `Alt`): File, Edit, View,
+  Tabs, Bookmarks, History, Window and Help as a `GtkPopoverMenu` built from a
+  `GMenuModel` (`src/menu.c`). Entries carry their keys, view options are
+  checkboxes/radios (sidebar, appearance, ad blocking, session restore) and
+  entries disable when they cannot apply (reader/hide/print only on web pages,
+  back/forward only when the page can go there, split view only with two tabs,
+  bookmark toggle only on web pages). With the sidebar hidden the same menu
+  stays available as a floating button over the page.
 - **Tabs in a column** on the left: the open tab marked, close button on hover,
   favicon (letter until the site's icon arrives), `+ New tab` under the last
   row. Right-click a row for **Pin Tab** / **Close Tab**.
@@ -91,19 +99,26 @@ so the frame is rebuilt in GTK.
 | Key | Does |
 |---|---|
 | `Ctrl+T` / `Ctrl+Shift+T` | New tab / reopen closed tab |
+| `Ctrl+Shift+N` | New private tab |
 | `Ctrl+W` | Close tab |
 | `Ctrl+L` | Edit the address (Enter goes, Esc closes the field) |
+| `Ctrl+O` | Open a local file in a new tab |
 | `Ctrl+R` / `Ctrl+Shift+R` | Reload / reader mode |
+| `Ctrl+Alt+R` | Reload from origin |
 | `Alt+←` / `Alt+→` | Back / forward |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl+1` … `Ctrl+9` | Switch to tab |
 | `Ctrl+K` | Tab switcher |
-| `Ctrl+F` | Find in page |
+| `Ctrl+F` / `Ctrl+G` / `Ctrl+Shift+G` | Find in page / next / previous |
 | `Ctrl+D` | Bookmark the page |
 | `Ctrl+Shift+B` / `Ctrl+Y` / `Ctrl+J` | Bookmarks / history / downloads panel |
 | `Ctrl+Shift+H` | Hide an element on this site for good (click it, Esc cancels) |
 | `Ctrl+Shift+I` | Import bookmarks from an HTML export |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
+| `Ctrl+Shift+S` | Show or hide the sidebar |
+| `Ctrl+Alt+N` | Open the active tab in split view |
+| `F10` / `Alt` | Open the main menu |
+| `F11` | Full screen |
 | `Ctrl+,` | Settings |
 | `Ctrl+Q` | Quit |
 
@@ -137,7 +152,8 @@ WebKit libraries to the helpers.
 
 | | |
 |---|---|
-| `src/main.c` | Window, column, spaces, pins, tabs, field, find, panels, switcher, downloads, ad blocking, settings, session |
+| `src/main.c` | Window, column, spaces, pins, tabs, field, find, panels, switcher, downloads, ad blocking, settings, session, menu wiring |
+| `src/menu.c` | The main menu table: entries, keys, enable/tick rules, `GMenuModel` |
 | `src/address.c` | Typed text → URL or search (`Address.swift`, `Engine.swift`) |
 | `src/history.c` | History file, JSON-lines, suggestions |
 | `src/bookmarks.c` | Bookmarks key file |
