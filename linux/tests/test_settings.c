@@ -24,12 +24,23 @@ int main(void) {
     EXPECT(s->restore_session == TRUE, "restore session on by default");
     EXPECT(s->sidebar == TRUE, "sidebar shown by default");
     EXPECT(s->theme == THEME_SYSTEM, "system theme by default");
+    EXPECT(s->warn_download_duplicates == TRUE, "duplicate download warning on by default");
+    EXPECT(s->ask_where_to_save == FALSE, "ask where to save off by default");
+    EXPECT(s->remember_download_folder == FALSE, "remember last folder off by default");
+    EXPECT(s->always_show_downloads == FALSE, "always show downloads button off by default");
+    EXPECT(s->last_download_dir != NULL && s->last_download_dir[0] == '\0', "no last folder by default");
 
     s->engine = ENGINE_DUCKDUCKGO;
     s->block_ads = FALSE;
     s->restore_session = FALSE;
     s->sidebar = FALSE;
     s->theme = THEME_DARK;
+    s->warn_download_duplicates = FALSE;
+    s->ask_where_to_save = TRUE;
+    s->remember_download_folder = TRUE;
+    s->always_show_downloads = TRUE;
+    g_free(s->last_download_dir);
+    s->last_download_dir = g_strdup("/home/someone/Downloads/saved");
     settings_save(s);
     settings_free(s);
 
@@ -39,6 +50,11 @@ int main(void) {
     EXPECT(again->restore_session == FALSE, "restore saved");
     EXPECT(again->sidebar == FALSE, "sidebar saved");
     EXPECT(again->theme == THEME_DARK, "theme saved");
+    EXPECT(again->warn_download_duplicates == FALSE, "duplicate warning saved");
+    EXPECT(again->ask_where_to_save == TRUE, "ask where saved");
+    EXPECT(again->remember_download_folder == TRUE, "remember folder saved");
+    EXPECT(again->always_show_downloads == TRUE, "always show downloads saved");
+    EXPECT(g_strcmp0(again->last_download_dir, "/home/someone/Downloads/saved") == 0, "last folder saved");
     settings_free(again);
 
     // The engines are the ones Engine.swift has, with the same templates.

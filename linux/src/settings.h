@@ -30,6 +30,12 @@ typedef struct {
     gboolean sidebar;         // the column of tabs on the left (on by default)
     Theme theme;
     char *proxy; // "http://host:port", empty for the system's own
+    // Downloads (Settings › General › Downloads, and the downloads panel).
+    gboolean warn_download_duplicates; // ask before downloading an address again (on)
+    gboolean ask_where_to_save;        // a save dialog for every download (off)
+    gboolean remember_download_folder; // start that dialog in the last folder (off)
+    gboolean always_show_downloads;    // keep the sidebar's Downloads button (off)
+    char *last_download_dir;           // the folder picked last, empty for none
 } Settings;
 
 Settings *settings_open(const char *path);

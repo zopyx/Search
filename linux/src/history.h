@@ -28,6 +28,21 @@ void history_entries_free(GPtrArray *entries);
 
 guint history_count(const History *history);
 
+// Deleting: one address, every entry of one host, or everything. Each saves
+// the file and returns how many entries went away.
+gboolean history_remove(History *history, const char *url);
+guint history_remove_host(History *history, const char *host);
+guint history_clear(History *history);
+
+// The host part of an address (case preserved), NULL when there is none.
+char *history_host(const char *url);
+
+// Exports as text: JSON in the shape Search's history file uses (metadata
+// data_type "history", version 1, history[url,title,visits_count,time_usec])
+// and a standalone HTML page. Newest first, caller frees.
+char *history_export_json(const History *history);
+char *history_export_html(const History *history);
+
 // JSON string escaping, exposed for the tests.
 char *history_json_escape(const char *text);
 char *history_json_unescape(const char *text);

@@ -66,6 +66,11 @@ Settings *settings_open(const char *path) {
     s->sidebar = TRUE;
     s->theme = THEME_SYSTEM;
     s->proxy = g_strdup("");
+    s->warn_download_duplicates = TRUE;
+    s->ask_where_to_save = FALSE;
+    s->remember_download_folder = FALSE;
+    s->always_show_downloads = FALSE;
+    s->last_download_dir = g_strdup("");
 
     GKeyFile *file = g_key_file_new();
     GError *error = NULL;
@@ -95,6 +100,23 @@ Settings *settings_open(const char *path) {
         b = g_key_file_get_boolean(file, "general", "sidebar", &e);
         if (e) g_error_free(e);
         else s->sidebar = b;
+        b = g_key_file_get_boolean(file, "general", "warn-download-duplicates", &e);
+        if (e) g_error_free(e);
+        else s->warn_download_duplicates = b;
+        b = g_key_file_get_boolean(file, "general", "ask-where-to-save", &e);
+        if (e) g_error_free(e);
+        else s->ask_where_to_save = b;
+        b = g_key_file_get_boolean(file, "general", "remember-download-folder", &e);
+        if (e) g_error_free(e);
+        else s->remember_download_folder = b;
+        b = g_key_file_get_boolean(file, "general", "always-show-downloads", &e);
+        if (e) g_error_free(e);
+        else s->always_show_downloads = b;
+        char *last_dir = g_key_file_get_string(file, "general", "last-download-dir", NULL);
+        if (last_dir) {
+            g_free(s->last_download_dir);
+            s->last_download_dir = last_dir;
+        }
     }
     if (error) g_error_free(error);
     g_key_file_free(file);
@@ -110,6 +132,11 @@ void settings_save(Settings *s) {
     g_key_file_set_boolean(file, "general", "block-ads", s->block_ads);
     g_key_file_set_boolean(file, "general", "restore-session", s->restore_session);
     g_key_file_set_boolean(file, "general", "sidebar", s->sidebar);
+    g_key_file_set_boolean(file, "general", "warn-download-duplicates", s->warn_download_duplicates);
+    g_key_file_set_boolean(file, "general", "ask-where-to-save", s->ask_where_to_save);
+    g_key_file_set_boolean(file, "general", "remember-download-folder", s->remember_download_folder);
+    g_key_file_set_boolean(file, "general", "always-show-downloads", s->always_show_downloads);
+    g_key_file_set_string(file, "general", "last-download-dir", s->last_download_dir ? s->last_download_dir : "");
     gsize len = 0;
     char *data = g_key_file_to_data(file, &len, NULL);
     char *dir = g_path_get_dirname(s->path);
@@ -128,5 +155,6 @@ void settings_free(Settings *s) {
     if (s == NULL) return;
     g_free(s->path);
     g_free(s->proxy);
+    g_free(s->last_download_dir);
     g_free(s);
 }

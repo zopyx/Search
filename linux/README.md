@@ -37,7 +37,10 @@ so the frame is rebuilt in GTK.
   and `~/.config/search-linux/bookmarks.ini`; the field completes from both;
   `Ctrl+D` toggles a bookmark for the page.
 - **Panels** sliding over the right (bookmarks, history, downloads) with a
-  filter box; bookmarks can be removed there.
+  filter box. Bookmark rows can be removed. History rows can be deleted one at
+  a time or by host (`Host`), **Clear All** empties history, and **Export
+  JSON** / **Export HTML** save the list (JSON in the `data_type: history`,
+  `version: 1` shape with `url`, `title`, `visits_count`, `time_usec`).
 - **Tab switcher** (`Ctrl+K`): type to filter open tabs across spaces, Enter or
   click to switch.
 - **Find in page** (`Ctrl+F`): match count, Enter next, Shift+Enter previous,
@@ -49,8 +52,20 @@ so the frame is rebuilt in GTK.
 - **Internal pages**: `search://history`, `search://bookmarks`,
   `search://downloads` and `search://about` as pages of their own (typed in
   the field), light and dark.
-- **Downloads**: attachments go to the XDG download folder and show progress in
-  the downloads panel (`Ctrl+J`).
+- **Downloads**: attachments go to the XDG download folder and show progress,
+  percentage and transfer speed in the downloads panel (`Ctrl+J`). Each row can
+  be cancelled while running (and **Resume** / **Retry** starts it again where
+  WebKit allows), removed from the list, or — once done — opened (**Open**) or
+  shown in the file manager (**Show**); row click opens a finished file.
+  **Clear List** empties the panel. A duplicate warning (**Warn before
+  downloading again**, on by default) asks before the same address is saved
+  twice and offers Download Again / Show in Folder / Cancel; **Ask where to
+  save each file** opens a Folder/File-name dialog for every download, and
+  **Remember last folder** starts it in the last folder picked (saved in
+  `settings.ini`). **Always show downloads button** keeps the sidebar's
+  Downloads button even with an empty list; otherwise it appears while the
+  list has rows. The downloads list itself lives in `src/downloads.c` (speed
+  formatting, duplicate lookup, unique paths, removal).
 - **Tracker/ad blocking** on by default: a content-blocker list of common ad
   and tracker hosts (`data/trackers.json`) compiled by WebKit into
   `~/.local/share/search-linux/filters/`; toggle in Settings.
@@ -85,7 +100,9 @@ so the frame is rebuilt in GTK.
 - **Settings** (`Ctrl+,`), two pages: *General* — search engine (Google,
   DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
   (system/light/dark), ad blocking, session restore, proxy (empty follows the
-  desktop's own); *Keyboard & Mouse* — the **Shortcuts** editor (see below),
+  desktop's own) and Downloads (warn before downloading again, ask where to
+  save each file, remember last folder, always show downloads button, all in
+  `settings.ini`); *Keyboard & Mouse* — the **Shortcuts** editor (see below),
   the **space number keys** option and the **link peek modifier**.
 - **Keyboard shortcuts** (`src/shortcuts.c`): every default of the Mac app,
   mapped to Linux (`⌘` → `Ctrl`, `⌥` → `Alt`), shown in the menus and listed
@@ -167,7 +184,7 @@ passwords window are still to port, and Duplicate Tab here is
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-make test          # address, history, settings, bookmarks, session logic
+make test          # address, history, settings, bookmarks, session, downloads logic
 ./search           # start it
 ```
 
@@ -194,7 +211,8 @@ WebKit libraries to the helpers.
 | `src/main.c` | Window, column, spaces, pins, tabs, field, find, panels, switcher, downloads, ad blocking, settings, session, menu wiring |
 | `src/menu.c` | The main menu table: entries, keys, enable/tick rules, `GMenuModel` |
 | `src/address.c` | Typed text → URL or search (`Address.swift`, `Engine.swift`) |
-| `src/history.c` | History file, JSON-lines, suggestions |
+| `src/history.c` | History file, JSON-lines, suggestions, delete/clear, JSON/HTML export |
+| `src/downloads.c` | Download rows: state, speed, duplicates, unique paths |
 | `src/bookmarks.c` | Bookmarks key file |
 | `src/settings.c` | Settings key file, search engines (`Engine.swift`) |
 | `src/shortcuts.c` | Shortcut table (defaults from the menu), combo parser, conflicts, `shortcuts.ini` |

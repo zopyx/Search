@@ -73,6 +73,54 @@ int main(void) {
     g_free(path);
     g_free(dir);
 
+    // Deleting entries, hosts and everything, each persisted.
+    dir = g_dir_make_tmp("search-history-panel-XXXXXX", NULL);
+    path = g_build_filename(dir, "history.jsonl", NULL);
+    History *h = history_open(path);
+    history_add(h, "https://example.com/a", "A", 1000000);
+    history_add(h, "https://example.com/b", "B", 2000000);
+    history_add(h, "https://news.example.org/x", "X", 3000000);
+    history_add(h, "https://sub.example.org/y", "Y", 4000000);
+    EXPECT(history_count(h) == 4, "four entries before cleanup");
+    EXPECT(history_remove(h, "https://example.com/a"), "remove one entry");
+    EXPECT(history_count(h) == 3, "one entry gone");
+    EXPECT(!history_remove(h, "https://example.com/a"), "removing a missing url reports false");
+
+    char *host = history_host("https://news.example.org/x?q=1");
+    EXPECT(host != NULL && strcmp(host, "news.example.org") == 0, "host parsed");
+    g_free(host);
+    EXPECT(history_remove_host(h, "example.com") == 1, "removes the host's remaining entry");
+    EXPECT(history_count(h) == 2, "other hosts kept");
+    EXPECT(history_remove_host(h, "NEWS.Example.org") == 1, "host match is case-insensitive");
+    EXPECT(history_remove_host(h, "sub.example.org") == 1, "removes the last host's entry");
+    EXPECT(history_count(h) == 0, "all removed by host");
+
+    history_add(h, "https://example.com/c", "C", 5000000);
+    history_add(h, "https://example.com/d", "D <tag> & \"quote\"", 6000000);
+    char *json = history_export_json(h);
+    EXPECT(strstr(json, "\"data_type\": \"history\"") != NULL, "json has data_type");
+    EXPECT(strstr(json, "\"version\": 1") != NULL, "json has version");
+    EXPECT(strstr(json, "https://example.com/d") != NULL, "json has url");
+    EXPECT(strstr(json, "D <tag> & \\\"quote\\\"") != NULL, "json escapes quotes");
+    char *html = history_export_html(h);
+    EXPECT(strstr(html, "<!DOCTYPE html>") != NULL, "html export is a document");
+    EXPECT(strstr(html, "https://example.com/c") != NULL, "html has url");
+    EXPECT(strstr(html, "&lt;tag&gt; &amp; &quot;quote&quot;") != NULL, "html escapes markup");
+    g_free(json);
+    g_free(html);
+
+    EXPECT(history_clear(h) == 2, "clear all reports removed");
+    EXPECT(history_count(h) == 0, "clear all empties");
+    history_free(h);
+    History *empty = history_open(path);
+    EXPECT(history_count(empty) == 0, "clear all persisted");
+    history_free(empty);
+
+    g_remove(path);
+    g_rmdir(dir);
+    g_free(path);
+    g_free(dir);
+
     if (failures) {
         fprintf(stderr, "%d failed\n", failures);
         return 1;
