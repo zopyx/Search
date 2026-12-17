@@ -17,10 +17,9 @@ BUILD := build
 #    (CI runners and distributions with the -dev packages installed).
 ifneq ($(wildcard $(SYSROOT)/.complete),)
 SYS_INC := $(SYSROOT)/usr/include
+SYS_LIB := $(SYSROOT)/usr/lib/x86_64-linux-gnu
 INCLUDES := \
 	-I$(SYS_INC)/gtk-4.0 \
-	-I$(SYS_INC)/webkitgtk-6.0 \
-	-I$(SYS_INC)/webkitgtk-6.0/jsc \
 	-I$(SYS_INC)/libsoup-3.0 \
 	-I$(SYS_INC)/pango-1.0 \
 	-I$(SYS_INC)/cairo \
@@ -34,11 +33,24 @@ INCLUDES := \
 	-I/usr/include/glib-2.0 \
 	-I/usr/lib/x86_64-linux-gnu/glib-2.0/include
 
-SYS_LIB := $(SYSROOT)/usr/lib/x86_64-linux-gnu
-# GTK 4 runs from the system; WebKitGTK 6.0 (the GTK 4 one) is unpacked into
-# .sysroot by setup-dev.sh, and the rpath finds it there.
+# A WebKitGTK built from source (see "WebKit from source" in README.md)
+# next to this checkout takes precedence over the unpacked 6.0 -dev subset.
+LOCAL_WEBKIT := $(abspath ../../WebKit-deps/install)
+ifneq ($(wildcard $(LOCAL_WEBKIT)/lib/pkgconfig/webkitgtk-6.0.pc),)
+INCLUDES := -I$(LOCAL_WEBKIT)/include/webkitgtk-6.0 -I$(LOCAL_WEBKIT)/include/webkitgtk-6.0/jsc $(INCLUDES)
+WEBKIT_LIB := $(LOCAL_WEBKIT)/lib
+WEBKIT_RPATH := -Wl,-rpath,'$$ORIGIN/../../WebKit-deps/install/lib'
+else
+INCLUDES := -I$(SYS_INC)/webkitgtk-6.0 -I$(SYS_INC)/webkitgtk-6.0/jsc $(INCLUDES)
+WEBKIT_LIB := $(SYS_LIB)
+WEBKIT_RPATH := -Wl,-rpath,'$$ORIGIN/$(SYS_LIB)'
+endif
+
+# GTK 4 runs from the system; WebKitGTK 6.0 ships here either from .sysroot
+# or from the local build, and the rpath finds it there.
 LIBS := \
-	-L$(SYS_LIB) -L/usr/lib/x86_64-linux-gnu -Wl,--disable-new-dtags -Wl,-rpath,'$$ORIGIN/$(SYS_LIB)' -lwebkitgtk-6.0 -ljavascriptcoregtk-6.0 -lgtk-4 \
+	-L$(WEBKIT_LIB) -L$(SYS_LIB) -L/usr/lib/x86_64-linux-gnu -Wl,--disable-new-dtags $(WEBKIT_RPATH) \
+	-lwebkitgtk-6.0 -ljavascriptcoregtk-6.0 -lgtk-4 \
 	-lpangocairo-1.0 -lpango-1.0 -lcairo -lcairo-gobject \
 	-lgdk_pixbuf-2.0 -lgraphene-1.0 -lharfbuzz -lsoup-3.0 \
 	-lsecret-1 -lgio-2.0 -lgobject-2.0 -lglib-2.0 -lm

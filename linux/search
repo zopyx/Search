@@ -15,10 +15,19 @@ cd "$(dirname "$0")"
 
 HELPERS="/usr/lib/x86_64-linux-gnu/webkitgtk-6.0"
 OURS="$(pwd)/.sysroot$HELPERS"
+LOCAL_WEBKIT="${WEBKIT_PREFIX:-$(cd ../.. && pwd)/WebKit-deps/install}"
 
 if [ ! -x ./search.bin ]; then
   echo "no ./search.bin: run ./setup-dev.sh && make first" >&2
   exit 1
+fi
+
+# WebKitGTK built from source next to the checkout: its helper processes
+# live under its own libexec directory (compiled in), so no overlay is
+# needed; it only needs LD_LIBRARY_PATH for its own libraries.
+if [ -d "$LOCAL_WEBKIT/libexec/webkitgtk-6.0" ] && [ -d "$LOCAL_WEBKIT/lib" ]; then
+  export LD_LIBRARY_PATH="$LOCAL_WEBKIT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  exec ./search.bin "$@"
 fi
 
 if [ -d "$HELPERS" ] || [ ! -d "$OURS" ]; then

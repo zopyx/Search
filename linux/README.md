@@ -160,6 +160,30 @@ WebKit libraries to the helpers.
   Handoff, Messages verification codes, Apple Passwords, the Mac auto-updater:
   no Linux counterpart.
 
+## WebKit from source
+
+The port runs on a locally built WebKitGTK 2.54.5 when one is installed in
+`../../WebKit-deps/install` (sibling of this checkout); the Makefile and
+`./search` detect it automatically and use it instead of `.sysroot`:
+
+    git clone --depth 1 --branch webkitgtk-2.54.5 https://github.com/WebKit/WebKit.git ../WebKit
+    # dev packages (GTK 4, GStreamer base/bad, ICU, libsoup 3, ...) unpacked into
+    # ../WebKit-deps/sysroot; pkg-config wrapper rewriting prefixes to it
+    cmake -S ../WebKit -B ../WebKit/WebKitBuild/GTK -GNinja -DPORT=GTK -DUSE_GTK4=ON \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX=$(cd ../.. && pwd)/WebKit-deps/install \
+      -DENABLE_VIDEO=ON -DENABLE_WEB_AUDIO=ON \
+      -DENABLE_DOCUMENTATION=OFF -DENABLE_INTROSPECTION=OFF \
+      -DENABLE_MINIBROWSER=OFF -DENABLE_WEBDRIVER=OFF -DENABLE_API_TESTS=OFF \
+      -DENABLE_SPEECH_SYNTHESIS=OFF -DENABLE_GAMEPAD=OFF \
+      -DENABLE_DEVELOPER_MODE=OFF -DUSE_LIBBACKTRACE=OFF \
+      -DCMAKE_SHARED_LINKER_FLAGS=-L../WebKit-deps/sysroot/usr/lib/x86_64-linux-gnu
+    ninja -C ../WebKit/WebKitBuild/GTK install
+
+The built library is linked with video and audio (GStreamer) enabled; its
+helper processes come from `WebKit-deps/install/libexec/webkitgtk-6.0`, so
+no bubblewrap overlay is needed (`./search` sets `LD_LIBRARY_PATH`).
+
 ## CI and releases
 
 - `.github/workflows/linux.yml` builds and tests the port on Ubuntu 24.04
