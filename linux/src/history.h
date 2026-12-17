@@ -15,6 +15,11 @@ typedef struct {
 typedef struct History History;
 
 History *history_open(const char *path);
+// Opens the history, decrypting a sealed history.jsonl with key when encrypt
+// is TRUE (legacy plain files still load) and writing future saves sealed.
+History *history_open_ex(const char *path, const guint8 key[32], gboolean encrypt);
+// Switches sealing on/off and rewrites the file immediately (migration).
+void history_set_encryption(History *history, const guint8 key[32], gboolean encrypt);
 void history_free(History *history);
 
 // Adds a visit, or moves the newest visit of the same url to the front and

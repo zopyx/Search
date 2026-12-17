@@ -207,6 +207,7 @@ gboolean profiles_save(Profiles *profiles) {
         g_warning("search: could not save profiles: %s", error->message);
         g_error_free(error);
     }
+    if (ok) g_chmod(path, 0600);
     g_free(path);
     g_free(data);
     g_key_file_free(file);

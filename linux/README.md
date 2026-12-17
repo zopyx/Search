@@ -513,6 +513,28 @@ so the frame is rebuilt in GTK.
   have no Linux counterpart; local logins live only in the desktop keyring.
   The page ends with a short note on passkey availability and clipboard
   verification codes.
+- **Security & vault** (Settings › Security): a status card shows whether
+  at-rest encryption is on, where the key lives (desktop keyring or 0600 key
+  file fallback), the 0700/0600 file permissions, keyring-backed passwords and
+  form hardening. The switch **Encrypt history and session at rest** seals
+  `history.jsonl`, `session.ini` and the closed-tab list with **AES-256-GCM**
+  (random 12-byte nonce, 16-byte tag, `SRCHATR1` header authenticated as
+  additional data) using the system's Nettle library (`-lnettle`; libgcrypt
+  headers are not present on the build host, while Nettle's `gcm.h` and
+  `libnettle.so` are). The 256-bit key is created in the desktop keyring
+  (libsecret schema `app.searchbrowser.SearchLinux.VaultKey`); when no Secret
+  Service is available it falls back to a 32-byte `atrest.key` file with mode
+  0600. Existing plain-text files still load and are sealed on the next save
+  (migration), turning the switch off rewrites them as plain text with mode
+  0600, and every config/data write now `chmod`s its file to 0600 (the config
+  and data trees are also tightened to 0700/0600 at start-up). `search://about`
+  repeats the security summary. **Limits**: bookmarks and `settings.ini` remain
+  plain text with 0600 permissions; keyring strength depends on the desktop's
+  Secret Service; the Mac's `EnableSecureEventInput` keylogger suppression has
+  no X11/Wayland equivalent here, so form protection is the hardened password
+  fields (`type=password`, `autocomplete=current-password`/`off` on the form,
+  spellcheck/autocorrect off, never logged) in `data/login.js` and
+  `data/autofill.js`.
 
 ## Passkeys and verification codes
 
@@ -652,7 +674,8 @@ is in Settings › Passwords, and Duplicate Tab here is `Ctrl+Shift+D` because
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-  make test          # address, omnibox, history, settings/settings index/transfer, bookmarks, session, tab sleep, profiles, spaces export, password tools/autofill, downloads, filter/adblock/suggest/translate/privacy, markdown, text, archive and document logic
+  make test          # address, omnibox, history, at-rest encryption (AES-256-GCM), settings/settings index/transfer, bookmarks, session, tab sleep, profiles, spaces export, password tools/autofill/login hardening, downloads, filter/adblock/suggest/translate/privacy, markdown, text, archive and document logic
+  ./tests/ui_security_xvfb.sh    # optional Xvfb UI test (display :54): Settings › Security status, at-rest toggle, sealed history/session, keyring/fallback, 0600 permissions
   ./tests/ui_omnibox_xvfb.sh      # optional Xvfb UI test (display :69): keywords, commands, e-mail typo, Clean Link, IDN
   ./tests/ui_documents_xvfb.sh   # optional Xvfb UI test (Markdown/text/archive/remote/PDF, display :62)
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
@@ -671,6 +694,15 @@ form filling against `tests/autofill_test_page.html`, an isolated keyring and
 Xvfb `:70` (overridable with `SEARCH_AF_UI_DISPLAY`): add/edit/delete address
 and card, masked card list, keyring contents via `secret-tool`, click-only
 address and card fills, and no full card number in the log or app log.
+
+`tests/ui_security_xvfb.sh` is the end-to-end check for Settings › Security
+under `Xvfb :54`: it starts with loose 0644 legacy plain history/session files,
+verifies start-up hardening to 0700 dirs/0600 files, opens Settings through
+the live search, toggles **Encrypt history and session at rest** against an
+isolated gnome-keyring (accepting the blank create-keyring prompt), checks the
+status card, verifies `SRCHATR1` sealed history/session with no URL plaintext,
+checks keyring storage (or 0600 32-byte key file fallback), and restarts to
+verify the history decrypts and still displays in `search://history`.
 
 `tests/ui_settings_xvfb.sh` checks the Settings window under `Xvfb :64`: the
 sidebar pages, live search across pages, the Advanced page, and Reset to
@@ -738,7 +770,8 @@ WebKit libraries to the helpers.
 | `src/menu.c` | The main menu table: entries, keys, enable/tick rules, `GMenuModel` |
 | `src/address.c` | Typed text → URL or search (`Address.swift`, `Engine.swift`), IDN hosts to punycode |
 | `src/omnibox.c` | Keywords, fuzzy matching, e-mail typo correction, Clean Link, IDN display, address bar commands |
-| `src/history.c` | History file, JSON-lines, suggestions, delete/clear, JSON/HTML export |
+| `src/history.c` | History file, JSON-lines, suggestions, delete/clear, JSON/HTML export; optional AES-256-GCM sealing via `atrest.c` |
+| `src/atrest.c` | AES-256-GCM at-rest encryption (Nettle), random keys, key file/base64 helpers, 0600/0700 permission hardening |
 | `src/downloads.c` | Download rows: state, speed, duplicates, unique paths |
 | `src/suggest.c` | Search-engine suggestions: endpoints, privacy filter, parsing, ranking, async libsoup client |
 | `src/bookmarks.c` | Bookmarks key file, folders, ordering, sort, HTML/INI export |
@@ -758,11 +791,11 @@ WebKit libraries to the helpers.
 | `src/adblock.c` | Adblock Plus syntax parser → WebKit content-rule JSON, filter lists, per-site exceptions (`FilterRules.swift`, `Shield.swift`) |
 | `src/importer.c` | Netscape bookmark HTML parser (links and folder hierarchy) |
 | `src/sites.c` | Per-site permissions and tracker-blocking overrides (`sites.ini`) |
-| `src/secrets.c` | Saved passwords in the system keyring (libsecret) |
+| `src/secrets.c` | Saved passwords, autofill and the at-rest vault key in the system keyring (libsecret) |
 | `src/autofill.c` | Address/card models, validation, Luhn/brand/expiry, mask, JSON and store payloads |
 | `src/autofill_secrets.c` | Addresses and payment cards in the system keyring (libsecret) |
 | `src/password_tools.c` | Password generator, validation, search matching, CSV import parser, clipboard one-time-code extraction |
-| `data/login.js` | Login form and one-time-code field detection, filling |
+| `data/login.js` | Login form and one-time-code field detection, filling; password-field hardening (`current-password`/form `off`, no logging) |
 | `data/autofill.js` | Address/contact/payment field detection and click-only form filling |
 | `src/internal.c` | `search://` pages as HTML |
 | `src/zoom.c` | Zoom levels remembered per site |

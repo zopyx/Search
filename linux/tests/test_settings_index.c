@@ -31,8 +31,8 @@ int main(void) {
     // Pages are all present, described, and in the sidebar's order.
     static const char *wanted_pages[] = {
         "general", "appearance", "layout", "omnibox", "profiles", "tabs",
-        "downloads", "privacy", "passwords", "adblock", "sites", "bookmarks",
-        "keyboard", "autofill", "developer", "advanced",
+        "downloads", "privacy", "passwords", "security", "adblock", "sites",
+        "bookmarks", "keyboard", "autofill", "developer", "advanced",
     };
     gsize page_count = 0;
     const SettingsPageInfo *pages = settings_index_pages(&page_count);
@@ -87,6 +87,15 @@ int main(void) {
 
     hits = settings_index_search("shortcut");
     EXPECT(results_contain(hits, "keyboard.shortcuts"), "search shortcut");
+    g_ptr_array_unref(hits);
+
+    hits = settings_index_search("vault");
+    EXPECT(results_contain(hits, "security.at-rest"), "search vault encryption");
+    EXPECT(results_contain(hits, "security.status"), "search vault status");
+    g_ptr_array_unref(hits);
+
+    hits = settings_index_search("encrypt");
+    EXPECT(results_contain(hits, "security.at-rest"), "search encrypt at rest");
     g_ptr_array_unref(hits);
 
     hits = settings_index_search("zzzznotathing");

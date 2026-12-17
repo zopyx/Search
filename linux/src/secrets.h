@@ -29,4 +29,10 @@ GPtrArray *secrets_list_all(Secrets *secrets);
 gboolean secrets_remove(Secrets *secrets, const char *origin, const char *username);
 void secrets_credentials_free(GPtrArray *credentials);
 
+// At-rest encryption key in the desktop keyring (base64 text). Returns NULL /
+// FALSE when no Secret Service is available; the caller then falls back to a
+// 0600 key file.
+char *secrets_vault_key_load(Secrets *secrets, const char *profile_id);
+gboolean secrets_vault_key_store(Secrets *secrets, const char *profile_id, const char *key_base64);
+
 #endif

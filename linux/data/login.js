@@ -24,6 +24,38 @@
     return r.width > 0 && r.height > 0;
   }
 
+  // Password fields never carry "autocomplete=on"/weak hints or spellcheck,
+  // and their form is marked autocomplete=off so the page cannot ask the
+  // engine to remember or spell-correct secrets. Never logs field values.
+  function hardenPasswordField(el) {
+    if (!el || !el.tagName || el.tagName !== 'INPUT' || el.type !== 'password') return;
+    var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    if (!ac || ac === 'on') {
+      el.setAttribute('autocomplete', 'current-password');
+    }
+    el.setAttribute('autocapitalize', 'off');
+    el.setAttribute('autocorrect', 'off');
+    el.setAttribute('spellcheck', 'false');
+    var form = el.form || (el.closest ? el.closest('form') : null);
+    if (form && !form.getAttribute('autocomplete')) form.setAttribute('autocomplete', 'off');
+  }
+
+  function hardenPasswordFields(root) {
+    try {
+      var scope = root || document;
+      if (!scope.querySelectorAll) return;
+      var inputs = scope.querySelectorAll('input[type=password]');
+      for (var i = 0; i < inputs.length; i++) hardenPasswordField(inputs[i]);
+    } catch (e) {}
+  }
+
+  try {
+    hardenPasswordFields(document);
+    if (document.addEventListener) {
+      document.addEventListener('DOMContentLoaded', function () { hardenPasswordFields(document); });
+    }
+  } catch (e) {}
+
   function usernameFor(pass) {
     var form = pass.form || pass.closest('form') || document;
     var sels = [
@@ -79,6 +111,7 @@
       return;
     }
     var pass = t.type === 'password' ? t : null;
+    if (pass) hardenPasswordField(pass);
     if (!pass) {
       var form = t.form || t.closest('form') || document;
       var p = form.querySelector('input[type=password]');
@@ -95,6 +128,7 @@
     if (!form || form.tagName !== 'FORM') return;
     var pass = form.querySelector('input[type=password]');
     if (!pass || !pass.value) return;
+    hardenPasswordField(pass);
     var user = usernameFor(pass);
     lastPassword = pass;
     lastUsername = user;

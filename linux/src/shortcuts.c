@@ -621,6 +621,8 @@ void shortcuts_save(Shortcuts *shortcuts) {
     if (!g_file_set_contents(shortcuts->path, data, (gssize)len, &error)) {
         g_warning("search: could not save shortcuts to %s: %s", shortcuts->path, error->message);
         g_error_free(error);
+    } else {
+        g_chmod(shortcuts->path, 0600);
     }
     g_free(data);
     g_key_file_free(file);

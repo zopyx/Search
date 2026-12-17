@@ -1,7 +1,9 @@
 #include "history.h"
+#include "atrest.h"
 #include "omnibox.h"
 
 #include <glib/gstdio.h>
+#include <gio/gio.h>
 #include <string.h>
 
 #define HISTORY_MOST 5000
@@ -9,6 +11,8 @@
 struct History {
     char *path;
     GPtrArray *entries; // HistoryEntry*, newest first
+    guint8 *key;        // 32-byte at-rest key when encrypt is on
+    gboolean encrypt;
 };
 
 static void entry_free(gpointer data) {
@@ -105,7 +109,16 @@ static char *field(const char *line, const char *key) {
 
 static void load(History *history) {
     char *contents = NULL;
-    if (!g_file_get_contents(history->path, &contents, NULL, NULL)) return;
+    GError *read_error = NULL;
+    if (!atrest_read_text(history->path, history->key, history->encrypt, &contents, NULL, &read_error)) {
+        if (read_error != NULL) {
+            if (!g_error_matches(read_error, G_FILE_ERROR, G_FILE_ERROR_NOENT) &&
+                !g_error_matches(read_error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
+                g_warning("search: could not read history from %s: %s", history->path, read_error->message);
+            g_error_free(read_error);
+        }
+        return;
+    }
     char **lines = g_strsplit(contents, "\n", -1);
     GPtrArray *loaded = g_ptr_array_new_with_free_func(entry_free);
     for (int i = 0; lines[i]; i++) {
@@ -146,11 +159,8 @@ static void save(History *history) {
         g_free(url);
         g_free(title);
     }
-    char *dir = g_path_get_dirname(history->path);
-    g_mkdir_with_parents(dir, 0700);
-    g_free(dir);
     GError *error = NULL;
-    if (!g_file_set_contents(history->path, out->str, (gssize)out->len, &error)) {
+    if (!atrest_write_text(history->path, out->str, (gssize)out->len, history->key, history->encrypt, &error)) {
         g_warning("search: could not save history to %s: %s", history->path, error->message);
         g_error_free(error);
     }
@@ -158,15 +168,42 @@ static void save(History *history) {
 }
 
 History *history_open(const char *path) {
+    return history_open_ex(path, NULL, FALSE);
+}
+
+History *history_open_ex(const char *path, const guint8 key[32], gboolean encrypt) {
     History *history = g_new0(History, 1);
     history->path = g_strdup(path);
     history->entries = g_ptr_array_new_with_free_func(entry_free);
+    if (encrypt && key != NULL) {
+        history->key = g_malloc(ATREST_KEY_SIZE);
+        memcpy(history->key, key, ATREST_KEY_SIZE);
+        history->encrypt = TRUE;
+    }
     load(history);
     return history;
 }
 
+void history_set_encryption(History *history, const guint8 key[32], gboolean encrypt) {
+    if (history == NULL) return;
+    if (history->key != NULL) memset(history->key, 0, ATREST_KEY_SIZE);
+    g_free(history->key);
+    history->key = NULL;
+    history->encrypt = FALSE;
+    if (encrypt && key != NULL) {
+        history->key = g_malloc(ATREST_KEY_SIZE);
+        memcpy(history->key, key, ATREST_KEY_SIZE);
+        history->encrypt = TRUE;
+    }
+    save(history);
+}
+
 void history_free(History *history) {
     if (history == NULL) return;
+    if (history->key != NULL) {
+        memset(history->key, 0, ATREST_KEY_SIZE);
+        g_free(history->key);
+    }
     g_ptr_array_unref(history->entries);
     g_free(history->path);
     g_free(history);

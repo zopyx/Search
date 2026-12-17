@@ -6,6 +6,7 @@
 struct Secrets {
     SecretSchema *schema;
     char *schema_name;
+    char *profile_id;
 };
 
 Secrets *secrets_new(void) {
@@ -24,6 +25,7 @@ Secrets *secrets_new_for_profile(const char *profile_id) {
                                   "origin", SECRET_SCHEMA_ATTRIBUTE_STRING,
                                   "username", SECRET_SCHEMA_ATTRIBUTE_STRING, NULL);
     s->schema_name = name; // owned by s, freed in secrets_free
+    s->profile_id = g_strdup(profile_id);
     return s;
 }
 
@@ -31,6 +33,7 @@ void secrets_free(Secrets *secrets) {
     if (secrets == NULL) return;
     if (secrets->schema) secret_schema_unref(secrets->schema);
     g_free(secrets->schema_name);
+    g_free(secrets->profile_id);
     g_free(secrets);
 }
 
@@ -134,4 +137,55 @@ gboolean secrets_remove(Secrets *secrets, const char *origin, const char *userna
 
 void secrets_credentials_free(GPtrArray *credentials) {
     if (credentials) g_ptr_array_unref(credentials);
+}
+
+// The at-rest key uses its own schema so it never shows up in the password
+// manager's credential searches. "personal" keeps the original namespace.
+static SecretSchema *vault_schema_new(const char *profile_id) {
+    char *name;
+    if (profile_id == NULL || profile_id[0] == '\0' || strcmp(profile_id, "personal") == 0) {
+        name = g_strdup("app.searchbrowser.SearchLinux.VaultKey");
+    } else {
+        name = g_strdup_printf("app.searchbrowser.SearchLinux.VaultKey.Profile.%s", profile_id);
+    }
+    SecretSchema *schema = secret_schema_new(name, SECRET_SCHEMA_NONE,
+                                             "purpose", SECRET_SCHEMA_ATTRIBUTE_STRING, NULL);
+    g_free(name);
+    return schema;
+}
+
+char *secrets_vault_key_load(Secrets *secrets, const char *profile_id) {
+    if (secrets == NULL) return NULL;
+    const char *pid = profile_id != NULL ? profile_id : secrets->profile_id;
+    SecretSchema *schema = vault_schema_new(pid);
+    if (schema == NULL) return NULL;
+    GHashTable *attrs = g_hash_table_new(g_str_hash, g_str_equal);
+    g_hash_table_insert(attrs, (gpointer) "purpose", (gpointer) "at-rest-key");
+    GError *error = NULL;
+    gchar *value = secret_password_lookupv_sync(schema, attrs, NULL, &error);
+    if (error != NULL) g_error_free(error);
+    g_hash_table_unref(attrs);
+    secret_schema_unref(schema);
+    if (value == NULL || value[0] == '\0') {
+        g_free(value);
+        return NULL;
+    }
+    return value; // caller frees with g_free
+}
+
+gboolean secrets_vault_key_store(Secrets *secrets, const char *profile_id, const char *key_base64) {
+    if (secrets == NULL || key_base64 == NULL || key_base64[0] == '\0') return FALSE;
+    const char *pid = profile_id != NULL ? profile_id : secrets->profile_id;
+    SecretSchema *schema = vault_schema_new(pid);
+    if (schema == NULL) return FALSE;
+    GHashTable *attrs = g_hash_table_new(g_str_hash, g_str_equal);
+    g_hash_table_insert(attrs, (gpointer) "purpose", (gpointer) "at-rest-key");
+    GError *error = NULL;
+    gboolean ok = secret_password_storev_sync(schema, attrs, SECRET_COLLECTION_DEFAULT,
+                                              "Search: at-rest encryption key",
+                                              key_base64, NULL, &error);
+    if (error != NULL) g_error_free(error);
+    g_hash_table_unref(attrs);
+    secret_schema_unref(schema);
+    return ok;
 }

@@ -62,6 +62,7 @@ int main(void) {
     EXPECT(s->reader_font_size == 19, "default reader font 19");
     EXPECT(s->reader_line_width == 680, "default reader width 680");
     EXPECT(s->reader_theme == READER_THEME_AUTO, "default reader theme auto");
+    EXPECT(s->encrypt_at_rest == FALSE, "at-rest encryption off by default");
 
     s->engine = ENGINE_DUCKDUCKGO;
     s->block_ads = FALSE;
@@ -84,6 +85,7 @@ int main(void) {
     s->omnibox_commands = FALSE;
     s->web_inspector = FALSE;
     s->developer_local = FALSE;
+    s->encrypt_at_rest = TRUE;
     s->theme = THEME_DARK;
     s->newtab_bg = NEWTAB_BG_MURAL;
     g_free(s->newtab_color);
@@ -137,6 +139,7 @@ int main(void) {
     EXPECT(again->omnibox_commands == FALSE, "omnibox commands saved");
     EXPECT(again->web_inspector == FALSE, "web inspector saved");
     EXPECT(again->developer_local == FALSE, "developer mode local saved");
+    EXPECT(again->encrypt_at_rest == TRUE, "at-rest encryption saved");
     EXPECT(again->theme == THEME_DARK, "theme saved");
     EXPECT(again->newtab_bg == NEWTAB_BG_MURAL, "new tab background type saved");
     EXPECT(g_strcmp0(again->newtab_color, "#123456") == 0, "new tab colour saved");

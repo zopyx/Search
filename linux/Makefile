@@ -53,11 +53,11 @@ LIBS := \
 	-lwebkitgtk-6.0 -ljavascriptcoregtk-6.0 -lgtk-4 \
 	-lpangocairo-1.0 -lpango-1.0 -lcairo -lcairo-gobject \
 	-lgdk_pixbuf-2.0 -lgraphene-1.0 -lharfbuzz -lsoup-3.0 \
-	-lsecret-1 -lgio-2.0 -lgobject-2.0 -lglib-2.0 -lm -lz
+	-lsecret-1 -lnettle -lgio-2.0 -lgobject-2.0 -lglib-2.0 -lm -lz
 else
 PKG_MODULES := gtk4 webkitgtk-6.0 libsecret-1 libsoup-3.0
 INCLUDES := $(shell pkg-config --cflags $(PKG_MODULES))
-LIBS := $(shell pkg-config --libs $(PKG_MODULES)) -lm -lz
+LIBS := $(shell pkg-config --libs $(PKG_MODULES)) -lnettle -lm -lz
 endif
 
 GLIB_CFLAGS := $(shell pkg-config --cflags glib-2.0 gobject-2.0 gio-2.0 2>/dev/null)
@@ -73,7 +73,7 @@ CFLAGS ?= -O2 -g
 ALL_CFLAGS := $(CFLAGS) $(WARN) $(INCLUDES) $(GLIB_CFLAGS)
 
 RESOURCES := $(BUILD)/resources.c
-CORE := src/address.c src/omnibox.c src/history.c src/settings.c src/settings_index.c src/settings_transfer.c src/bookmarks.c src/session.c src/tabstate.c src/profiles.c src/spaces_export.c src/hides.c src/importer.c src/devmode.c src/secrets.c src/autofill.c src/autofill_secrets.c src/password_tools.c src/internal.c src/zoom.c src/privacy.c src/downloads.c src/sites.c src/menu.c src/shortcuts.c src/filters.c src/adblock.c src/suggest.c src/translate.c src/reading.c src/markdown.c src/archive.c src/textfile.c src/docview.c src/main.c
+CORE := src/address.c src/omnibox.c src/history.c src/atrest.c src/settings.c src/settings_index.c src/settings_transfer.c src/bookmarks.c src/session.c src/tabstate.c src/profiles.c src/spaces_export.c src/hides.c src/importer.c src/devmode.c src/secrets.c src/autofill.c src/autofill_secrets.c src/password_tools.c src/internal.c src/zoom.c src/privacy.c src/downloads.c src/sites.c src/menu.c src/shortcuts.c src/filters.c src/adblock.c src/suggest.c src/translate.c src/reading.c src/markdown.c src/archive.c src/textfile.c src/docview.c src/main.c
 OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE)) $(BUILD)/resources.o
 
 .PHONY: all test run clean
@@ -84,7 +84,7 @@ all: search.bin
 search.bin: $(OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $(OBJS) $(LIBS)
 
-$(BUILD)/%.o: src/%.c src/address.h src/omnibox.h src/history.h src/settings.h src/settings_index.h src/settings_transfer.h src/bookmarks.h src/session.h src/tabstate.h src/profiles.h src/spaces_export.h src/hides.h src/importer.h src/devmode.h src/secrets.h src/autofill.h src/autofill_secrets.h src/password_tools.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h src/sites.h src/filters.h src/adblock.h src/suggest.h src/translate.h src/reading.h src/markdown.h src/archive.h src/textfile.h src/docview.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/address.h src/omnibox.h src/history.h src/atrest.h src/settings.h src/settings_index.h src/settings_transfer.h src/bookmarks.h src/session.h src/tabstate.h src/profiles.h src/spaces_export.h src/hides.h src/importer.h src/devmode.h src/secrets.h src/autofill.h src/autofill_secrets.h src/password_tools.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h src/sites.h src/filters.h src/adblock.h src/suggest.h src/translate.h src/reading.h src/markdown.h src/archive.h src/textfile.h src/docview.h | $(BUILD)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 
 $(RESOURCES): $(wildcard data/*) | $(BUILD)
@@ -104,8 +104,11 @@ $(BUILD)/test_address: tests/test_address.c src/address.c src/address.h src/omni
 $(BUILD)/test_omnibox: tests/test_omnibox.c src/omnibox.c src/omnibox.h src/address.c src/address.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_omnibox.c src/omnibox.c src/address.c -lglib-2.0
 
-$(BUILD)/test_history: tests/test_history.c src/history.c src/history.h src/omnibox.c src/omnibox.h src/address.c src/address.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_history.c src/history.c src/omnibox.c src/address.c -lglib-2.0
+$(BUILD)/test_history: tests/test_history.c src/history.c src/history.h src/atrest.c src/atrest.h src/omnibox.c src/omnibox.h src/address.c src/address.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_history.c src/history.c src/atrest.c src/omnibox.c src/address.c -lglib-2.0 -lgio-2.0 -lnettle
+
+$(BUILD)/test_atrest: tests/test_atrest.c src/atrest.c src/atrest.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_atrest.c src/atrest.c -lglib-2.0 -lgio-2.0 -lnettle
 
 $(BUILD)/test_settings: tests/test_settings.c src/settings.c src/settings.h src/translate.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_settings.c src/settings.c src/translate.c -lglib-2.0 -lgio-2.0
@@ -176,8 +179,8 @@ $(BUILD)/test_adblock: tests/test_adblock.c src/adblock.c src/adblock.h | $(BUIL
 $(BUILD)/test_suggest: tests/test_suggest.c src/suggest.c src/suggest.h src/address.c src/address.h src/omnibox.c src/omnibox.h src/settings.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(SUGGEST_TEST_INCLUDES) $(GLIB_CFLAGS) -o $@ tests/test_suggest.c src/suggest.c src/address.c src/omnibox.c $(SUGGEST_TEST_LIBS)
 
-$(BUILD)/test_privacy: tests/test_privacy.c src/privacy.c src/privacy.h src/history.c src/history.h src/omnibox.c src/omnibox.h src/address.c src/address.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_privacy.c src/privacy.c src/history.c src/omnibox.c src/address.c -lglib-2.0
+$(BUILD)/test_privacy: tests/test_privacy.c src/privacy.c src/privacy.h src/history.c src/history.h src/atrest.c src/atrest.h src/omnibox.c src/omnibox.h src/address.c src/address.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_privacy.c src/privacy.c src/history.c src/atrest.c src/omnibox.c src/address.c -lglib-2.0 -lgio-2.0 -lnettle
 
 $(BUILD)/test_markdown: tests/test_markdown.c src/markdown.c src/markdown.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_markdown.c src/markdown.c -lglib-2.0
@@ -194,10 +197,11 @@ $(BUILD)/test_docview: tests/test_docview.c src/docview.c src/docview.h src/mark
 $(BUILD)/test_reading: tests/test_reading.c src/reading.c src/reading.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_reading.c src/reading.c -lglib-2.0 -lm
 
-test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)/test_settings $(BUILD)/test_settings_index $(BUILD)/test_settings_transfer $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_tabsleep $(BUILD)/test_profiles $(BUILD)/test_spaces_export $(BUILD)/test_hides $(BUILD)/test_sites $(BUILD)/test_importer $(BUILD)/test_password_tools $(BUILD)/test_autofill $(BUILD)/test_devmode $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_downloads $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_filters $(BUILD)/test_adblock $(BUILD)/test_suggest $(BUILD)/test_translate $(BUILD)/test_privacy $(BUILD)/test_reading $(BUILD)/test_markdown $(BUILD)/test_textfile $(BUILD)/test_archive $(BUILD)/test_docview
+test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)/test_atrest $(BUILD)/test_settings $(BUILD)/test_settings_index $(BUILD)/test_settings_transfer $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_tabsleep $(BUILD)/test_profiles $(BUILD)/test_spaces_export $(BUILD)/test_hides $(BUILD)/test_sites $(BUILD)/test_importer $(BUILD)/test_password_tools $(BUILD)/test_autofill $(BUILD)/test_devmode $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_downloads $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_filters $(BUILD)/test_adblock $(BUILD)/test_suggest $(BUILD)/test_translate $(BUILD)/test_privacy $(BUILD)/test_reading $(BUILD)/test_markdown $(BUILD)/test_textfile $(BUILD)/test_archive $(BUILD)/test_docview
 	$(BUILD)/test_address
 	$(BUILD)/test_omnibox
 	$(BUILD)/test_history
+	$(BUILD)/test_atrest
 	$(BUILD)/test_settings
 	$(BUILD)/test_settings_index
 	$(BUILD)/test_settings_transfer
@@ -212,6 +216,7 @@ test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)
 	$(BUILD)/test_password_tools
 	$(BUILD)/test_autofill
 	node tests/test_autofill_js.js
+	node tests/test_login_js.js
 	$(BUILD)/test_devmode
 	$(BUILD)/test_internal
 	$(BUILD)/test_zoom

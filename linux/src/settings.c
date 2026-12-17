@@ -272,6 +272,7 @@ static void settings_defaults(Settings *s) {
     s->omnibox_commands = TRUE;
     s->web_inspector = TRUE;
     s->developer_local = TRUE;
+    s->encrypt_at_rest = FALSE;
     s->theme = THEME_SYSTEM;
     s->newtab_bg = NEWTAB_BG_PLAIN;
     g_free(s->newtab_color);
@@ -414,6 +415,7 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
     s->omnibox_commands = read_bool(file, "omnibox-commands", s->omnibox_commands);
     s->web_inspector = read_bool(file, "web-inspector", s->web_inspector);
     s->developer_local = read_bool(file, "developer-local", s->developer_local);
+    s->encrypt_at_rest = read_bool(file, "encrypt-at-rest", s->encrypt_at_rest);
     s->translate_enabled = read_bool(file, "translate-enabled", s->translate_enabled);
     s->darken_light_pages = read_bool(file, "darken-light-pages", s->darken_light_pages);
     s->tab_sleep_enabled = read_bool(file, "tab-sleep-enabled", s->tab_sleep_enabled);
@@ -500,6 +502,7 @@ static void settings_fill_file(const Settings *s, GKeyFile *file) {
     g_key_file_set_boolean(file, "general", "omnibox-commands", s->omnibox_commands);
     g_key_file_set_boolean(file, "general", "web-inspector", s->web_inspector);
     g_key_file_set_boolean(file, "general", "developer-local", s->developer_local);
+    g_key_file_set_boolean(file, "general", "encrypt-at-rest", s->encrypt_at_rest);
     g_key_file_set_boolean(file, "general", "translate-enabled", s->translate_enabled);
     g_key_file_set_string(file, "general", "translate-target",
                           s->translate_target ? s->translate_target : TRANSLATE_DEFAULT_TARGET);
@@ -573,6 +576,8 @@ void settings_save(Settings *s) {
     if (!g_file_set_contents(s->path, data, (gssize)len, &error)) {
         g_warning("search: could not save settings to %s: %s", s->path, error->message);
         g_error_free(error);
+    } else {
+        g_chmod(s->path, 0600);
     }
     g_free(data);
     g_key_file_free(file);

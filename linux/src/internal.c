@@ -67,7 +67,10 @@ char *internal_page(const char *name, const PageLink *links, guint count) {
                         "ad blocking, saved passwords in the system keyring. Passkeys (WebAuthn) are "
                         "not available on Linux: WebKitGTK 2.54.5 is built without WebAuthn and has "
                         "no GTK passkey API; Apple Passwords and Messages verification codes are "
-                        "macOS-only.</p>");
+                        "macOS-only.</p>"
+                        "<p class=\"url\">Settings › Security shows the vault status: history, session "
+                        "and closed tabs can be sealed at rest with AES-256-GCM (key in the desktop "
+                        "keyring or a 0600 key file); config and data files are kept at 0600.</p>");
     } else if (count == 0) {
         g_string_append(html, "<p class=\"empty\">Nothing here yet.</p>");
     } else {

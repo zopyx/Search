@@ -32,6 +32,9 @@ static const SettingsPageInfo pages[] = {
     {"passwords", "Passwords",
      "Saved logins in the system keyring, password filling and the password generator.",
      "passwords login keyring credentials generator csv import autofill filling forms"},
+    {"security", "Security",
+     "At-rest encryption, key storage, file permissions and form security status.",
+     "security vault encryption at-rest aes gcm keyring key permissions 0600 passwords forms"},
     {"adblock", "Ad Blocking",
      "Filter lists, paused sites and per-tab diagnostics.",
      "adblock ads trackers filter lists paused exceptions diagnostics"},
@@ -155,6 +158,13 @@ static const SettingsEntry entries[] = {
     {"passwords.import", "passwords", "Import passwords",
      "Import saved logins from a browser CSV export.",
      "passwords csv import login"},
+
+    {"security.at-rest", "security", "Encrypt history and session at rest",
+     "Seals history.jsonl, session.ini and closed tabs with AES-256-GCM using a key in the system keyring or a 0600 key file.",
+     "security vault encryption at-rest aes gcm history session closed tabs keyring"},
+    {"security.status", "security", "Vault & Security Status",
+     "Shows encryption, key storage, file permissions, keyring passwords and form hardening status.",
+     "security vault status indicator permissions 0600 keyring password fields form"},
 
     {"adblock.block-ads", "adblock", "Block trackers and ads",
      "Master switch for the compiled filter lists; per-site exceptions and lists are below.",

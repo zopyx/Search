@@ -712,3 +712,17 @@ row.tab-group > box { padding: 0 8px; }
 .preset-mural-rings { background-image: linear-gradient(135deg, #0d1b2a 0%, #1b3a5c 35%, #0d1b2a 55%, #1b3a5c 80%, #0d1b2a 100%); }
 .preset-mural-grid { background-image: linear-gradient(135deg, #0f141b 0%, #243447 50%, #0f141b 100%); }
 .preset-mural-aurora { background-image: linear-gradient(135deg, #0a1220 0%, #1e5f6e 35%, #3b2a73 65%, #152238 100%); }
+
+/* Security / vault status card (Settings › Security) */
+.security-card {
+  margin: 0 0 14px 0; padding: 14px 16px; border-radius: 10px;
+  border: 1px solid #d6d6d6; background-color: #f7f7f7;
+}
+.dark .security-card { border-color: #3a3a3a; background-color: #232323; }
+.security-heading { font-size: 13px; font-weight: 700; }
+.security-status { font-size: 12px; font-weight: 600; }
+.security-detail { font-size: 11px; opacity: 0.78; }
+.security-on { color: #1a7f37; }
+.dark .security-on { color: #5fd38a; }
+.security-off { color: #b35900; }
+.dark .security-off { color: #f0a35e; }
