@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "ai.h"
 #include "translate.h"
 
 #include <glib/gstdio.h>
@@ -296,6 +297,11 @@ static void settings_defaults(Settings *s) {
     s->translate_target = g_strdup(TRANSLATE_DEFAULT_TARGET);
     g_free(s->translate_endpoint);
     s->translate_endpoint = g_strdup(TRANSLATE_DEFAULT_ENDPOINT);
+    s->ai_enabled = FALSE;
+    g_free(s->ai_endpoint);
+    s->ai_endpoint = g_strdup(AI_DEFAULT_ENDPOINT);
+    g_free(s->ai_model);
+    s->ai_model = g_strdup(AI_DEFAULT_MODEL);
     s->tab_sleep_enabled = TRUE;
     s->tab_sleep_minutes = 30;
     s->tab_sleep_max_tabs = 12;
@@ -386,6 +392,8 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
         }
     }
     read_string(file, "translate-endpoint", &s->translate_endpoint);
+    read_string(file, "ai-endpoint", &s->ai_endpoint);
+    read_string(file, "ai-model", &s->ai_model);
 
     s->block_ads = read_bool(file, "block-ads", s->block_ads);
     s->restore_session = read_bool(file, "restore-session", s->restore_session);
@@ -415,6 +423,7 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
     s->web_inspector = read_bool(file, "web-inspector", s->web_inspector);
     s->developer_local = read_bool(file, "developer-local", s->developer_local);
     s->translate_enabled = read_bool(file, "translate-enabled", s->translate_enabled);
+    s->ai_enabled = read_bool(file, "ai-enabled", s->ai_enabled);
     s->darken_light_pages = read_bool(file, "darken-light-pages", s->darken_light_pages);
     s->tab_sleep_enabled = read_bool(file, "tab-sleep-enabled", s->tab_sleep_enabled);
     GError *e = NULL;
@@ -505,6 +514,11 @@ static void settings_fill_file(const Settings *s, GKeyFile *file) {
                           s->translate_target ? s->translate_target : TRANSLATE_DEFAULT_TARGET);
     g_key_file_set_string(file, "general", "translate-endpoint",
                           s->translate_endpoint ? s->translate_endpoint : TRANSLATE_DEFAULT_ENDPOINT);
+    g_key_file_set_boolean(file, "general", "ai-enabled", s->ai_enabled);
+    g_key_file_set_string(file, "general", "ai-endpoint",
+                          s->ai_endpoint ? s->ai_endpoint : AI_DEFAULT_ENDPOINT);
+    g_key_file_set_string(file, "general", "ai-model",
+                          s->ai_model ? s->ai_model : AI_DEFAULT_MODEL);
     g_key_file_set_boolean(file, "general", "tab-sleep-enabled", s->tab_sleep_enabled);
     g_key_file_set_integer(file, "general", "tab-sleep-minutes", s->tab_sleep_minutes);
     g_key_file_set_integer(file, "general", "tab-sleep-max-tabs", s->tab_sleep_max_tabs);
@@ -589,5 +603,7 @@ void settings_free(Settings *s) {
     g_free(s->last_download_dir);
     g_free(s->translate_target);
     g_free(s->translate_endpoint);
+    g_free(s->ai_endpoint);
+    g_free(s->ai_model);
     g_free(s);
 }

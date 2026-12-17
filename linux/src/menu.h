@@ -72,6 +72,7 @@ typedef struct {
     gboolean autoscroll;
     gboolean inspector_available; // Settings › Developer › Web Inspector is on
     gboolean developer_mode;      // Developer Mode for the active site
+    gboolean ai_enabled;          // Settings › AI › Enable AI features
 } MenuContext;
 
 // The flat table of menu entries (in section order).

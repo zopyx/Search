@@ -101,6 +101,7 @@ int main(void) {
         "show-sidebar", "zoom-in", "zoom-out", "actual-size", "reload", "reload-origin",
         "reader", "page-outline", "auto-scroll", "hide-elements", "full-screen", "block-ads", "restore-session",
         "site-settings",
+        "summarize-page", "ask-about-page", "draft-from-page",
         "web-inspector", "javascript-console", "inspect-element", "developer-mode",
         "theme",
         "split-view", "separate-split", "previous-tab", "next-tab", "switch-tab", "goto-tab-1",
@@ -152,6 +153,15 @@ int main(void) {
     EXPECT(!menu_item_enabled(menu_item_find("developer-mode"), &ctx), "developer mode still needs a web page");
     ctx.web_page = TRUE;
     EXPECT(menu_item_enabled(menu_item_find("developer-mode"), &ctx), "developer mode on a web page");
+    EXPECT(!menu_item_enabled(menu_item_find("summarize-page"), &ctx), "AI menu needs the setting on");
+    ctx.ai_enabled = TRUE;
+    EXPECT(menu_item_enabled(menu_item_find("summarize-page"), &ctx), "summarize on a web page");
+    EXPECT(menu_item_enabled(menu_item_find("ask-about-page"), &ctx), "ask on a web page");
+    EXPECT(menu_item_enabled(menu_item_find("draft-from-page"), &ctx), "draft on a web page");
+    ctx.private_tab = TRUE;
+    EXPECT(!menu_item_enabled(menu_item_find("ask-about-page"), &ctx), "AI menu off in a private tab");
+    ctx.private_tab = FALSE;
+    ctx.ai_enabled = FALSE;
     EXPECT(!menu_item_checked(menu_item_find("developer-mode"), &ctx), "developer mode unticked");
     ctx.developer_mode = TRUE;
     EXPECT(menu_item_checked(menu_item_find("developer-mode"), &ctx), "developer mode ticked");

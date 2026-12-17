@@ -59,6 +59,10 @@ static const MenuItem menu_table[] = {
     { MENU_VIEW, "hidden-on-site", "Hidden on This Site…", "<Control><Shift>u", MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, "site-settings", "Site Settings…", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
+    { MENU_VIEW, "summarize-page", "Summarize Page", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_VIEW, "ask-about-page", "Ask About This Page…", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_VIEW, "draft-from-page", "Draft from Page", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_VIEW, "web-inspector", "Web Inspector", "<Control><Shift>i", MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, "javascript-console", "JavaScript Console", "<Control><Shift>j", MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, "inspect-element", "Inspect Element", "<Control><Alt>c", MENU_ITEM_ACTION, NULL },
@@ -219,6 +223,9 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
     if (strcmp(a, "bookmark-this-page") == 0 || strcmp(a, "hidden-on-site") == 0)
         return is_web(ctx) && !ctx->private_tab;
     if (strcmp(a, "find-next") == 0 || strcmp(a, "find-previous") == 0) return is_web(ctx) && ctx->find_open;
+    if (strcmp(a, "summarize-page") == 0 || strcmp(a, "ask-about-page") == 0 ||
+        strcmp(a, "draft-from-page") == 0)
+        return is_web(ctx) && ctx->ai_enabled && !ctx->private_tab;
     if (strcmp(a, "web-inspector") == 0 || strcmp(a, "javascript-console") == 0 ||
         strcmp(a, "inspect-element") == 0)
         return ctx->has_tab && ctx->inspector_available;
