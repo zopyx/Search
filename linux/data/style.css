@@ -712,3 +712,31 @@ row.tab-group > box { padding: 0 8px; }
 .preset-mural-rings { background-image: linear-gradient(135deg, #0d1b2a 0%, #1b3a5c 35%, #0d1b2a 55%, #1b3a5c 80%, #0d1b2a 100%); }
 .preset-mural-grid { background-image: linear-gradient(135deg, #0f141b 0%, #243447 50%, #0f141b 100%); }
 .preset-mural-aurora { background-image: linear-gradient(135deg, #0a1220 0%, #1e5f6e 35%, #3b2a73 65%, #152238 100%); }
+
+/* Extensions: Settings › Extensions, sidebar action buttons and dialogs */
+.extensions-bar { padding: 2px 8px 4px; }
+.extension-button {
+  min-width: 22px; min-height: 22px; padding: 2px 6px;
+  font-size: 12px; font-weight: 600; border-radius: 6px;
+}
+.light .extension-button { color: #8c8c8c; }
+.dark .extension-button { color: #949494; }
+.light .extension-button:hover { background-color: #f6f6f6; color: #171717; }
+.dark .extension-button:hover { background-color: #262626; color: #ededed; }
+.extension-row {
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  border-radius: 8px; padding: 10px; margin-top: 4px;
+}
+.extension-name { font-weight: 600; }
+.extension-heading { font-weight: 600; margin-top: 6px; }
+.extension-meta { font-size: 11px; opacity: 0.6; }
+.extension-desc { font-size: 12px; opacity: 0.85; }
+.extension-permissions { font-size: 11px; opacity: 0.8; }
+.extension-note {
+  font-size: 11px; opacity: 0.85;
+  background-color: rgba(255, 196, 0, 0.12);
+  padding: 6px; border-radius: 6px;
+}
+.extension-actions { margin-top: 2px; }
+.extension-dialog-box { padding: 16px; }
+.extension-dialog-title { font-weight: 700; font-size: 15px; }

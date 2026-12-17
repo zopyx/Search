@@ -35,6 +35,7 @@
 #include "archive.h"
 #include "textfile.h"
 #include "docview.h"
+#include "extensions.h"
 
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
@@ -291,6 +292,10 @@ struct App {
     DevMode *devmode;
     GtkWidget *settings_window;
     gpointer settings_ui; // SettingsUi, NULL while the dialog is closed
+    ExtensionsStore *extensions;
+    ExtensionStorage *extension_storage;
+    GtkWidget *extensions_bar;      // sidebar row of extension action buttons
+    GtkWidget *extensions_page_box; // Settings › Extensions content (weak)
     GtkWidget *appearance_bg_dropdown;
     GtkWidget *appearance_color_entry;
     GtkWidget *appearance_image_label;
@@ -517,6 +522,10 @@ static void on_fullscreen_changed(GObject *window, GParamSpec *spec, gpointer da
 static void shortcuts_apply_accels(App *app);
 static void install_content_scripts(App *app, Tab *tab);
 static void apply_peek_modifier(App *app);
+static void apply_extensions_all(App *app);
+static void extensions_refresh_sidebar(App *app);
+static void extensions_page_refresh(App *app);
+static void on_ext_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void open_hidden_dialog(App *app);
 static const char *site_permission_title(SitePermission permission);
 static const char *site_decision_title(SiteDecision decision);
@@ -1643,6 +1652,41 @@ static void install_content_scripts(App *app, Tab *tab) {
         webkit_user_content_manager_add_script(manager, translate_script);
         webkit_user_script_unref(translate_script);
     }
+    // Chrome-style extensions: each content script becomes a WebKitUserScript
+    // restricted by its match-pattern allow list. This is the port's own
+    // lightweight loader, not WebKit's WebExtension engine (see extensions.h).
+    if (app->extensions != NULL) {
+        for (guint e = 0; e < extensions_store_count(app->extensions); e++) {
+            Extension *ext = extensions_store_at(app->extensions, e);
+            if (ext == NULL || !ext->enabled) continue;
+            for (guint c = 0; c < ext->content_scripts->len; c++) {
+                ExtContentScript *entry = g_ptr_array_index(ext->content_scripts, c);
+                GError *ext_error = NULL;
+                char *source = extension_content_script_source(ext, entry, &ext_error);
+                if (source == NULL) {
+                    if (ext_error != NULL) {
+                        g_warning("search: extension %s content script failed: %s", ext->name,
+                                  ext_error->message);
+                        g_error_free(ext_error);
+                    }
+                    continue;
+                }
+                char **allow = extension_content_script_allow_list(entry);
+                WebKitUserContentInjectedFrames frames = entry->all_frames
+                    ? WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES : WEBKIT_USER_CONTENT_INJECT_TOP_FRAME;
+                WebKitUserScriptInjectionTime when =
+                    g_strcmp0(entry->run_at, "document_start") == 0
+                        ? WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START
+                        : WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END;
+                WebKitUserScript *script = webkit_user_script_new(
+                    source, frames, when, (const char *const *)allow, NULL);
+                webkit_user_content_manager_add_script(manager, script);
+                webkit_user_script_unref(script);
+                g_strfreev(allow);
+                g_free(source);
+            }
+        }
+    }
 }
 
 static void apply_peek_modifier(App *app) {
@@ -1782,6 +1826,10 @@ static void tab_setup_view(App *app, Tab *tab, gboolean is_private, WebKitNetwor
     gtk_widget_add_controller(tab->view, wheel);
     g_signal_connect(manager, "script-message-received::searchdoc", G_CALLBACK(on_doc_message), tab);
     webkit_user_content_manager_register_script_message_handler(manager, "searchdoc", NULL);
+    g_object_set_data(G_OBJECT(manager), "search-app", app);
+    g_object_set_data(G_OBJECT(manager), "search-view", tab->view);
+    g_signal_connect(manager, "script-message-received::searchext", G_CALLBACK(on_ext_message), NULL);
+    webkit_user_content_manager_register_script_message_handler(manager, "searchext", NULL);
     install_content_scripts(app, tab);
 }
 
@@ -11181,6 +11229,854 @@ static GtkWidget *build_autofill_page(SettingsUi *ui) {
     return scroll;
 }
 static GtkWidget *build_profiles_page(App *app);
+static GtkWidget *build_extensions_page(SettingsUi *ui);
+
+// ── Chrome-style extensions ────────────────────────────────────────────────
+//
+// The UI side of the lightweight loader in extensions.c: Settings › Extensions
+// (load unpacked, CRX install, permission prompt, enable/disable/reload/remove,
+// popup/options windows), sidebar action buttons, and the native side of the
+// chrome.* shim message handler.
+
+static void ext_clear_box(GtkWidget *box) {
+    if (box == NULL) return;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(box)) != NULL)
+        gtk_box_remove(GTK_BOX(box), child);
+}
+
+static void extensions_after_change(App *app) {
+    if (app == NULL) return;
+    apply_extensions_all(app);
+    extensions_refresh_sidebar(app);
+    extensions_page_refresh(app);
+}
+
+static void apply_extensions_all(App *app) {
+    if (app == NULL || app->spaces == NULL) return;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            if (tab->view != NULL) install_content_scripts(app, tab);
+        }
+    }
+}
+
+static void extensions_open_page(App *app, Extension *ext, const char *rel_page, const char *title);
+
+static void on_extension_bar_clicked(GtkButton *button, gpointer data) {
+    App *app = data;
+    const char *id = g_object_get_data(G_OBJECT(button), "ext-id");
+    Extension *ext = extensions_store_find(app->extensions, id);
+    if (ext == NULL || !ext->enabled) return;
+    if (ext->popup != NULL)
+        extensions_open_page(app, ext, ext->popup, "Extension Popup");
+    else if (ext->options_page != NULL)
+        extensions_open_page(app, ext, ext->options_page, "Extension Options");
+    else
+        open_settings_on(app, "extensions");
+}
+
+static void extensions_refresh_sidebar(App *app) {
+    if (app == NULL || app->extensions_bar == NULL || !GTK_IS_WIDGET(app->extensions_bar)) return;
+    ext_clear_box(app->extensions_bar);
+    guint shown = 0;
+    for (guint i = 0; i < extensions_store_count(app->extensions); i++) {
+        Extension *ext = extensions_store_at(app->extensions, i);
+        if (ext == NULL || !ext->enabled) continue;
+        const char *source = ext->short_name != NULL && ext->short_name[0] != '\0'
+                                 ? ext->short_name : ext->name;
+        char buf[8] = {0};
+        gunichar c = g_utf8_get_char_validated(source ? source : "", -1);
+        if (c != (gunichar)-1 && c != (gunichar)-2) {
+            int n = g_unichar_to_utf8(g_unichar_toupper(c), buf);
+            buf[n] = '\0';
+        } else {
+            g_strlcpy(buf, "?", sizeof buf);
+        }
+        GtkWidget *button = gtk_button_new_with_label(buf[0] ? buf : "?");
+        gtk_widget_add_css_class(button, "extension-button");
+        gtk_widget_set_focusable(button, FALSE);
+        gtk_widget_set_halign(button, GTK_ALIGN_START);
+        char *tip = g_strdup_printf("%s %s%s%s", ext->name, ext->version,
+            ext->popup != NULL ? " — click for popup" :
+            (ext->options_page != NULL ? " — click for options" : " — settings"),
+            ext->enabled ? "" : " (disabled)");
+        gtk_widget_set_tooltip_text(button, tip);
+        g_free(tip);
+        g_object_set_data_full(G_OBJECT(button), "ext-id", g_strdup(ext->id), g_free);
+        g_signal_connect(button, "clicked", G_CALLBACK(on_extension_bar_clicked), app);
+        gtk_box_append(GTK_BOX(app->extensions_bar), button);
+        shown++;
+    }
+    gtk_widget_set_visible(app->extensions_bar, shown > 0);
+}
+
+static void extensions_show_message(App *app, const char *title, const char *message) {
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), title ? title : "Extension Error");
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(app->settings_window != NULL
+                                                                 ? app->settings_window : app->window));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 480, 180);
+    gtk_widget_add_css_class(win, "extension-dialog");
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(box, "extension-dialog-box");
+    GtkWidget *label = gtk_label_new(message ? message : "");
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+    gtk_widget_set_hexpand(label, TRUE);
+    GtkWidget *close = gtk_button_new_with_label("Close");
+    gtk_widget_set_halign(close, GTK_ALIGN_END);
+    g_signal_connect_swapped(close, "clicked", G_CALLBACK(gtk_window_destroy), win);
+    gtk_box_append(GTK_BOX(box), label);
+    gtk_box_append(GTK_BOX(box), close);
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_window_set_default_widget(GTK_WINDOW(win), close);
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+typedef struct {
+    App *app;
+    Extension *ext;
+} ExtInstallCtx;
+
+static void ext_install_ctx_free(gpointer data) {
+    ExtInstallCtx *ctx = data;
+    if (ctx == NULL) return;
+    extension_free(ctx->ext);
+    g_free(ctx);
+}
+
+static void on_ext_install_cancel(GtkButton *button, gpointer data) {
+    (void)button;
+    gtk_window_destroy(GTK_WINDOW(data));
+}
+
+static void on_ext_install_add(GtkButton *button, gpointer data) {
+    (void)button;
+    GtkWindow *window = GTK_WINDOW(data);
+    ExtInstallCtx *ctx = g_object_get_data(G_OBJECT(window), "ext-install-ctx");
+    if (ctx == NULL || ctx->app == NULL) return;
+    App *app = ctx->app;
+    Extension *ext = ctx->ext;
+    ctx->ext = NULL; // store takes ownership (also on failure)
+    GError *error = NULL;
+    if (!extensions_store_add(app->extensions, ext, &error)) {
+        extensions_show_message(app, "Could not add extension",
+                                error != NULL ? error->message : "Could not save extension registry.");
+        if (error != NULL) g_error_free(error);
+    }
+    gtk_window_destroy(window);
+    extensions_after_change(app);
+}
+
+static void extensions_prompt_and_add(App *app, Extension *ext) {
+    if (app == NULL || ext == NULL) {
+        extension_free(ext);
+        return;
+    }
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), "Add Extension");
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(app->settings_window != NULL
+                                                                 ? app->settings_window : app->window));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 520, -1);
+    gtk_widget_add_css_class(win, "extension-dialog");
+    ExtInstallCtx *ctx = g_new0(ExtInstallCtx, 1);
+    ctx->app = app;
+    ctx->ext = ext;
+    g_object_set_data_full(G_OBJECT(win), "ext-install-ctx", ctx, ext_install_ctx_free);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(box, "extension-dialog-box");
+    char *heading = g_strdup_printf("Add “%s” (%s)?", ext->name, ext->version);
+    GtkWidget *heading_label = gtk_label_new(heading);
+    g_free(heading);
+    gtk_label_set_xalign(GTK_LABEL(heading_label), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(heading_label), TRUE);
+    gtk_widget_add_css_class(heading_label, "extension-dialog-title");
+    gtk_box_append(GTK_BOX(box), heading_label);
+    if (ext->description != NULL && ext->description[0] != '\0') {
+        GtkWidget *desc = gtk_label_new(ext->description);
+        gtk_label_set_xalign(GTK_LABEL(desc), 0.0f);
+        gtk_label_set_wrap(GTK_LABEL(desc), TRUE);
+        gtk_widget_add_css_class(desc, "extension-desc");
+        gtk_box_append(GTK_BOX(box), desc);
+    }
+    char *summary = extension_permission_summary(ext);
+    GtkWidget *perms = gtk_label_new(summary);
+    g_free(summary);
+    gtk_label_set_xalign(GTK_LABEL(perms), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(perms), TRUE);
+    gtk_label_set_selectable(GTK_LABEL(perms), TRUE);
+    gtk_widget_add_css_class(perms, "extension-permissions");
+    gtk_box_append(GTK_BOX(box), perms);
+    if (ext->crx_note != NULL && ext->crx_note[0] != '\0') {
+        GtkWidget *note = gtk_label_new(ext->crx_note);
+        gtk_label_set_xalign(GTK_LABEL(note), 0.0f);
+        gtk_label_set_wrap(GTK_LABEL(note), TRUE);
+        gtk_widget_add_css_class(note, "extension-note");
+        gtk_box_append(GTK_BOX(box), note);
+    }
+    GtkWidget *warn = gtk_label_new(
+        "Only add extensions you trust. Content scripts run in web pages with the permissions shown above. "
+        "Background scripts/service workers are not executed and CRX signatures are not cryptographically verified.");
+    gtk_label_set_xalign(GTK_LABEL(warn), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(warn), TRUE);
+    gtk_widget_add_css_class(warn, "hint");
+    gtk_box_append(GTK_BOX(box), warn);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect(cancel, "clicked", G_CALLBACK(on_ext_install_cancel), win);
+    GtkWidget *add = gtk_button_new_with_label("Add extension");
+    gtk_widget_add_css_class(add, "suggested-action");
+    g_signal_connect(add, "clicked", G_CALLBACK(on_ext_install_add), win);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), add);
+    gtk_box_append(GTK_BOX(box), buttons);
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_window_set_default_widget(GTK_WINDOW(win), add);
+    gtk_window_present(GTK_WINDOW(win));
+    gtk_widget_grab_focus(add);
+}
+
+static void on_ext_folder_chosen(GtkDialog *dialog, gint response, gpointer data) {
+    App *app = data;
+    if (response == GTK_RESPONSE_ACCEPT) {
+        GFile *folder = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
+        char *path = folder != NULL ? g_file_get_path(folder) : NULL;
+        if (folder != NULL) g_object_unref(folder);
+        if (path != NULL) {
+            Extension *ext = NULL;
+            GError *error = NULL;
+            if (!extension_manifest_parse(path, &ext, &error)) {
+                extensions_show_message(app, "Could not load extension",
+                                        error != NULL ? error->message : "manifest.json could not be parsed.");
+                if (error != NULL) g_error_free(error);
+            } else {
+                extensions_prompt_and_add(app, ext);
+            }
+            g_free(path);
+        }
+    }
+    gtk_window_destroy(GTK_WINDOW(dialog));
+}
+
+static void on_ext_load_unpacked_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    GtkWidget *dialog = gtk_file_chooser_dialog_new(
+        "Load Unpacked Extension",
+        GTK_WINDOW(app->settings_window != NULL ? app->settings_window : app->window),
+        GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER,
+        "_Cancel", GTK_RESPONSE_CANCEL, "_Open", GTK_RESPONSE_ACCEPT, NULL);
+    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 820, 600);
+    g_signal_connect(dialog, "response", G_CALLBACK(on_ext_folder_chosen), app);
+    gtk_window_present(GTK_WINDOW(dialog));
+}
+
+static void ext_install_crx_file(App *app, const char *crx_path) {
+    char *data_dir = app_data_path(app, "extensions");
+    g_mkdir_with_parents(data_dir, 0700);
+    char *zip_path = g_build_filename(data_dir, ".crx-payload.zip", NULL);
+    CrxInfo *info = NULL;
+    GError *error = NULL;
+    if (!crx_unwrap(crx_path, zip_path, &info, &error)) {
+        extensions_show_message(app, "Could not read CRX",
+                                error != NULL ? error->message : "Unsupported CRX file.");
+        if (error != NULL) g_error_free(error);
+        g_remove(zip_path);
+        g_free(zip_path);
+        g_free(data_dir);
+        return;
+    }
+    // Fresh directory per install so reinstalling the same CRX id does not hit
+    // archive_extract's refusal to overwrite existing directories.
+    char *target_dir = g_strdup_printf("%s/%s-%" G_GINT64_FORMAT, data_dir, info->crx_id,
+                                       g_get_real_time());
+    g_mkdir_with_parents(target_dir, 0700);
+    Archive *archive = archive_open(zip_path, &error);
+    gboolean extracted = FALSE;
+    if (archive != NULL) {
+        error = NULL;
+        extracted = archive_extract(archive, target_dir, &error);
+        archive_free(archive);
+    }
+    g_remove(zip_path);
+    if (!extracted) {
+        extensions_show_message(app, "Could not unpack CRX",
+                                error != NULL ? error->message : "The CRX payload is not a valid ZIP archive.");
+        if (error != NULL) g_error_free(error);
+        if (info != NULL) crx_info_free(info);
+        g_free(target_dir);
+        g_free(zip_path);
+        g_free(data_dir);
+        return;
+    }
+    Extension *ext = NULL;
+    error = NULL;
+    if (!extension_manifest_parse(target_dir, &ext, &error)) {
+        extensions_show_message(app, "Could not load CRX extension",
+                                error != NULL ? error->message : "No valid manifest.json in the CRX package.");
+        if (error != NULL) g_error_free(error);
+        if (info != NULL) crx_info_free(info);
+        g_free(target_dir);
+        g_free(zip_path);
+        g_free(data_dir);
+        return;
+    }
+    extension_set_id(ext, info->crx_id);
+    ext->from_crx = TRUE;
+    g_free(ext->crx_id);
+    ext->crx_id = g_strdup(info->crx_id);
+    g_free(ext->crx_note);
+    ext->crx_note = g_strdup_printf(
+        "CRX%u package: payload SHA-256 %s, crx_id matches the public key. "
+        "RSA/ECDSA signature verification is NOT implemented; treat this package as untrusted.",
+        info->version, info->payload_sha256);
+    crx_info_free(info);
+    g_free(target_dir);
+    g_free(zip_path);
+    g_free(data_dir);
+    extensions_prompt_and_add(app, ext);
+}
+
+static void on_ext_crx_chosen(GtkDialog *dialog, gint response, gpointer data) {
+    App *app = data;
+    if (response == GTK_RESPONSE_ACCEPT) {
+        GFile *file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
+        char *crx_path = file != NULL ? g_file_get_path(file) : NULL;
+        if (file != NULL) g_object_unref(file);
+        if (crx_path != NULL) {
+            ext_install_crx_file(app, crx_path);
+            g_free(crx_path);
+        }
+    }
+    gtk_window_destroy(GTK_WINDOW(dialog));
+}
+
+static void on_ext_install_crx_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    GtkWidget *dialog = gtk_file_chooser_dialog_new(
+        "Install CRX Extension",
+        GTK_WINDOW(app->settings_window != NULL ? app->settings_window : app->window),
+        GTK_FILE_CHOOSER_ACTION_OPEN,
+        "_Cancel", GTK_RESPONSE_CANCEL, "_Open", GTK_RESPONSE_ACCEPT, NULL);
+    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 820, 600);
+    g_signal_connect(dialog, "response", G_CALLBACK(on_ext_crx_chosen), app);
+    gtk_window_present(GTK_WINDOW(dialog));
+}
+
+static Extension *ext_lookup_from_widget(GtkWidget *widget, App *app) {
+    const char *id = g_object_get_data(G_OBJECT(widget), "ext-id");
+    if (id == NULL) return NULL;
+    return extensions_store_find(app->extensions, id);
+}
+
+static void on_ext_enable_changed(GObject *object, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    if (app == NULL || app->extensions == NULL) return;
+    Extension *ext = ext_lookup_from_widget(GTK_WIDGET(object), app);
+    if (ext == NULL) return;
+    gboolean active = gtk_switch_get_active(GTK_SWITCH(object));
+    if (ext->enabled == active) return;
+    extensions_store_set_enabled(app->extensions, ext->id, active);
+    extensions_after_change(app);
+}
+
+static void on_ext_reload_clicked(GtkButton *button, gpointer data) {
+    App *app = data;
+    Extension *ext = ext_lookup_from_widget(GTK_WIDGET(button), app);
+    if (ext == NULL) return;
+    char *id = g_strdup(ext->id);
+    GError *error = NULL;
+    if (!extensions_store_reload(app->extensions, id, &error)) {
+        extensions_show_message(app, "Could not reload extension",
+                                error != NULL ? error->message : "manifest.json could not be parsed.");
+        if (error != NULL) g_error_free(error);
+    }
+    g_free(id);
+    extensions_after_change(app);
+}
+
+static void on_ext_remove_clicked(GtkButton *button, gpointer data) {
+    App *app = data;
+    Extension *ext = ext_lookup_from_widget(GTK_WIDGET(button), app);
+    if (ext == NULL) return;
+    char *id = g_strdup(ext->id);
+    extensions_store_remove(app->extensions, id);
+    g_free(id);
+    extensions_after_change(app);
+}
+
+static void on_ext_open_page_clicked(GtkButton *button, gpointer data) {
+    App *app = data;
+    Extension *ext = ext_lookup_from_widget(GTK_WIDGET(button), app);
+    if (ext == NULL) return;
+    const char *kind = g_object_get_data(G_OBJECT(button), "ext-page");
+    if (g_strcmp0(kind, "options") == 0 && ext->options_page != NULL)
+        extensions_open_page(app, ext, ext->options_page, "Extension Options");
+    else if (ext->popup != NULL)
+        extensions_open_page(app, ext, ext->popup, "Extension Popup");
+}
+
+static void extensions_open_page(App *app, Extension *ext, const char *rel_page, const char *title) {
+    if (app == NULL || ext == NULL || rel_page == NULL || rel_page[0] == '\0') return;
+    char *full = g_build_filename(ext->path, rel_page, NULL);
+    char *uri = g_filename_to_uri(full, NULL, NULL);
+    g_free(full);
+    if (uri == NULL) return;
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), title != NULL ? title : "Extension");
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(app->settings_window != NULL
+                                                                 ? app->settings_window : app->window));
+    gtk_window_set_default_size(GTK_WINDOW(win), 420, 520);
+    gtk_widget_add_css_class(win, "extension-popup-window");
+    GtkWidget *view = webkit_web_view_new();
+    WebKitSettings *ws = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(view));
+    webkit_settings_set_allow_file_access_from_file_urls(ws, TRUE);
+    WebKitUserContentManager *manager = webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(view));
+    g_object_set_data(G_OBJECT(manager), "search-app", app);
+    g_object_set_data(G_OBJECT(manager), "search-view", view);
+    g_signal_connect(manager, "script-message-received::searchext", G_CALLBACK(on_ext_message), NULL);
+    webkit_user_content_manager_register_script_message_handler(manager, "searchext", NULL);
+    char *shim = extensions_chrome_shim_js(ext);
+    WebKitUserScript *script = webkit_user_script_new(
+        shim, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+    webkit_user_content_manager_add_script(manager, script);
+    webkit_user_script_unref(script);
+    g_free(shim);
+    gtk_window_set_child(GTK_WINDOW(win), view);
+    webkit_web_view_load_uri(WEBKIT_WEB_VIEW(view), uri);
+    g_free(uri);
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+static GtkWidget *ext_extension_row_new(App *app, Extension *ext) {
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_add_css_class(row, "extension-row");
+    GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *name = gtk_label_new(ext->name);
+    gtk_label_set_xalign(GTK_LABEL(name), 0.0f);
+    gtk_widget_set_hexpand(name, TRUE);
+    gtk_label_set_wrap(GTK_LABEL(name), TRUE);
+    gtk_widget_add_css_class(name, "extension-name");
+    char *meta_text = g_strdup_printf("v%s · MV%d · %s%s", ext->version, ext->manifest_version, ext->id,
+                                      ext->from_crx ? " · CRX" : "");
+    GtkWidget *meta = gtk_label_new(meta_text);
+    g_free(meta_text);
+    gtk_label_set_xalign(GTK_LABEL(meta), 0.0f);
+    gtk_widget_add_css_class(meta, "extension-meta");
+    gtk_box_append(GTK_BOX(top), name);
+    gtk_box_append(GTK_BOX(top), meta);
+    gtk_box_append(GTK_BOX(row), top);
+    if (ext->description != NULL && ext->description[0] != '\0') {
+        GtkWidget *desc = gtk_label_new(ext->description);
+        gtk_label_set_xalign(GTK_LABEL(desc), 0.0f);
+        gtk_label_set_wrap(GTK_LABEL(desc), TRUE);
+        gtk_widget_add_css_class(desc, "extension-desc");
+        gtk_box_append(GTK_BOX(row), desc);
+    }
+    GtkWidget *source = gtk_label_new(ext->path);
+    gtk_label_set_xalign(GTK_LABEL(source), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(source), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_widget_add_css_class(source, "extension-meta");
+    gtk_box_append(GTK_BOX(row), source);
+    char *summary = extension_permission_summary(ext);
+    GtkWidget *perms = gtk_label_new(summary);
+    g_free(summary);
+    gtk_label_set_xalign(GTK_LABEL(perms), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(perms), TRUE);
+    gtk_widget_add_css_class(perms, "extension-permissions");
+    gtk_box_append(GTK_BOX(row), perms);
+    if (ext->crx_note != NULL && ext->crx_note[0] != '\0') {
+        GtkWidget *note = gtk_label_new(ext->crx_note);
+        gtk_label_set_xalign(GTK_LABEL(note), 0.0f);
+        gtk_label_set_wrap(GTK_LABEL(note), TRUE);
+        gtk_widget_add_css_class(note, "extension-note");
+        gtk_box_append(GTK_BOX(row), note);
+    }
+    GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(actions, "extension-actions");
+    GtkWidget *sw = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(sw), ext->enabled);
+    gtk_widget_set_valign(sw, GTK_ALIGN_CENTER);
+    gtk_widget_set_tooltip_text(sw, "Enable extension");
+    g_object_set_data_full(G_OBJECT(sw), "ext-id", g_strdup(ext->id), g_free);
+    g_signal_connect(sw, "notify::active", G_CALLBACK(on_ext_enable_changed), app);
+    gtk_box_append(GTK_BOX(actions), sw);
+    GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_hexpand(spacer, TRUE);
+    gtk_box_append(GTK_BOX(actions), spacer);
+    if (ext->popup != NULL) {
+        GtkWidget *btn = gtk_button_new_with_label("Popup");
+        gtk_widget_set_focusable(btn, FALSE);
+        g_object_set_data_full(G_OBJECT(btn), "ext-id", g_strdup(ext->id), g_free);
+        g_object_set_data(G_OBJECT(btn), "ext-page", (gpointer)"popup");
+        g_signal_connect(btn, "clicked", G_CALLBACK(on_ext_open_page_clicked), app);
+        gtk_box_append(GTK_BOX(actions), btn);
+    }
+    if (ext->options_page != NULL) {
+        GtkWidget *btn = gtk_button_new_with_label("Options");
+        gtk_widget_set_focusable(btn, FALSE);
+        g_object_set_data_full(G_OBJECT(btn), "ext-id", g_strdup(ext->id), g_free);
+        g_object_set_data(G_OBJECT(btn), "ext-page", (gpointer)"options");
+        g_signal_connect(btn, "clicked", G_CALLBACK(on_ext_open_page_clicked), app);
+        gtk_box_append(GTK_BOX(actions), btn);
+    }
+    GtkWidget *reload = gtk_button_new_with_label("Reload");
+    gtk_widget_set_focusable(reload, FALSE);
+    g_object_set_data_full(G_OBJECT(reload), "ext-id", g_strdup(ext->id), g_free);
+    g_signal_connect(reload, "clicked", G_CALLBACK(on_ext_reload_clicked), app);
+    gtk_box_append(GTK_BOX(actions), reload);
+    GtkWidget *remove = gtk_button_new_with_label("Remove");
+    gtk_widget_set_focusable(remove, FALSE);
+    g_object_set_data_full(G_OBJECT(remove), "ext-id", g_strdup(ext->id), g_free);
+    g_signal_connect(remove, "clicked", G_CALLBACK(on_ext_remove_clicked), app);
+    gtk_box_append(GTK_BOX(actions), remove);
+    gtk_box_append(GTK_BOX(row), actions);
+    return row;
+}
+
+static void extensions_page_refresh(App *app) {
+    if (app == NULL) return;
+    GtkWidget *box = app->extensions_page_box;
+    if (box == NULL || !GTK_IS_WIDGET(box)) return;
+    ext_clear_box(box);
+    GtkWidget *intro = gtk_label_new(
+        "Chrome-style extensions are loaded by this port's own lightweight loader. "
+        "WebKitGTK 2.54.5 exposes WebKitWebExtension, but this WebKit build has "
+        "ENABLE_WK_WEB_EXTENSIONS=OFF (webkit_web_extension_new() returns NULL) and the public "
+        "API has no way to attach an extension to a WebView. Supported: manifest.json (MV2/MV3), "
+        "content scripts, action popup, options page, chrome.storage.local, chrome.tabs.query, "
+        "runtime.getURL, sendNativeMessage. Not supported: background service workers/scripts, "
+        "most chrome.* APIs, isolated content-script worlds, and CRX RSA/ECDSA signature verification.");
+    gtk_label_set_xalign(GTK_LABEL(intro), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(intro), TRUE);
+    gtk_widget_add_css_class(intro, "extension-note");
+    gtk_box_append(GTK_BOX(box), intro);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *load = gtk_button_new_with_label("Load unpacked…");
+    gtk_widget_set_focusable(load, FALSE);
+    g_signal_connect(load, "clicked", G_CALLBACK(on_ext_load_unpacked_clicked), app);
+    GtkWidget *crx = gtk_button_new_with_label("Install CRX…");
+    gtk_widget_set_focusable(crx, FALSE);
+    g_signal_connect(crx, "clicked", G_CALLBACK(on_ext_install_crx_clicked), app);
+    gtk_box_append(GTK_BOX(buttons), load);
+    gtk_box_append(GTK_BOX(buttons), crx);
+    gtk_box_append(GTK_BOX(box), buttons);
+
+    GtkWidget *heading = gtk_label_new("Installed extensions");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "extension-heading");
+    gtk_box_append(GTK_BOX(box), heading);
+    guint shown = 0;
+    for (guint i = 0; i < extensions_store_count(app->extensions); i++) {
+        Extension *ext = extensions_store_at(app->extensions, i);
+        if (ext == NULL) continue;
+        gtk_box_append(GTK_BOX(box), ext_extension_row_new(app, ext));
+        shown++;
+    }
+    if (shown == 0) {
+        GtkWidget *empty = gtk_label_new(
+            "No extensions loaded. Load an unpacked folder containing manifest.json or install a CRX package.");
+        gtk_label_set_xalign(GTK_LABEL(empty), 0.0f);
+        gtk_label_set_wrap(GTK_LABEL(empty), TRUE);
+        gtk_widget_add_css_class(empty, "hint");
+        gtk_box_append(GTK_BOX(box), empty);
+    }
+}
+
+static GtkWidget *build_extensions_page(SettingsUi *ui) {
+    App *app = ui->app;
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_add_css_class(box, "settings-box");
+    gtk_widget_add_css_class(box, "extensions-page");
+    app->extensions_page_box = box;
+    g_object_add_weak_pointer(G_OBJECT(box), (gpointer *)&app->extensions_page_box);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+    extensions_page_refresh(app);
+    return scroll;
+}
+
+// ── native side of the chrome.* shim ────────────────────────────────────────
+
+static char *ext_jsc_string_prop(JSCValue *obj, const char *name) {
+    if (obj == NULL || !jsc_value_is_object(obj) || !jsc_value_object_has_property(obj, name))
+        return NULL;
+    JSCValue *v = jsc_value_object_get_property(obj, name);
+    if (v == NULL) return NULL;
+    char *result = NULL;
+    if (jsc_value_is_string(v)) result = jsc_value_to_string(v);
+    g_object_unref(v);
+    return result;
+}
+
+static gboolean ext_jsc_bool_prop(JSCValue *obj, const char *name, gboolean fallback) {
+    if (obj == NULL || !jsc_value_is_object(obj) || !jsc_value_object_has_property(obj, name))
+        return fallback;
+    JSCValue *v = jsc_value_object_get_property(obj, name);
+    if (v == NULL) return fallback;
+    gboolean result = jsc_value_is_boolean(v) ? jsc_value_to_boolean(v) : fallback;
+    g_object_unref(v);
+    return result;
+}
+
+static JSCValue *ext_jsc_prop(JSCValue *obj, const char *name) {
+    if (obj == NULL || !jsc_value_is_object(obj) || !jsc_value_object_has_property(obj, name))
+        return NULL;
+    JSCValue *v = jsc_value_object_get_property(obj, name);
+    if (v == NULL) return NULL;
+    if (jsc_value_is_undefined(v) || jsc_value_is_null(v)) {
+        g_object_unref(v);
+        return NULL;
+    }
+    return v;
+}
+
+static void ext_append_object_member(GString *out, gboolean *first, const char *key, const char *json) {
+    if (!*first) g_string_append_c(out, ',');
+    *first = FALSE;
+    char *q = extensions_json_quote(key);
+    g_string_append(out, q);
+    g_string_append_c(out, ':');
+    g_string_append(out, json != NULL ? json : "null");
+    g_free(q);
+}
+
+static void ext_append_stored_value(GString *out, gboolean *first, App *app, const char *ext_id,
+                                    const char *key) {
+    char *value = extension_storage_get(app->extension_storage, ext_id, key);
+    if (value == NULL) return;
+    ext_append_object_member(out, first, key, value);
+    g_free(value);
+}
+
+static char *ext_storage_get_json(App *app, const char *ext_id, JSCValue *keys) {
+    GString *out = g_string_new("{");
+    gboolean first = TRUE;
+    if (keys == NULL) {
+        char **all = extension_storage_keys(app->extension_storage, ext_id);
+        for (guint i = 0; all != NULL && all[i] != NULL; i++)
+            ext_append_stored_value(out, &first, app, ext_id, all[i]);
+        g_strfreev(all);
+    } else if (jsc_value_is_string(keys)) {
+        char *key = jsc_value_to_string(keys);
+        ext_append_stored_value(out, &first, app, ext_id, key);
+        g_free(key);
+    } else if (jsc_value_is_array(keys)) {
+        JSCValue *length = jsc_value_object_get_property(keys, "length");
+        int count = length != NULL && jsc_value_is_number(length) ? jsc_value_to_int32(length) : 0;
+        if (length != NULL) g_object_unref(length);
+        for (int i = 0; i < count; i++) {
+            JSCValue *item = jsc_value_object_get_property_at_index(keys, (guint)i);
+            if (item != NULL && jsc_value_is_string(item)) {
+                char *key = jsc_value_to_string(item);
+                ext_append_stored_value(out, &first, app, ext_id, key);
+                g_free(key);
+            }
+            if (item != NULL) g_object_unref(item);
+        }
+    } else if (jsc_value_is_object(keys)) {
+        char **names = jsc_value_object_enumerate_properties(keys);
+        for (guint i = 0; names != NULL && names[i] != NULL; i++) {
+            char *stored = extension_storage_get(app->extension_storage, ext_id, names[i]);
+            if (stored != NULL) {
+                ext_append_object_member(out, &first, names[i], stored);
+                g_free(stored);
+                continue;
+            }
+            JSCValue *def = jsc_value_object_get_property(keys, names[i]);
+            char *json = def != NULL ? jsc_value_to_json(def, 0) : NULL;
+            ext_append_object_member(out, &first, names[i], json);
+            g_free(json);
+            if (def != NULL) g_object_unref(def);
+        }
+        g_strfreev(names);
+    }
+    g_string_append_c(out, '}');
+    return g_string_free(out, FALSE);
+}
+
+static gboolean ext_storage_set_items(App *app, const char *ext_id, JSCValue *items, GError **error) {
+    if (items == NULL || !jsc_value_is_object(items)) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "storage.set needs an object");
+        return FALSE;
+    }
+    char **names = jsc_value_object_enumerate_properties(items);
+    for (guint i = 0; names != NULL && names[i] != NULL; i++) {
+        JSCValue *v = jsc_value_object_get_property(items, names[i]);
+        char *json = v != NULL ? jsc_value_to_json(v, 0) : NULL;
+        if (json == NULL) json = g_strdup("null");
+        extension_storage_set(app->extension_storage, ext_id, names[i], json);
+        g_free(json);
+        if (v != NULL) g_object_unref(v);
+    }
+    g_strfreev(names);
+    return TRUE;
+}
+
+static gboolean ext_storage_remove_keys(App *app, const char *ext_id, JSCValue *keys, GError **error) {
+    if (keys == NULL) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "storage.remove needs keys");
+        return FALSE;
+    }
+    if (jsc_value_is_string(keys)) {
+        char *key = jsc_value_to_string(keys);
+        extension_storage_remove(app->extension_storage, ext_id, key);
+        g_free(key);
+        return TRUE;
+    }
+    if (jsc_value_is_array(keys)) {
+        JSCValue *length = jsc_value_object_get_property(keys, "length");
+        int count = length != NULL && jsc_value_is_number(length) ? jsc_value_to_int32(length) : 0;
+        if (length != NULL) g_object_unref(length);
+        for (int i = 0; i < count; i++) {
+            JSCValue *item = jsc_value_object_get_property_at_index(keys, (guint)i);
+            if (item != NULL && jsc_value_is_string(item)) {
+                char *key = jsc_value_to_string(item);
+                extension_storage_remove(app->extension_storage, ext_id, key);
+                g_free(key);
+            }
+            if (item != NULL) g_object_unref(item);
+        }
+        return TRUE;
+    }
+    g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "storage.remove needs a string or array");
+    return FALSE;
+}
+
+static char *ext_tabs_query_json(App *app, JSCValue *query) {
+    gboolean active_only = ext_jsc_bool_prop(query, "active", FALSE);
+    char *url_pattern = ext_jsc_string_prop(query, "url");
+    GString *out = g_string_new("[");
+    gboolean first_tab = TRUE;
+    guint next_id = 0;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            gboolean is_active = tab == app->active;
+            if (active_only && !is_active) continue;
+            const char *url = tab_url(tab);
+            if (url == NULL) url = "";
+            if (url_pattern != NULL && !extensions_match_pattern(url_pattern, url)) continue;
+            const char *title = tab->name != NULL ? tab->name : "";
+            if (!first_tab) g_string_append_c(out, ',');
+            first_tab = FALSE;
+            char *qurl = extensions_json_quote(url);
+            char *qtitle = extensions_json_quote(title);
+            g_string_append_printf(out,
+                "{\"id\":%u,\"windowId\":1,\"url\":%s,\"title\":%s,\"active\":%s,\"status\":\"complete\"}",
+                ++next_id, qurl, qtitle, is_active ? "true" : "false");
+            g_free(qurl);
+            g_free(qtitle);
+        }
+    }
+    g_string_append_c(out, ']');
+    g_free(url_pattern);
+    return g_string_free(out, FALSE);
+}
+
+static void ext_send_reply(WebKitWebView *view, const char *id, gboolean ok, const char *payload) {
+    if (view == NULL || id == NULL) return;
+    char *qid = extensions_json_quote(id);
+    char *qpayload = extensions_json_quote(payload != NULL ? payload : "");
+    char *js = g_strdup_printf("window.__searchExtReply && window.__searchExtReply(%s, %s, %s);",
+                               qid, ok ? "true" : "false", qpayload);
+    webkit_web_view_evaluate_javascript(view, js, -1, NULL, NULL, NULL, NULL, NULL);
+    g_free(js);
+    g_free(qid);
+    g_free(qpayload);
+}
+
+static void on_ext_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(manager), "search-app");
+    WebKitWebView *view = g_object_get_data(G_OBJECT(manager), "search-view");
+    if (app == NULL || view == NULL || app->extensions == NULL || value == NULL ||
+        !jsc_value_is_object(value))
+        return;
+    char *id = ext_jsc_string_prop(value, "id");
+    char *ext_id = ext_jsc_string_prop(value, "ext");
+    char *method = ext_jsc_string_prop(value, "method");
+    JSCValue *args = ext_jsc_prop(value, "args");
+    Extension *ext = extensions_store_find(app->extensions, ext_id);
+    GError *error = NULL;
+    char *reply = NULL;
+    if (id == NULL) {
+        // Nothing to reply to.
+    } else if (ext == NULL || !ext->enabled) {
+        g_set_error(&error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                    "extension is not loaded or is disabled");
+    } else if (method == NULL) {
+        g_set_error(&error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "missing chrome method");
+    } else if (strcmp(method, "storage.get") == 0) {
+        JSCValue *keys = args != NULL ? ext_jsc_prop(args, "keys") : NULL;
+        reply = ext_storage_get_json(app, ext->id, keys);
+        if (keys != NULL) g_object_unref(keys);
+    } else if (strcmp(method, "storage.set") == 0) {
+        JSCValue *items = args != NULL ? ext_jsc_prop(args, "items") : NULL;
+        if (ext_storage_set_items(app, ext->id, items, &error))
+            reply = g_strdup("null");
+        if (items != NULL) g_object_unref(items);
+    } else if (strcmp(method, "storage.remove") == 0) {
+        JSCValue *keys = args != NULL ? ext_jsc_prop(args, "keys") : NULL;
+        if (ext_storage_remove_keys(app, ext->id, keys, &error))
+            reply = g_strdup("null");
+        if (keys != NULL) g_object_unref(keys);
+    } else if (strcmp(method, "storage.clear") == 0) {
+        extension_storage_clear(app->extension_storage, ext->id);
+        reply = g_strdup("null");
+    } else if (strcmp(method, "tabs.query") == 0) {
+        JSCValue *query = args != NULL ? ext_jsc_prop(args, "query") : NULL;
+        reply = ext_tabs_query_json(app, query);
+        if (query != NULL) g_object_unref(query);
+    } else if (strcmp(method, "native.sendMessage") == 0) {
+        char *host = ext_jsc_string_prop(args, "host");
+        JSCValue *message = args != NULL ? ext_jsc_prop(args, "message") : NULL;
+        char *message_json = message != NULL ? jsc_value_to_json(message, 0) : g_strdup("null");
+        if (message_json == NULL) message_json = g_strdup("null");
+        if (host == NULL || host[0] == '\0') {
+            g_set_error(&error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "sendNativeMessage needs a host");
+        } else {
+            char *hosts_dir = app_config_path(app, "NativeMessagingHosts");
+            reply = extensions_native_send(hosts_dir, ext->id, host, message_json, &error);
+            g_free(hosts_dir);
+        }
+        g_free(message_json);
+        g_free(host);
+        if (message != NULL) g_object_unref(message);
+    } else {
+        g_set_error(&error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                    "chrome method %s is not supported by this loader", method);
+    }
+    if (id != NULL) {
+        if (error == NULL && reply != NULL)
+            ext_send_reply(view, id, TRUE, reply);
+        else
+            ext_send_reply(view, id, FALSE, error != NULL ? error->message : "extension call failed");
+    }
+    if (error != NULL) g_error_free(error);
+    g_free(reply);
+    if (args != NULL) g_object_unref(args);
+    g_free(method);
+    g_free(ext_id);
+    g_free(id);
+}
 
 static void settings_clear_box(GtkWidget *box) {
     if (box == NULL) return;
@@ -11374,6 +12270,7 @@ static GtkWidget *settings_page_content(SettingsUi *ui, const char *id) {
     if (g_strcmp0(id, "keyboard") == 0) return build_keyboard_page(ui);
     if (g_strcmp0(id, "developer") == 0) return build_developer_page(app);
     if (g_strcmp0(id, "advanced") == 0) return build_advanced_page(ui);
+    if (g_strcmp0(id, "extensions") == 0) return build_extensions_page(ui);
     return gtk_label_new("");
 }
 
@@ -16045,6 +16942,12 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     app->tabstates = tabstate_new();
     app->pin_folders_collapsed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     app->blocked_popups = g_ptr_array_new_with_free_func(g_free);
+    char *ext_registry = app_config_path(app, "extensions.ini");
+    app->extensions = extensions_store_open(ext_registry);
+    g_free(ext_registry);
+    char *ext_storage_path = app_data_path(app, "extension-storage.ini");
+    app->extension_storage = extension_storage_open(ext_storage_path);
+    g_free(ext_storage_path);
 
     Shared *shared = shared_for_profile(rt, pid);
     app->history = shared->history;
@@ -16242,6 +17145,11 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_widget_set_focusable(app->profile_button, FALSE);
     g_signal_connect(app->profile_button, "clicked", G_CALLBACK(on_profile_button_clicked), app);
     gtk_box_append(GTK_BOX(column), app->profile_button);
+    app->extensions_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    gtk_widget_add_css_class(app->extensions_bar, "extensions-bar");
+    gtk_widget_set_halign(app->extensions_bar, GTK_ALIGN_START);
+    gtk_box_append(GTK_BOX(column), app->extensions_bar);
+    extensions_refresh_sidebar(app);
 
     GtkWidget *scrolled = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
