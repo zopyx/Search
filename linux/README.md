@@ -251,6 +251,52 @@ so the frame is rebuilt in GTK.
   Mode on local sites**, and diagnostics (WebKitGTK version, default
   User-Agent, active site's Developer Mode). All persist in
   `~/.config/search-linux/settings.ini`.
+- **Multiple windows** (`Ctrl+N`, File › New Window; `Ctrl+Shift+W` closes the
+  focused window): each window is a `GtkWindow` with its own tab stack, space
+  list, panels and field, inside the same process. Windows of one profile share
+  that profile's history, bookmarks, settings, shortcuts and keyring, as on the
+  Mac, while each window shows and edits its own spaces and tabs (the Linux
+  port isolates per-window space state instead of merging every window's rows
+  into shared spaces). The oldest open window of each profile owns
+  `session.ini`; extra windows start fresh and never overwrite it. Closing a
+  window with many tabs does not prompt (the optional confirmation is not
+  ported). Multiple windows and their geometry are not restored across
+  restarts; only the owning window's session is.
+- **Profiles** (`src/profiles.c`): File › New Profile…, Manage Profiles…, the
+  Profile button at the bottom of the sidebar, and Settings › Profiles.
+  `Personal` keeps the legacy directories `~/.config/search-linux` and
+  `~/.local/share/search-linux`; every other profile gets
+  `~/.config/search-linux/profiles/<id>/` and
+  `~/.local/share/search-linux/profiles/<id>/`, holding its own
+  `settings.ini`, `bookmarks.ini`, `session.ini`, `adblock.ini`, `hides.ini`,
+  `sites.ini`, `zooms.ini`, `shortcuts.ini`, `devmode.ini`,
+  `custom-filters.txt`, `filters/` and `history.jsonl`. Profiles are listed
+  in `~/.config/search-linux/profiles.ini` (`[general] active=… count=…`,
+  `[profileN] id=… name=…`). Saved logins are separated in the keyring by
+  libsecret schema: `app.searchbrowser.SearchLinux.Password` for Personal and
+  `app.searchbrowser.SearchLinux.Password.Profile.<id>` for another profile. A
+  window belongs to one profile for its lifetime; choosing another profile
+  opens (or brings forward) a window of that profile, as Chrome and Safari do.
+- **Space colours and gradients**: right-click a space › Space Settings… to
+  change its name, colour (blue, green, orange, red, violet) or gradient
+  (Sunrise, Lagoon, Orchard, Dusk, Glacier, Ember). Colours use classes in
+  `data/style.css`; gradients are a small per-chip CSS provider. Colour,
+  optional icon, gradient stops, angle and grain are saved in `session.ini`
+  (`color=`, `icon=`, `gradient-count=`, `gradient0/1/2=`, `gradient-angle=`,
+  `gradient-grain=`).
+- **Spaces export/import** (`src/spaces_export.c`, File › Export Spaces… /
+  Import Spaces…): a documented JSON file, shaped like the Mac app's Search
+  spaces file: `{"format":"search-spaces","version":1,"exported":"<ISO>",
+  "profiles":[{"name":"…","everySpace":[{"title":"…","url":"…"}],
+  "spaces":[{"name":"…","colour":2,"icon":"…","gradient":{"colours":
+  ["#RRGGBB","#RRGGBB"],"angle":135,"grain":false},"pins":[],"folders":[],
+  "tabs":[{"title":"…","url":"…","group":"3"}],"groups":[{"id":"3",
+  "name":"…"}]}]}]}`. Linux writes its shared pins under `everySpace` and
+  imports the first profile into the current window, merging spaces by name,
+  remapping groups and adding tabs asleep; nothing secret (no cookies,
+  passwords or history) is written. Round-trip and malformed-file checks are in
+  `tests/test_spaces_export.c`; profile path/keyring/registry checks are in
+  `tests/test_profiles.c`.
 - **Keyboard shortcuts** (`src/shortcuts.c`): every default of the Mac app,
   mapped to Linux (`⌘` → `Ctrl`, `⌥` → `Alt`), shown in the menus and listed
   under Help › Keyboard Shortcuts. Settings › Keyboard & Mouse › Shortcuts
@@ -400,7 +446,9 @@ WebKit libraries to the helpers.
 | `src/privacy.c` | Clear-browsing-data time ranges and history clearing |
 | `src/shortcuts.c` | Shortcut table (defaults from the menu), combo parser, conflicts, `shortcuts.ini` |
 | `src/privacy.c` | What a private tab keeps and what it leaves alone (persistence boundaries) |
-| `src/session.c` | Session model: spaces, tabs, pins, closed tabs, split pane widths |
+| `src/session.c` | Session model: spaces, tabs, pins, closed tabs, split pane widths, space colour/gradient |
+| `src/profiles.c` | Profile registry (`profiles.ini`), per-profile config/data paths and keyring namespace |
+| `src/spaces_export.c` | Spaces JSON export/import (`search-spaces` version 1) and its parser |
 | `src/hides.c` | Per-host hidden-element rules |
 | `src/adblock.c` | Adblock Plus syntax parser → WebKit content-rule JSON, filter lists, per-site exceptions (`FilterRules.swift`, `Shield.swift`) |
 | `src/importer.c` | Netscape bookmark HTML parser (links and folder hierarchy) |
@@ -418,7 +466,7 @@ WebKit libraries to the helpers.
 | `data/adblock-media.txt` | Built-in ABP list: YouTube and SoundCloud rules |
 | `data/translate.js` | Page text/attribute collection, in-place apply and restore (isolated script world) |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-| `tests/` | Unit tests for the logic modules, including a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI test for translation, plus `ui_passwords_test.sh` (Xvfb) |
+| `tests/` | Unit tests for the logic modules, including a local mock HTTP suggest endpoint (`test_suggest.c`), mock endpoint and Xvfb UI test for translation, plus `ui_passwords_test.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display :67) |
 
 ## Still to port
 
@@ -429,7 +477,8 @@ WebKit libraries to the helpers.
   not exposed); right-click Inspect Element inspects the clicked element.
   Inspector colour skinning (Chrome/dark colours) and the floating Dev Mode
   bar are not ported; the Developer Mode setting and per-site state are.
-- Spaces import (from another Search profile).
+- Space swipe/wheel gestures and window restore with saved geometry for
+  multiple windows (only the owning window's session is restored).
 - Picture-in-picture, theme wallpapers.
 - Settings and spaces as internal pages (Settings is a dialog, spaces are
   chips in the column).

@@ -7,6 +7,8 @@
 #include "settings.h"
 #include "bookmarks.h"
 #include "session.h"
+#include "profiles.h"
+#include "spaces_export.h"
 #include "hides.h"
 #include "importer.h"
 #include "devmode.h"
@@ -96,6 +98,13 @@ typedef struct Split {
 struct Space {
     App *app;
     char *name;
+    int color;           // 0 none, 1 blue, 2 green, 3 orange, 4 red, 5 violet
+    char *icon;
+    char *grad_colours[3]; // "#RRGGBB" stops
+    guint grad_count;
+    double grad_angle;
+    gboolean grad_grain;
+    GtkCssProvider *chip_css; // gradient wash on the chip, owned
     GPtrArray *tabs;   // Tab*
     GPtrArray *groups; // Group*
     GPtrArray *splits; // Split*
@@ -128,6 +137,10 @@ enum PanelMode { PANEL_NONE, PANEL_BOOKMARKS, PANEL_HISTORY, PANEL_DOWNLOADS };
 
 struct App {
     GtkApplication *gapp;
+    char *profile_id;
+    gboolean owns_session; // oldest window of its profile writes session.ini
+    Profiles *profiles;
+    GtkWidget *profile_button;
     GtkWidget *window;
     GtkWidget *root;
     GtkWidget *sidebar;
@@ -234,6 +247,45 @@ struct App {
     guint save_source;
 };
 
+// Stores shared by every window of one profile: settings, history, bookmarks,
+// passwords, site rules and shortcuts. Each profile has its own set on disk.
+typedef struct {
+    History *history;
+    Bookmarks *bookmarks;
+    Settings *settings;
+    Shortcuts *shortcuts;
+    DevMode *devmode;
+    Hides *hides;
+    Sites *sites;
+    Secrets *secrets;
+    ZoomLevels *zooms;
+    CustomFilters *custom;
+    TranslateCache *translate_cache;
+} Shared;
+
+// Per-GtkApplication state: the profile registry, the shared stores opened so
+// far and every open window.
+typedef struct {
+    Profiles *profiles;
+    GHashTable *shared; // profile id -> Shared*
+    GPtrArray *apps;    // App*
+    char *config_root;
+    char *data_root;
+    gboolean css_loaded;
+    gboolean scheme_registered;
+    gboolean downloads_connected;
+} Runtime;
+
+static App *g_front_app = NULL;
+
+static Runtime *runtime_of(GtkApplication *gapp) {
+    return gapp != NULL ? g_object_get_data(G_OBJECT(gapp), "search-runtime") : NULL;
+}
+
+static Runtime *app_runtime(App *app) {
+    return app != NULL ? runtime_of(app->gapp) : NULL;
+}
+
 // ── small helpers ───────────────────────────────────────────────────────────
 
 static void app_open_tab(App *app, const char *uri);
@@ -314,11 +366,21 @@ static void on_group_right_click(GtkGestureClick *gesture, int n_press, double x
 static GtkWidget *group_header_new(Group *group);
 static void delete_space(App *app, Space *space);
 static void rename_space_dialog(App *app, Space *space);
+static void space_settings_dialog(App *app, Space *space);
+static void apply_space_style(Space *space);
 static void on_add_space_clicked(GtkButton *button, gpointer data);
 static void pin_remove(App *app, const char *url);
 static gboolean pin_contains(App *app, const char *url);
 static void menu_refresh(App *app);
 static void menu_toggle(App *app);
+static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolean restore);
+static void open_window_for_profile(App *app, const char *profile_id, gboolean present_existing);
+static void open_new_profile_dialog(App *app);
+static void open_profiles_dialog(App *app);
+static void profile_menu_show(App *app, GtkWidget *anchor);
+static void start_spaces_export(App *app);
+static void start_spaces_import(App *app);
+static const char *profile_name_for(App *app, const char *profile_id);
 static void menu_apply_sidebar(App *app);
 static void open_shortcuts(App *app);
 static void separate_split(App *app, Tab *tab);
@@ -357,12 +419,12 @@ static void start_bookmark_import(App *app);
 static void start_bookmark_export(App *app, gboolean html);
 static void export_bookmarks_direct(App *app, gboolean html);
 
-static char *config_path(const char *name) {
-    return g_build_filename(g_get_user_config_dir(), "search-linux", name, NULL);
+static char *app_config_path(App *app, const char *name) {
+    return profile_config_path(app->profiles, app->profile_id, name);
 }
 
-static char *data_path(const char *name) {
-    return g_build_filename(g_get_user_data_dir(), "search-linux", name, NULL);
+static char *app_data_path(App *app, const char *name) {
+    return profile_data_path(app->profiles, app->profile_id, name);
 }
 
 static char *host_of(const char *uri) {
@@ -481,6 +543,47 @@ static char *space_letter(const char *name) {
     return g_strdup(buf);
 }
 
+// A space's colour or gradient on its chip. Colour classes live in
+// data/style.css; a gradient is a tiny per-widget CSS provider so two spaces
+// in one window can have different washes.
+static void apply_space_style(Space *space) {
+    if (space == NULL || space->chip == NULL) return;
+    for (int i = 1; i <= 7; i++) {
+        char cls[24];
+        g_snprintf(cls, sizeof cls, "space-color-%d", i);
+        gtk_widget_remove_css_class(space->chip, cls);
+    }
+    int color = space->color;
+    if (color < 0 || color > 7) color = 0;
+    if (color > 0) {
+        char cls[24];
+        g_snprintf(cls, sizeof cls, "space-color-%d", color);
+        gtk_widget_add_css_class(space->chip, cls);
+    }
+    GtkStyleContext *style = gtk_widget_get_style_context(space->chip);
+    if (space->chip_css != NULL) {
+        gtk_style_context_remove_provider(style, GTK_STYLE_PROVIDER(space->chip_css));
+        g_object_unref(space->chip_css);
+        space->chip_css = NULL;
+    }
+    if (space->grad_count >= 2) {
+        double angle = space->grad_angle > 0 ? space->grad_angle : 135.0;
+        GString *css = g_string_new(NULL);
+        g_string_append_printf(css, ".space-chip { background-image: linear-gradient(%.0fdeg, ", angle);
+        for (guint i = 0; i < space->grad_count && i < 3; i++) {
+            if (i > 0) g_string_append(css, ", ");
+            g_string_append(css, space->grad_colours[i] ? space->grad_colours[i] : "#5b5bd6");
+        }
+        g_string_append(css, "); color: #ffffff; background-color: transparent; }\n");
+        GtkCssProvider *provider = gtk_css_provider_new();
+        gtk_css_provider_load_from_string(provider, css->str);
+        gtk_style_context_add_provider(style, GTK_STYLE_PROVIDER(provider),
+                                       GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+        space->chip_css = provider;
+        g_string_free(css, TRUE);
+    }
+}
+
 static void on_space_chip_clicked(GtkButton *button, gpointer data) {
     (void)button;
     Space *space = data;
@@ -491,6 +594,7 @@ static Space *add_space_ui(App *app, const char *name, gboolean switch_to) {
     Space *space = g_new0(Space, 1);
     space->app = app;
     space->name = g_strdup(name && name[0] ? name : "Space");
+    space->grad_angle = 135.0;
     space->tabs = g_ptr_array_new();
     space->groups = g_ptr_array_new();
     space->splits = g_ptr_array_new();
@@ -510,6 +614,7 @@ static Space *add_space_ui(App *app, const char *name, gboolean switch_to) {
     if (app->add_space_button) gtk_widget_insert_before(chip, app->spaces_box, app->add_space_button);
     else gtk_box_append(GTK_BOX(app->spaces_box), chip);
     space->chip = chip;
+    apply_space_style(space);
 
     g_ptr_array_add(app->spaces, space);
     if (switch_to) switch_space(app, space);
@@ -1670,6 +1775,9 @@ static void delete_space(App *app, Space *space) {
     gtk_box_remove(GTK_BOX(app->spaces_box), space->chip);
     g_ptr_array_remove(app->spaces, space);
     g_free(space->name);
+    g_free(space->icon);
+    for (guint i = 0; i < 3; i++) g_free(space->grad_colours[i]);
+    if (space->chip_css != NULL) g_object_unref(space->chip_css);
     g_ptr_array_unref(space->tabs);
     g_ptr_array_unref(space->groups);
     g_ptr_array_unref(space->splits);
@@ -1691,6 +1799,12 @@ static void on_space_menu_rename(GtkButton *button, gpointer data) {
     rename_space_dialog(space->app, space);
 }
 
+static void on_space_menu_settings(GtkButton *button, gpointer data) {
+    Space *space = data;
+    popdown_from(GTK_WIDGET(button));
+    space_settings_dialog(space->app, space);
+}
+
 static void on_space_right_click(GtkGestureClick *gesture, int n_press, double x, double y, gpointer data) {
     (void)gesture;
     (void)n_press;
@@ -1701,6 +1815,9 @@ static void on_space_right_click(GtkGestureClick *gesture, int n_press, double x
     GtkWidget *pop = gtk_popover_new();
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(box, "popover-box");
+    GtkWidget *settings = gtk_button_new_with_label("Space Settings\xe2\x80\xa6");
+    gtk_widget_set_focusable(settings, FALSE);
+    g_signal_connect(settings, "clicked", G_CALLBACK(on_space_menu_settings), space);
     GtkWidget *rename = gtk_button_new_with_label("Rename Space\xe2\x80\xa6");
     gtk_widget_set_focusable(rename, FALSE);
     g_signal_connect(rename, "clicked", G_CALLBACK(on_space_menu_rename), space);
@@ -1708,6 +1825,7 @@ static void on_space_right_click(GtkGestureClick *gesture, int n_press, double x
     gtk_widget_set_focusable(del, FALSE);
     gtk_widget_set_sensitive(del, app->spaces->len > 1);
     g_signal_connect(del, "clicked", G_CALLBACK(on_space_menu_delete), space);
+    gtk_box_append(GTK_BOX(box), settings);
     gtk_box_append(GTK_BOX(box), rename);
     gtk_box_append(GTK_BOX(box), del);
     gtk_popover_set_child(GTK_POPOVER(pop), box);
@@ -1793,6 +1911,147 @@ static void rename_space_dialog(App *app, Space *space) {
     gtk_window_set_child(GTK_WINDOW(ctx->window), box);
     gtk_window_present(GTK_WINDOW(ctx->window));
     gtk_widget_grab_focus(ctx->entry);
+}
+
+// ── Space settings: name, colour, gradient ──────────────────────────────────
+
+static const char *const space_color_names[] = {
+    "No colour", "Blue", "Green", "Orange", "Red", "Violet", NULL
+};
+
+static const struct {
+    const char *name;
+    guint count;
+    const char *colours[3];
+} space_gradients[] = {
+    {"No gradient", 0, {NULL, NULL, NULL}},
+    {"Sunrise", 2, {"#ffb224", "#e93d82", NULL}},
+    {"Lagoon", 2, {"#2bb6a3", "#0090ff", NULL}},
+    {"Orchard", 2, {"#7ac555", "#2bb6a3", NULL}},
+    {"Dusk", 3, {"#8e4ec6", "#e93d82", "#f76b15"}},
+    {"Glacier", 2, {"#26b9d8", "#5b5bd6", NULL}},
+    {"Ember", 2, {"#e5484d", "#f76b15", NULL}},
+};
+
+typedef struct {
+    App *app;
+    Space *space;
+    GtkWidget *window;
+    GtkWidget *name;
+    GtkWidget *color_drop;
+    GtkWidget *gradient_drop;
+} SpaceSettingsCtx;
+
+static void on_space_settings_window_destroy(GtkWidget *widget, gpointer data) {
+    (void)widget;
+    g_free(data);
+}
+
+static void on_space_settings_cancel(GtkButton *button, gpointer data) {
+    (void)button;
+    SpaceSettingsCtx *ctx = data;
+    gtk_window_destroy(GTK_WINDOW(ctx->window));
+}
+
+static void on_space_settings_ok(GtkButton *button, gpointer data) {
+    (void)button;
+    SpaceSettingsCtx *ctx = data;
+    Space *space = ctx->space;
+    App *app = ctx->app;
+    char *trimmed = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(ctx->name))));
+    if (trimmed[0]) {
+        g_free(space->name);
+        space->name = g_strdup(trimmed);
+        char *letter = space_letter(space->name);
+        gtk_button_set_label(GTK_BUTTON(space->chip), letter);
+        g_free(letter);
+        gtk_widget_set_tooltip_text(space->chip, space->name);
+    }
+    g_free(trimmed);
+    guint color = gtk_drop_down_get_selected(GTK_DROP_DOWN(ctx->color_drop));
+    if (color > 5) color = 0;
+    space->color = (int)color;
+    guint grad = gtk_drop_down_get_selected(GTK_DROP_DOWN(ctx->gradient_drop));
+    if (grad >= G_N_ELEMENTS(space_gradients)) grad = 0;
+    for (guint i = 0; i < 3; i++) {
+        g_free(space->grad_colours[i]);
+        space->grad_colours[i] = NULL;
+    }
+    space->grad_count = 0;
+    if (space_gradients[grad].count >= 2) {
+        for (guint i = 0; i < space_gradients[grad].count && i < 3; i++)
+            space->grad_colours[i] = g_strdup(space_gradients[grad].colours[i]);
+        space->grad_count = space_gradients[grad].count;
+        space->grad_angle = 135.0;
+    }
+    apply_space_style(space);
+    schedule_save(app);
+    gtk_window_destroy(GTK_WINDOW(ctx->window));
+}
+
+static void space_settings_dialog(App *app, Space *space) {
+    SpaceSettingsCtx *ctx = g_new0(SpaceSettingsCtx, 1);
+    ctx->app = app;
+    ctx->space = space;
+    ctx->window = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(ctx->window), "Space Settings");
+    gtk_window_set_transient_for(GTK_WINDOW(ctx->window), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(ctx->window), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(ctx->window), 360, -1);
+    g_signal_connect(ctx->window, "destroy", G_CALLBACK(on_space_settings_window_destroy), ctx);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_top(box, 14);
+    gtk_widget_set_margin_bottom(box, 14);
+    gtk_widget_set_margin_start(box, 14);
+    gtk_widget_set_margin_end(box, 14);
+
+    GtkWidget *name_label = gtk_label_new("Name");
+    gtk_label_set_xalign(GTK_LABEL(name_label), 0.0f);
+    ctx->name = gtk_entry_new();
+    gtk_editable_set_text(GTK_EDITABLE(ctx->name), space->name ? space->name : "");
+    gtk_box_append(GTK_BOX(box), name_label);
+    gtk_box_append(GTK_BOX(box), ctx->name);
+
+    GtkWidget *color_label = gtk_label_new("Colour");
+    gtk_label_set_xalign(GTK_LABEL(color_label), 0.0f);
+    ctx->color_drop = gtk_drop_down_new_from_strings(space_color_names);
+    guint selected_color = space->color >= 0 && space->color <= 5 ? (guint)space->color : 0;
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(ctx->color_drop), selected_color);
+    gtk_box_append(GTK_BOX(box), color_label);
+    gtk_box_append(GTK_BOX(box), ctx->color_drop);
+
+    GtkWidget *grad_label = gtk_label_new("Gradient");
+    gtk_label_set_xalign(GTK_LABEL(grad_label), 0.0f);
+    const char *grad_names[G_N_ELEMENTS(space_gradients) + 1] = {0};
+    for (guint i = 0; i < G_N_ELEMENTS(space_gradients); i++) grad_names[i] = space_gradients[i].name;
+    ctx->gradient_drop = gtk_drop_down_new_from_strings(grad_names);
+    guint selected_grad = 0;
+    for (guint i = 1; i < G_N_ELEMENTS(space_gradients); i++) {
+        if (space->grad_count == space_gradients[i].count &&
+            g_strcmp0(space->grad_colours[0], space_gradients[i].colours[0]) == 0 &&
+            g_strcmp0(space->grad_colours[1], space_gradients[i].colours[1]) == 0) {
+            selected_grad = i;
+            break;
+        }
+    }
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(ctx->gradient_drop), selected_grad);
+    gtk_box_append(GTK_BOX(box), grad_label);
+    gtk_box_append(GTK_BOX(box), ctx->gradient_drop);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect(cancel, "clicked", G_CALLBACK(on_space_settings_cancel), ctx);
+    GtkWidget *ok = gtk_button_new_with_label("Save");
+    g_signal_connect(ok, "clicked", G_CALLBACK(on_space_settings_ok), ctx);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), ok);
+    gtk_box_append(GTK_BOX(box), buttons);
+
+    gtk_window_set_child(GTK_WINDOW(ctx->window), box);
+    gtk_window_present(GTK_WINDOW(ctx->window));
+    gtk_widget_grab_focus(ctx->name);
 }
 
 // ── tab groups ──────────────────────────────────────────────────────────────
@@ -4483,7 +4742,8 @@ static void show_duplicate_dialog(DownloadDecision *d) {
 
 static void on_download_started(GObject *source, WebKitDownload *download, gpointer data) {
     (void)source;
-    App *app = data;
+    App *app = data != NULL ? data : g_front_app;
+    if (app == NULL) return;
     const char *name = NULL;
     char *uri = NULL;
     WebKitURIResponse *response = webkit_download_get_response(download);
@@ -4576,8 +4836,8 @@ static void on_download_started(GObject *source, WebKitDownload *download, gpoin
 // site gets no filter attached; every other tab gets the compiled list. Each
 // tab's state is kept for the diagnostics in Settings › Ad Blocking.
 
-static char *adblock_cache_path(const char *id) {
-    char *dir = data_path("filters");
+static char *adblock_cache_path(App *app, const char *id) {
+    char *dir = app_data_path(app, "filters");
     g_mkdir_with_parents(dir, 0700);
     char *name = g_strdup_printf("source-%s.txt", id);
     char *path = g_build_filename(dir, name, NULL);
@@ -4600,8 +4860,8 @@ static char *adblock_builtin_text(const char *id) {
     return text;
 }
 
-static char *adblock_cached_text(const char *id) {
-    char *path = adblock_cache_path(id);
+static char *adblock_cached_text(App *app, const char *id) {
+    char *path = adblock_cache_path(app, id);
     char *text = NULL;
     gsize len = 0;
     if (!g_file_get_contents(path, &text, &len, NULL)) text = NULL;
@@ -4613,8 +4873,8 @@ static char *adblock_cached_text(const char *id) {
     return text;
 }
 
-static gboolean adblock_write_cache(const char *id, const char *text, gsize len, GError **error) {
-    char *path = adblock_cache_path(id);
+static gboolean adblock_write_cache(App *app, const char *id, const char *text, gsize len, GError **error) {
+    char *path = adblock_cache_path(app, id);
     gboolean ok = g_file_set_contents(path, text, (gssize)len, error);
     g_free(path);
     return ok;
@@ -4784,10 +5044,10 @@ static void on_adblock_filter_saved(GObject *source, GAsyncResult *res, gpointer
     }
 }
 
-static char *adblock_list_text(AdblockList *list) {
+static char *adblock_list_text(App *app, AdblockList *list) {
     if (list == NULL) return NULL;
     if (list->builtin) return adblock_builtin_text(list->id);
-    return adblock_cached_text(list->id);
+    return adblock_cached_text(app, list->id);
 }
 
 static void adblock_recompile(App *app) {
@@ -4801,7 +5061,7 @@ static void adblock_recompile(App *app) {
         AdblockList *list = adblock_list_at(app->adblock, i);
         if (list == NULL || !list->enabled) continue;
         char *old_error = list->error ? g_strdup(list->error) : NULL;
-        char *text = adblock_list_text(list);
+        char *text = adblock_list_text(app, list);
         if (text == NULL) {
             adblock_list_set_result(app->adblock, list->id, 0, 0, list->updated,
                                     old_error ? old_error : "source not loaded yet");
@@ -4876,7 +5136,7 @@ static void on_adblock_fetch_finished(GObject *source, GAsyncResult *res, gpoint
             g_free(problem);
         } else {
             GError *save_error = NULL;
-            if (!adblock_write_cache(list->id, data_ptr, len, &save_error)) {
+            if (!adblock_write_cache(app, list->id, data_ptr, len, &save_error)) {
                 adblock_list_set_result(app->adblock, list->id, list->rules, list->skipped, list->updated,
                                         save_error ? save_error->message : "could not save list");
                 if (save_error) g_error_free(save_error);
@@ -4917,7 +5177,7 @@ static gboolean adblock_load_local_list(App *app, AdblockList *list) {
     }
     gsize len = strlen(text);
     GError *error = NULL;
-    if (!adblock_write_cache(list->id, text, len, &error)) {
+    if (!adblock_write_cache(app, list->id, text, len, &error)) {
         adblock_list_set_result(app->adblock, list->id, list->rules, list->skipped, list->updated,
                                 error ? error->message : "could not save list");
         if (error) g_error_free(error);
@@ -4972,7 +5232,7 @@ static void adblock_add_source(App *app, const char *source_text) {
 
 static void adblock_remove_list(App *app, const char *id) {
     if (app == NULL || app->adblock == NULL || id == NULL) return;
-    char *cache = adblock_cache_path(id);
+    char *cache = adblock_cache_path(app, id);
     g_remove(cache);
     g_free(cache);
     adblock_list_remove(app->adblock, id);
@@ -5272,10 +5532,10 @@ static GtkWidget *build_adblock_page(App *app) {
 }
 
 static void setup_adblock(App *app) {
-    char *config = config_path("adblock.ini");
+    char *config = app_config_path(app, "adblock.ini");
     app->adblock = adblock_open(config);
     g_free(config);
-    char *dir = data_path("filters");
+    char *dir = app_data_path(app, "filters");
     g_mkdir_with_parents(dir, 0700);
     app->filter_store = webkit_user_content_filter_store_new(dir);
     g_free(dir);
@@ -5291,7 +5551,7 @@ static void setup_adblock(App *app) {
     for (guint i = 0; i < adblock_list_count(app->adblock); i++) {
         AdblockList *list = adblock_list_at(app->adblock, i);
         if (list == NULL || list->builtin) continue;
-        char *cached = adblock_cached_text(list->id);
+        char *cached = adblock_cached_text(app, list->id);
         if (cached != NULL) {
             g_free(cached);
             continue;
@@ -7444,6 +7704,8 @@ static GtkWidget *build_passwords_page(SettingsUi *ui) {
     return box;
 }
 
+static GtkWidget *build_profiles_page(App *app);
+
 static void open_settings(App *app) {
     if (app->settings_window) {
         gtk_window_present(GTK_WINDOW(app->settings_window));
@@ -7475,6 +7737,7 @@ static void open_settings(App *app) {
     gtk_box_append(GTK_BOX(outer), switcher);
 
     gtk_stack_add_titled(GTK_STACK(stack), build_general_page(app), "general", "General");
+    gtk_stack_add_titled(GTK_STACK(stack), build_profiles_page(app), "profiles", "Profiles");
     gtk_stack_add_titled(GTK_STACK(stack), build_bookmarks_page(app), "bookmarks", "Bookmarks");
     gtk_stack_add_titled(GTK_STACK(stack), build_privacy_page(ui), "privacy", "Privacy");
     gtk_stack_add_titled(GTK_STACK(stack), build_adblock_page(app), "adblock", "Ad Blocking");
@@ -7504,6 +7767,11 @@ static void collect_session(App *app, Session *session) {
     for (guint i = 0; i < app->spaces->len; i++) {
         Space *space = g_ptr_array_index(app->spaces, i);
         guint index = session_space_add(session, space->name);
+        session_space_set_color(session, index, space->color);
+        if (space->icon != NULL && space->icon[0]) session_space_set_icon(session, index, space->icon);
+        if (space->grad_count >= 2)
+            session_space_set_gradient(session, index, (const char *const *)space->grad_colours,
+                                       space->grad_count, space->grad_angle, space->grad_grain);
         for (guint j = 0; j < space->groups->len; j++) {
             Group *g = g_ptr_array_index(space->groups, j);
             session_group_add(session, index, g->id, g->name, g->color, g->collapsed);
@@ -7574,7 +7842,7 @@ static void save_session_now(App *app) {
     collect_session(app, session);
     char *text = session_to_text(session);
     session_free(session);
-    char *path = config_path("session.ini");
+    char *path = app_config_path(app, "session.ini");
     char *dir = g_path_get_dirname(path);
     g_mkdir_with_parents(dir, 0700);
     g_free(dir);
@@ -7596,12 +7864,13 @@ static gboolean on_save_timer(gpointer data) {
 
 static void schedule_save(App *app) {
     if (app->restoring) return;
+    if (!app->owns_session) return; // another window of this profile owns session.ini
     if (app->save_source) return;
     app->save_source = g_timeout_add(700, on_save_timer, app);
 }
 
 static gboolean restore_session(App *app) {
-    char *path = config_path("session.ini");
+    char *path = app_config_path(app, "session.ini");
     char *text = NULL;
     gboolean have = g_file_get_contents(path, &text, NULL, NULL);
     g_free(path);
@@ -7617,6 +7886,16 @@ static gboolean restore_session(App *app) {
     for (guint i = 0; i < session->spaces->len; i++) {
         SessionSpace *ss = g_ptr_array_index(session->spaces, i);
         Space *space = add_space_ui(app, ss->name, FALSE);
+        space->color = ss->color;
+        if (ss->icon != NULL) space->icon = g_strdup(ss->icon);
+        if (ss->gradient_count >= 2) {
+            for (guint k = 0; k < 3 && k < ss->gradient_count; k++)
+                space->grad_colours[k] = g_strdup(ss->gradient[k]);
+            space->grad_count = ss->gradient_count;
+            space->grad_angle = ss->gradient_angle;
+            space->grad_grain = ss->gradient_grain;
+        }
+        apply_space_style(space);
         for (guint j = 0; j < ss->groups->len; j++) {
             SessionGroup *sg = g_ptr_array_index(ss->groups, j);
             Group *g = g_new0(Group, 1);
@@ -9426,7 +9705,9 @@ static void on_proxy_activate(GtkEntry *entry, gpointer data) {
 // ── search:// pages ─────────────────────────────────────────────────────────
 
 static void on_uri_scheme(WebKitURISchemeRequest *request, gpointer data) {
-    App *app = data;
+    (void)data;
+    App *app = g_front_app;
+    if (app == NULL) return;
     const char *uri = webkit_uri_scheme_request_get_uri(request);
     GUri *parsed = uri ? g_uri_parse(uri, G_URI_FLAGS_NONE, NULL) : NULL;
     const char *page = parsed ? g_uri_get_host(parsed) : NULL;
@@ -9580,19 +9861,469 @@ static void menu_editing_command(App *app, const char *command) {
     webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(app->active->view), command);
 }
 
-// A new window is a second Search process: the app runs G_APPLICATION_NON_UNIQUE,
-// so the copy has its own spaces, session and settings and nothing shared to
-// get out of step.
-static void open_new_window(void) {
-    char *exe = g_file_read_link("/proc/self/exe", NULL);
-    if (exe == NULL) return;
-    char *argv[] = {exe, NULL};
-    GError *error = NULL;
-    if (!g_spawn_async(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, &error)) {
-        g_warning("search: could not open a new window: %s", error->message);
-        g_error_free(error);
+// ── windows and profiles ────────────────────────────────────────────────────
+
+static const char *profile_name_for(App *app, const char *profile_id) {
+    if (app == NULL || app->profiles == NULL) return profile_id ? profile_id : "Personal";
+    Profile *p = profiles_find(app->profiles, profile_id);
+    return p != NULL && p->name != NULL ? p->name : (profile_id ? profile_id : "Personal");
+}
+
+static void open_window_for_profile(App *app, const char *profile_id, gboolean present_existing) {
+    Runtime *rt = app_runtime(app);
+    if (rt == NULL) return;
+    Profile *profile = profiles_find(rt->profiles, profile_id);
+    if (profile == NULL) return;
+    profiles_set_active(rt->profiles, profile->id);
+    if (present_existing) {
+        for (guint i = 0; i < rt->apps->len; i++) {
+            App *other = g_ptr_array_index(rt->apps, i);
+            if (strcmp(other->profile_id, profile->id) == 0 && other->window != NULL) {
+                gtk_window_present(GTK_WINDOW(other->window));
+                return;
+            }
+        }
     }
-    g_free(exe);
+    App *win = app_new_window(app->gapp, profile->id, TRUE);
+    if (win != NULL && win->window != NULL) gtk_window_present(GTK_WINDOW(win->window));
+}
+
+// Ctrl+N / File › New Window: another window in the same profile, its own
+// tab stack and space view, sharing that profile's history, bookmarks and
+// settings. The window does not read or overwrite session.ini.
+static void open_new_window(App *source) {
+    App *win = app_new_window(source->gapp, source->profile_id, FALSE);
+    if (win != NULL && win->window != NULL) gtk_window_present(GTK_WINDOW(win->window));
+}
+
+typedef struct {
+    App *app;
+    char *profile_id;
+} ProfileChoice;
+
+static void profile_choice_free(gpointer data) {
+    ProfileChoice *pc = data;
+    g_free(pc->profile_id);
+    g_free(pc);
+}
+
+static void on_profile_choice(GtkButton *button, gpointer data) {
+    ProfileChoice *pc = data;
+    popdown_from(GTK_WIDGET(button));
+    open_window_for_profile(pc->app, pc->profile_id, TRUE);
+}
+
+typedef struct {
+    App *app;
+    GtkWidget *window;
+    GtkWidget *entry;
+} ProfileDialogCtx;
+
+static void on_new_profile_destroy(GtkWidget *widget, gpointer data) {
+    (void)widget;
+    ProfileDialogCtx *ctx = data;
+    g_free(ctx);
+}
+
+static void on_new_profile_cancel(GtkButton *button, gpointer data) {
+    (void)button;
+    ProfileDialogCtx *ctx = data;
+    gtk_window_destroy(GTK_WINDOW(ctx->window));
+}
+
+static void on_new_profile_ok(GtkButton *button, gpointer data) {
+    (void)button;
+    ProfileDialogCtx *ctx = data;
+    char *name = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(ctx->entry))));
+    if (name[0]) {
+        Profile *profile = profiles_add(ctx->app->profiles, name);
+        if (profile != NULL) {
+            profiles_set_active(ctx->app->profiles, profile->id);
+            open_window_for_profile(ctx->app, profile->id, FALSE);
+        }
+    }
+    g_free(name);
+    gtk_window_destroy(GTK_WINDOW(ctx->window));
+}
+
+static void on_new_profile_activate(GtkEntry *entry, gpointer data) {
+    (void)entry;
+    on_new_profile_ok(NULL, data);
+}
+
+static void open_new_profile_dialog(App *app) {
+    ProfileDialogCtx *ctx = g_new0(ProfileDialogCtx, 1);
+    ctx->app = app;
+    ctx->window = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(ctx->window), "New Profile");
+    gtk_window_set_transient_for(GTK_WINDOW(ctx->window), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(ctx->window), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(ctx->window), 340, -1);
+    g_signal_connect(ctx->window, "destroy", G_CALLBACK(on_new_profile_destroy), ctx);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_top(box, 14);
+    gtk_widget_set_margin_bottom(box, 14);
+    gtk_widget_set_margin_start(box, 14);
+    gtk_widget_set_margin_end(box, 14);
+    GtkWidget *hint = gtk_label_new("A profile has its own bookmarks, history, settings, spaces and saved logins.");
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
+    gtk_widget_add_css_class(hint, "hint");
+    ctx->entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->entry), "Profile name");
+    g_signal_connect(ctx->entry, "activate", G_CALLBACK(on_new_profile_activate), ctx);
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect(cancel, "clicked", G_CALLBACK(on_new_profile_cancel), ctx);
+    GtkWidget *ok = gtk_button_new_with_label("Create");
+    g_signal_connect(ok, "clicked", G_CALLBACK(on_new_profile_ok), ctx);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), ok);
+    gtk_box_append(GTK_BOX(box), hint);
+    gtk_box_append(GTK_BOX(box), ctx->entry);
+    gtk_box_append(GTK_BOX(box), buttons);
+    gtk_window_set_child(GTK_WINDOW(ctx->window), box);
+    gtk_window_present(GTK_WINDOW(ctx->window));
+    gtk_widget_grab_focus(ctx->entry);
+}
+
+typedef struct {
+    App *app;
+    GtkWidget *list;
+} ProfilesDialogCtx;
+
+typedef struct {
+    App *app;
+    char *profile_id;
+} ProfileRow;
+
+static void profile_row_free(gpointer data) {
+    ProfileRow *row = data;
+    g_free(row->profile_id);
+    g_free(row);
+}
+
+static void on_manage_profile_open(GtkButton *button, gpointer data) {
+    ProfileRow *row = data;
+    popdown_from(GTK_WIDGET(button));
+    GtkWidget *win = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_WINDOW);
+    open_window_for_profile(row->app, row->profile_id, TRUE);
+    if (win != NULL) gtk_window_destroy(GTK_WINDOW(win));
+}
+
+static void on_manage_profile_delete(GtkButton *button, gpointer data) {
+    ProfileRow *row = data;
+    if (strcmp(row->profile_id, PROFILE_DEFAULT_ID) == 0) return;
+    if (profiles_delete(row->app->profiles, row->profile_id)) {
+        GtkWidget *row_widget = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_LIST_BOX_ROW);
+        if (row_widget != NULL && GTK_IS_LIST_BOX_ROW(row_widget))
+            gtk_list_box_remove(GTK_LIST_BOX(gtk_widget_get_parent(row_widget)), row_widget);
+    }
+}
+
+static void profile_rows_fill(App *app, GtkWidget *list) {
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(list)) != NULL) gtk_list_box_remove(GTK_LIST_BOX(list), child);
+    for (guint i = 0; i < app->profiles->list->len; i++) {
+        Profile *p = g_ptr_array_index(app->profiles->list, i);
+        GtkWidget *row = gtk_list_box_row_new();
+        GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_widget_set_margin_top(box, 6);
+        gtk_widget_set_margin_bottom(box, 6);
+        gtk_widget_set_margin_start(box, 8);
+        gtk_widget_set_margin_end(box, 8);
+        char *dir = profile_config_dir(app->profiles, p->id);
+        char *sub = g_strdup_printf("%s — %s", p->name, dir);
+        g_free(dir);
+        GtkWidget *label = gtk_label_new(sub);
+        g_free(sub);
+        gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+        gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
+        gtk_widget_set_hexpand(label, TRUE);
+        ProfileRow *open_row = g_new0(ProfileRow, 1);
+        open_row->app = app;
+        open_row->profile_id = g_strdup(p->id);
+        GtkWidget *open = gtk_button_new_with_label("Open Window");
+        g_object_set_data_full(G_OBJECT(open), "profile-row", open_row, profile_row_free);
+        g_signal_connect(open, "clicked", G_CALLBACK(on_manage_profile_open), open_row);
+        gtk_box_append(GTK_BOX(box), label);
+        gtk_box_append(GTK_BOX(box), open);
+        if (strcmp(p->id, PROFILE_DEFAULT_ID) != 0) {
+            ProfileRow *del_row = g_new0(ProfileRow, 1);
+            del_row->app = app;
+            del_row->profile_id = g_strdup(p->id);
+            GtkWidget *del = gtk_button_new_with_label("Delete");
+            g_object_set_data_full(G_OBJECT(del), "profile-row", del_row, profile_row_free);
+            g_signal_connect(del, "clicked", G_CALLBACK(on_manage_profile_delete), del_row);
+            gtk_box_append(GTK_BOX(box), del);
+        }
+        gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+        gtk_list_box_append(GTK_LIST_BOX(list), row);
+    }
+}
+
+static void open_profiles_dialog(App *app) {
+    GtkWidget *dlg = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(dlg), "Profiles");
+    gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 520, 360);
+    GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_top(outer, 12);
+    gtk_widget_set_margin_bottom(outer, 12);
+    gtk_widget_set_margin_start(outer, 12);
+    gtk_widget_set_margin_end(outer, 12);
+    GtkWidget *hint = gtk_label_new("Each profile keeps its own bookmarks, history, settings, spaces, session and keyring namespace. "
+                                    "A window belongs to one profile; switching opens that profile's window.");
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
+    gtk_widget_add_css_class(hint, "hint");
+    GtkWidget *list = gtk_list_box_new();
+    profile_rows_fill(app, list);
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *add = gtk_button_new_with_label("New Profile…");
+    g_signal_connect_swapped(add, "clicked", G_CALLBACK(open_new_profile_dialog), app);
+    GtkWidget *close = gtk_button_new_with_label("Close");
+    g_signal_connect_swapped(close, "clicked", G_CALLBACK(gtk_window_destroy), dlg);
+    gtk_box_append(GTK_BOX(buttons), add);
+    gtk_box_append(GTK_BOX(buttons), close);
+    gtk_box_append(GTK_BOX(outer), hint);
+    gtk_box_append(GTK_BOX(outer), scroll);
+    gtk_box_append(GTK_BOX(outer), buttons);
+    gtk_window_set_child(GTK_WINDOW(dlg), outer);
+    gtk_window_present(GTK_WINDOW(dlg));
+}
+
+static GtkWidget *build_profiles_page(App *app) {
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(box, "settings-box");
+    gtk_widget_set_margin_top(box, 12);
+    gtk_widget_set_margin_bottom(box, 12);
+    gtk_widget_set_margin_start(box, 14);
+    gtk_widget_set_margin_end(box, 14);
+
+    char *dir = profile_config_dir(app->profiles, app->profile_id);
+    char *hint_text = g_strdup_printf(
+        "This window belongs to “%s”. Each profile has its own bookmarks, history, settings, session and "
+        "keyring namespace; its config lives in %s. Switching opens that profile's window.",
+        profile_name_for(app, app->profile_id), dir);
+    g_free(dir);
+    GtkWidget *hint = gtk_label_new(hint_text);
+    g_free(hint_text);
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
+    gtk_widget_add_css_class(hint, "hint");
+    gtk_box_append(GTK_BOX(box), hint);
+
+    GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *add = gtk_button_new_with_label("New Profile…");
+    g_signal_connect_swapped(add, "clicked", G_CALLBACK(open_new_profile_dialog), app);
+    GtkWidget *manage = gtk_button_new_with_label("Manage Profiles…");
+    g_signal_connect_swapped(manage, "clicked", G_CALLBACK(open_profiles_dialog), app);
+    gtk_box_append(GTK_BOX(actions), add);
+    gtk_box_append(GTK_BOX(actions), manage);
+    gtk_box_append(GTK_BOX(box), actions);
+
+    GtkWidget *list = gtk_list_box_new();
+    gtk_widget_add_css_class(list, "profile-list");
+    profile_rows_fill(app, list);
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    gtk_box_append(GTK_BOX(box), scroll);
+    return box;
+}
+
+static void profile_menu_show(App *app, GtkWidget *anchor) {
+    GtkWidget *pop = gtk_popover_new();
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "popover-box");
+    for (guint i = 0; i < app->profiles->list->len; i++) {
+        Profile *p = g_ptr_array_index(app->profiles->list, i);
+        gboolean current = strcmp(p->id, app->profile_id) == 0;
+        char *label = current ? g_strdup_printf("• %s", p->name) : g_strdup(p->name);
+        GtkWidget *item = gtk_button_new_with_label(label);
+        g_free(label);
+        gtk_widget_set_focusable(item, FALSE);
+        ProfileChoice *pc = g_new0(ProfileChoice, 1);
+        pc->app = app;
+        pc->profile_id = g_strdup(p->id);
+        g_object_set_data_full(G_OBJECT(item), "profile-choice", pc, profile_choice_free);
+        g_signal_connect(item, "clicked", G_CALLBACK(on_profile_choice), pc);
+        gtk_box_append(GTK_BOX(box), item);
+    }
+    GtkWidget *sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_box_append(GTK_BOX(box), sep);
+    GtkWidget *newp = gtk_button_new_with_label("New Profile…");
+    gtk_widget_set_focusable(newp, FALSE);
+    g_signal_connect_swapped(newp, "clicked", G_CALLBACK(open_new_profile_dialog), app);
+    GtkWidget *manage = gtk_button_new_with_label("Manage Profiles…");
+    gtk_widget_set_focusable(manage, FALSE);
+    g_signal_connect_swapped(manage, "clicked", G_CALLBACK(open_profiles_dialog), app);
+    gtk_box_append(GTK_BOX(box), newp);
+    gtk_box_append(GTK_BOX(box), manage);
+    gtk_popover_set_child(GTK_POPOVER(pop), box);
+    g_signal_connect(pop, "closed", G_CALLBACK(on_menu_closed), NULL);
+    gtk_widget_set_parent(pop, anchor);
+    gtk_popover_popup(GTK_POPOVER(pop));
+}
+
+static void on_profile_button_clicked(GtkButton *button, gpointer data) {
+    profile_menu_show(data, GTK_WIDGET(button));
+}
+
+// ── export / import spaces ──────────────────────────────────────────────────
+
+static void on_spaces_export_ready(GObject *source, GAsyncResult *res, gpointer data) {
+    App *app = data;
+    GError *error = NULL;
+    GFile *file = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(source), res, &error);
+    if (file != NULL) {
+        char *path = g_file_get_path(file);
+        if (path != NULL) {
+            Session *session = session_new();
+            collect_session(app, session);
+            const char *pname = profile_name_for(app, app->profile_id);
+            GError *werr = NULL;
+            if (spaces_export_write_file(session, pname, path, &werr)) {
+                char *msg = g_strdup_printf("Exported %u spaces to %s", session->spaces->len, path);
+                panel_set_status(app, msg);
+                g_free(msg);
+            } else {
+                char *msg = g_strdup_printf("Could not export spaces: %s", werr ? werr->message : "unknown error");
+                panel_set_status(app, msg);
+                g_free(msg);
+                if (werr) g_error_free(werr);
+            }
+            session_free(session);
+            g_free(path);
+        }
+        g_object_unref(file);
+    }
+    if (error != NULL) g_error_free(error);
+}
+
+static void start_spaces_export(App *app) {
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Export Spaces");
+    gtk_file_dialog_set_initial_name(dialog, "spaces.json");
+    gtk_file_dialog_save(dialog, GTK_WINDOW(app->window), NULL, on_spaces_export_ready, app);
+    g_object_unref(dialog);
+}
+
+static void on_spaces_import_ready(GObject *source, GAsyncResult *res, gpointer data) {
+    App *app = data;
+    GError *error = NULL;
+    GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), res, &error);
+    if (file != NULL) {
+        char *path = g_file_get_path(file);
+        if (path != NULL) {
+            char *pname = NULL;
+            GError *ierr = NULL;
+            Session *imported = spaces_import_file(path, &pname, &ierr);
+            if (imported != NULL) {
+                guint new_spaces = 0, added_tabs = 0;
+                Space *first_new = NULL;
+                for (guint i = 0; i < imported->spaces->len; i++) {
+                    SessionSpace *ss = g_ptr_array_index(imported->spaces, i);
+                    Space *space = NULL;
+                    for (guint j = 0; j < app->spaces->len; j++) {
+                        Space *cand = g_ptr_array_index(app->spaces, j);
+                        if (g_strcmp0(cand->name, ss->name) == 0) {
+                            space = cand;
+                            break;
+                        }
+                    }
+                    if (space == NULL) {
+                        space = add_space_ui(app, ss->name, FALSE);
+                        new_spaces++;
+                        if (first_new == NULL) first_new = space;
+                    }
+                    space->color = ss->color;
+                    g_free(space->icon);
+                    space->icon = g_strdup(ss->icon);
+                    for (guint k = 0; k < 3; k++) {
+                        g_free(space->grad_colours[k]);
+                        space->grad_colours[k] = NULL;
+                    }
+                    space->grad_count = 0;
+                    if (ss->gradient_count >= 2) {
+                        for (guint k = 0; k < ss->gradient_count && k < 3; k++)
+                            space->grad_colours[k] = g_strdup(ss->gradient[k]);
+                        space->grad_count = ss->gradient_count;
+                        space->grad_angle = ss->gradient_angle;
+                        space->grad_grain = ss->gradient_grain;
+                    }
+                    apply_space_style(space);
+                    // Groups get fresh ids in the destination space; tabs map to them.
+                    GHashTable *group_map = g_hash_table_new(g_direct_hash, g_direct_equal);
+                    int next_group = space->next_group;
+                    for (guint j = 0; j < space->groups->len; j++) {
+                        Group *cg = g_ptr_array_index(space->groups, j);
+                        if (cg->id > next_group) next_group = cg->id;
+                    }
+                    for (guint j = 0; j < ss->groups->len; j++) {
+                        SessionGroup *sg = g_ptr_array_index(ss->groups, j);
+                        int new_id = ++next_group;
+                        Group *g = g_new0(Group, 1);
+                        g->space = space;
+                        g->id = new_id;
+                        g->name = g_strdup(sg->name);
+                        g->color = sg->color;
+                        g->collapsed = sg->collapsed;
+                        g_ptr_array_add(space->groups, g);
+                        g_hash_table_insert(group_map, GINT_TO_POINTER(sg->id), GINT_TO_POINTER(new_id));
+                    }
+                    space->next_group = next_group;
+                    for (guint j = 0; j < ss->tabs->len; j++) {
+                        SessionPage *p = g_ptr_array_index(ss->tabs, j);
+                        if (p->url == NULL || !p->url[0]) continue;
+                        Tab *tab = app_open_tab_in(app, space, p->url, TRUE, p->title);
+                        int mapped = GPOINTER_TO_INT(g_hash_table_lookup(group_map, GINT_TO_POINTER(p->group)));
+                        tab->group = mapped;
+                        added_tabs++;
+                    }
+                    g_hash_table_unref(group_map);
+                }
+                for (guint i = 0; i < imported->pins->len; i++) {
+                    SessionPage *p = g_ptr_array_index(imported->pins, i);
+                    if (!pin_contains(app, p->url)) pin_add(app, p->url, p->title);
+                }
+                rebuild_sidebar(app);
+                schedule_save(app);
+                if (first_new != NULL) switch_space(app, first_new);
+                char *msg = g_strdup_printf("Imported %u spaces, %u tabs from %s", new_spaces, added_tabs,
+                                            pname ? pname : "file");
+                panel_set_status(app, msg);
+                g_free(msg);
+                session_free(imported);
+            } else {
+                char *msg = g_strdup_printf("Could not import spaces: %s", ierr ? ierr->message : "unknown error");
+                panel_set_status(app, msg);
+                g_free(msg);
+                if (ierr) g_error_free(ierr);
+            }
+            g_free(pname);
+            g_free(path);
+        }
+        g_object_unref(file);
+    }
+    if (error != NULL) g_error_free(error);
+}
+
+static void start_spaces_import(App *app) {
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Import Spaces");
+    gtk_file_dialog_open(dialog, GTK_WINDOW(app->window), NULL, on_spaces_import_ready, app);
+    g_object_unref(dialog);
 }
 
 static void focus_split_pane(App *app, gboolean left) {
@@ -9657,7 +10388,15 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
     } else if (strcmp(id, "new-private-tab") == 0) {
         open_private_tab(app, app->active_space, NULL, NULL);
     } else if (strcmp(id, "new-window") == 0) {
-        open_new_window();
+        open_new_window(app);
+    } else if (strcmp(id, "new-profile") == 0) {
+        open_new_profile_dialog(app);
+    } else if (strcmp(id, "manage-profiles") == 0) {
+        open_profiles_dialog(app);
+    } else if (strcmp(id, "export-spaces") == 0) {
+        start_spaces_export(app);
+    } else if (strcmp(id, "import-spaces") == 0) {
+        start_spaces_import(app);
     } else if (strcmp(id, "new-space") == 0) {
         char *name = unique_space_name(app);
         Space *space = add_space_ui(app, name, FALSE);
@@ -10208,6 +10947,7 @@ static gboolean on_key_released(GtkEventControllerKey *controller, guint keyval,
 
 // Light, dark or the desktop's own: the same greys Design.swift uses.
 static void apply_theme(App *app) {
+    if (app == NULL || app->window == NULL) return;
     gboolean dark = FALSE;
     if (app->settings->theme == THEME_DARK) {
         dark = TRUE;
@@ -10254,13 +10994,58 @@ static void open_startup_urls(App *app) {
     }
 }
 
+static App *app_first_for_profile(Runtime *rt, const char *profile_id) {
+    if (rt == NULL) return NULL;
+    for (guint i = 0; i < rt->apps->len; i++) {
+        App *a = g_ptr_array_index(rt->apps, i);
+        if (strcmp(a->profile_id, profile_id) == 0) return a;
+    }
+    return NULL;
+}
+
 static gboolean on_window_close(GtkWindow *window, gpointer data) {
     (void)window;
-    save_session_now(data);
+    App *app = data;
+    Runtime *rt = app_runtime(app);
+    if (app->owns_session) save_session_now(app);
+    if (app->save_source) {
+        g_source_remove(app->save_source);
+        app->save_source = 0;
+    }
+    if (rt != NULL) {
+        for (guint i = 0; i < rt->apps->len; i++) {
+            if (g_ptr_array_index(rt->apps, i) == app) {
+                g_ptr_array_remove_index(rt->apps, i);
+                break;
+            }
+        }
+        if (app->owns_session) {
+            App *next = app_first_for_profile(rt, app->profile_id);
+            if (next != NULL) next->owns_session = TRUE;
+        }
+    }
+    if (g_front_app == app) {
+        g_front_app = rt != NULL && rt->apps->len > 0 ? g_ptr_array_index(rt->apps, rt->apps->len - 1) : NULL;
+    }
+    app->window = NULL;
     return FALSE;
 }
 
+static void on_window_focus(GObject *window, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    if (gtk_window_is_active(GTK_WINDOW(window))) {
+        App *app = data;
+        g_front_app = app;
+    }
+}
+
 static void connect_download_signals(App *app) {
+    Runtime *rt = app_runtime(app);
+    if (rt != NULL) {
+        if (rt->downloads_connected) return; // one download listener for all windows
+        rt->downloads_connected = TRUE;
+    }
+    app = NULL; // handler reads the front window when a download starts
     WebKitWebContext *context = webkit_web_context_get_default();
     WebKitNetworkSession *session = webkit_network_session_get_default();
     if (g_signal_lookup("download-started", G_OBJECT_TYPE(context)) != 0) {
@@ -10276,94 +11061,144 @@ static void on_downloads_button_clicked(GtkButton *button, gpointer data) {
     toggle_panel(data, PANEL_DOWNLOADS);
 }
 
-static void on_activate(GtkApplication *gapp, gpointer data) {
-    (void)data;
+static void app_build_window(App *app, gboolean restore);
+
+static Runtime *runtime_create(GtkApplication *gapp) {
+    Runtime *rt = g_new0(Runtime, 1);
+    char *config_root = g_build_filename(g_get_user_config_dir(), "search-linux", NULL);
+    char *data_root = g_build_filename(g_get_user_data_dir(), "search-linux", NULL);
+    rt->config_root = config_root;
+    rt->data_root = data_root;
+    rt->profiles = profiles_open(config_root, data_root);
+    rt->shared = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    rt->apps = g_ptr_array_new();
+    g_object_set_data(G_OBJECT(gapp), "search-runtime", rt);
+    return rt;
+}
+
+static Shared *shared_for_profile(Runtime *rt, const char *profile_id) {
+    Shared *shared = g_hash_table_lookup(rt->shared, profile_id);
+    if (shared != NULL) return shared;
+    shared = g_new0(Shared, 1);
+    char *path;
+    path = profile_data_path(rt->profiles, profile_id, "history.jsonl");
+    shared->history = history_open(path);
+    g_free(path);
+    path = profile_config_path(rt->profiles, profile_id, "settings.ini");
+    shared->settings = settings_open(path);
+    g_free(path);
+    path = profile_config_path(rt->profiles, profile_id, "bookmarks.ini");
+    shared->bookmarks = bookmarks_open(path);
+    g_free(path);
+    path = profile_config_path(rt->profiles, profile_id, "hides.ini");
+    shared->hides = hides_open(path);
+    g_free(path);
+    path = profile_config_path(rt->profiles, profile_id, "sites.ini");
+    shared->sites = sites_open(path);
+    g_free(path);
+    path = profile_config_path(rt->profiles, profile_id, "zooms.ini");
+    shared->zooms = zoom_open(path);
+    g_free(path);
+    path = profile_config_path(rt->profiles, profile_id, "shortcuts.ini");
+    shared->shortcuts = shortcuts_open(path);
+    g_free(path);
+    path = profile_config_path(rt->profiles, profile_id, "custom-filters.txt");
+    shared->custom = custom_filters_open(path);
+    g_free(path);
+    path = profile_config_path(rt->profiles, profile_id, "devmode.ini");
+    shared->devmode = devmode_open(path);
+    g_free(path);
+    shared->secrets = secrets_new_for_profile(profile_id);
+    shared->translate_cache = translate_cache_new();
+    g_hash_table_insert(rt->shared, g_strdup(profile_id), shared);
+    return shared;
+}
+
+static char *load_script(const char *resource) {
+    GBytes *bytes = g_resources_lookup_data(resource, G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+    if (bytes == NULL) return NULL;
+    gsize size = 0;
+    const char *data = g_bytes_get_data(bytes, &size);
+    char *text = g_strndup(data, size);
+    g_bytes_unref(bytes);
+    return text;
+}
+
+static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolean restore) {
+    Runtime *rt = runtime_of(gapp);
+    if (rt == NULL) return NULL;
+    const char *pid = profile_id;
+    if (pid == NULL || pid[0] == '\0' || profiles_find(rt->profiles, pid) == NULL) pid = PROFILE_DEFAULT_ID;
     App *app = g_new0(App, 1);
     app->gapp = gapp;
+    app->profiles = rt->profiles;
+    app->profile_id = g_strdup(pid);
+    app->owns_session = app_first_for_profile(rt, pid) == NULL;
     app->spaces = g_ptr_array_new();
     app->pins = g_ptr_array_new();
     app->closed = g_ptr_array_new();
     app->downloads = g_ptr_array_new_with_free_func(download_item_free);
     app->switch_tabs = g_ptr_array_new();
     app->panel_mode = PANEL_NONE;
+    app->blocked_popups = g_ptr_array_new_with_free_func(g_free);
 
-    char *path = data_path("history.jsonl");
-    app->history = history_open(path);
-    g_free(path);
-    path = config_path("settings.ini");
-    app->settings = settings_open(path);
-    g_free(path);
+    Shared *shared = shared_for_profile(rt, pid);
+    app->history = shared->history;
+    app->bookmarks = shared->bookmarks;
+    app->settings = shared->settings;
+    app->shortcuts = shared->shortcuts;
+    app->devmode = shared->devmode;
+    app->hides = shared->hides;
+    app->sites = shared->sites;
+    app->secrets = shared->secrets;
+    app->zooms = shared->zooms;
+    app->custom = shared->custom;
+    app->translate_cache = shared->translate_cache;
+
     app->suggest = suggest_client_new();
     const char *testing = g_getenv("SEARCH_TESTING");
     if (testing != NULL && testing[0] != '\0') {
         suggest_client_set_allow_http_loopback(app->suggest, TRUE);
     }
-    path = config_path("bookmarks.ini");
-    app->bookmarks = bookmarks_open(path);
-    g_free(path);
-    path = config_path("hides.ini");
-    app->hides = hides_open(path);
-    g_free(path);
-    path = config_path("sites.ini");
-    app->sites = sites_open(path);
-    g_free(path);
-    path = config_path("zooms.ini");
-    app->zooms = zoom_open(path);
-    g_free(path);
-    path = config_path("shortcuts.ini");
-    app->shortcuts = shortcuts_open(path);
-    g_free(path);
-    path = config_path("custom-filters.txt");
-    app->custom = custom_filters_open(path);
-    g_free(path);
-    app->blocked_popups = g_ptr_array_new_with_free_func(g_free);
-    path = config_path("devmode.ini");
-    app->devmode = devmode_open(path);
-    g_free(path);
+    app->reader_js = load_script("/app/search/reader.js");
+    app->login_js = load_script("/app/search/login.js");
+    app->peek_js = load_script("/app/search/peek.js");
+    app->translate_js = load_script("/app/search/translate.js");
 
-    GBytes *reader = g_resources_lookup_data("/app/search/reader.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
-    if (reader) {
-        gsize size = 0;
-        const char *data_js = g_bytes_get_data(reader, &size);
-        app->reader_js = g_strndup(data_js, size);
-        g_bytes_unref(reader);
-    }
-    GBytes *login = g_resources_lookup_data("/app/search/login.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
-    if (login) {
-        gsize size = 0;
-        const char *data_js = g_bytes_get_data(login, &size);
-        app->login_js = g_strndup(data_js, size);
-        g_bytes_unref(login);
-    }
-    GBytes *peek = g_resources_lookup_data("/app/search/peek.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
-    if (peek) {
-        gsize size = 0;
-        const char *data_js = g_bytes_get_data(peek, &size);
-        app->peek_js = g_strndup(data_js, size);
-        g_bytes_unref(peek);
-    }
-    GBytes *translate = g_resources_lookup_data("/app/search/translate.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
-    if (translate) {
-        gsize size = 0;
-        const char *data_js = g_bytes_get_data(translate, &size);
-        app->translate_js = g_strndup(data_js, size);
-        g_bytes_unref(translate);
-    }
-    app->translate_cache = translate_cache_new();
-    app->secrets = secrets_new();
+    g_ptr_array_add(rt->apps, app);
+    g_front_app = app;
+    app_build_window(app, restore);
+    return app;
+}
 
-    g_object_set_data_full(G_OBJECT(gapp), "search-app", app, NULL);
+static void on_activate(GtkApplication *gapp, gpointer data) {
+    (void)data;
+    Runtime *rt = runtime_of(gapp);
+    if (rt == NULL) rt = runtime_create(gapp);
+    const char *wanted = g_getenv("SEARCH_PROFILE");
+    if (wanted == NULL || profiles_find(rt->profiles, wanted) == NULL) wanted = rt->profiles->active;
+    if (wanted == NULL || profiles_find(rt->profiles, wanted) == NULL) wanted = PROFILE_DEFAULT_ID;
+    app_new_window(gapp, wanted, TRUE);
+}
+
+static void app_build_window(App *app, gboolean restore) {
+    GtkApplication *gapp = app->gapp;
+    Runtime *rt = runtime_of(gapp);
 
     app->window = gtk_application_window_new(gapp);
     gtk_window_set_title(GTK_WINDOW(app->window), "Search");
     gtk_window_set_default_size(GTK_WINDOW(app->window), 1200, 800);
     g_signal_connect(app->window, "close-request", G_CALLBACK(on_window_close), app);
+    g_signal_connect(app->window, "notify::is-active", G_CALLBACK(on_window_focus), app);
 
-    GtkCssProvider *css = gtk_css_provider_new();
-    gtk_css_provider_load_from_resource(css, "/app/search/style.css");
-    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
-                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-    g_object_unref(css);
+    if (rt == NULL || !rt->css_loaded) {
+        GtkCssProvider *css = gtk_css_provider_new();
+        gtk_css_provider_load_from_resource(css, "/app/search/style.css");
+        gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
+                                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+        g_object_unref(css);
+        if (rt != NULL) rt->css_loaded = TRUE;
+    }
 
     GtkSettings *gtk_settings = gtk_settings_get_default();
     g_signal_connect(gtk_settings, "notify::gtk-application-prefer-dark-theme", G_CALLBACK(on_settings_changed), app);
@@ -10455,6 +11290,15 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     g_signal_connect(dl_btn, "clicked", G_CALLBACK(on_downloads_button_clicked), app);
     app->downloads_button = dl_btn;
     gtk_box_append(GTK_BOX(column), dl_btn);
+    char *profile_label = g_strdup_printf("\xe2\x97\x89  Profile: %s", profile_name_for(app, app->profile_id));
+    app->profile_button = gtk_button_new_with_label(profile_label);
+    g_free(profile_label);
+    gtk_widget_add_css_class(app->profile_button, "profile-button");
+    gtk_widget_set_halign(app->profile_button, GTK_ALIGN_START);
+    gtk_widget_set_tooltip_text(app->profile_button, "Switch profile");
+    gtk_widget_set_focusable(app->profile_button, FALSE);
+    g_signal_connect(app->profile_button, "clicked", G_CALLBACK(on_profile_button_clicked), app);
+    gtk_box_append(GTK_BOX(column), app->profile_button);
 
     GtkWidget *scrolled = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -10760,10 +11604,13 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     setup_adblock(app);
     recompile_custom_filters(app);
     apply_proxy(app);
-    webkit_web_context_register_uri_scheme(webkit_web_context_get_default(), "search", on_uri_scheme, app, NULL);
+    if (rt == NULL || !rt->scheme_registered) {
+        webkit_web_context_register_uri_scheme(webkit_web_context_get_default(), "search", on_uri_scheme, NULL, NULL);
+        if (rt != NULL) rt->scheme_registered = TRUE;
+    }
 
     gboolean restored = FALSE;
-    if (app->settings->restore_session) restored = restore_session(app);
+    if (restore && app->settings->restore_session) restored = restore_session(app);
     if (!restored) {
         Space *space = add_space_ui(app, "Personal", FALSE);
         app->active_space = space;

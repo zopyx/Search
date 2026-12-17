@@ -29,6 +29,8 @@ static void split_free(gpointer data) {
 static void space_free(gpointer data) {
     SessionSpace *s = data;
     g_free(s->name);
+    g_free(s->icon);
+    for (guint i = 0; i < 3; i++) g_free(s->gradient[i]);
     g_ptr_array_unref(s->tabs);
     g_ptr_array_unref(s->groups);
     g_ptr_array_unref(s->splits);
@@ -54,6 +56,7 @@ void session_free(Session *session) {
 guint session_space_add(Session *session, const char *name) {
     SessionSpace *space = g_new0(SessionSpace, 1);
     space->name = g_strdup(name);
+    space->gradient_angle = 135.0;
     space->tabs = g_ptr_array_new_with_free_func(page_free);
     space->groups = g_ptr_array_new_with_free_func(group_free);
     space->splits = g_ptr_array_new_with_free_func(split_free);
@@ -104,6 +107,37 @@ void session_space_set_name(Session *session, guint space, const char *name) {
     SessionSpace *s = g_ptr_array_index(session->spaces, space);
     g_free(s->name);
     s->name = g_strdup(name);
+}
+
+void session_space_set_color(Session *session, guint space, int color) {
+    if (space >= session->spaces->len) return;
+    SessionSpace *s = g_ptr_array_index(session->spaces, space);
+    s->color = color;
+}
+
+void session_space_set_icon(Session *session, guint space, const char *icon) {
+    if (space >= session->spaces->len) return;
+    SessionSpace *s = g_ptr_array_index(session->spaces, space);
+    g_free(s->icon);
+    s->icon = g_strdup(icon && icon[0] ? icon : NULL);
+}
+
+void session_space_set_gradient(Session *session, guint space, const char *const *colours, guint count,
+                                double angle, gboolean grain) {
+    if (space >= session->spaces->len) return;
+    SessionSpace *s = g_ptr_array_index(session->spaces, space);
+    for (guint i = 0; i < 3; i++) {
+        g_free(s->gradient[i]);
+        s->gradient[i] = NULL;
+    }
+    if (count > 3) count = 3;
+    s->gradient_count = count;
+    s->gradient_angle = angle;
+    s->gradient_grain = grain;
+    for (guint i = 0; i < count; i++) {
+        if (colours != NULL && colours[i] != NULL && colours[i][0]) s->gradient[i] = g_strdup(colours[i]);
+        else s->gradient_count--;
+    }
 }
 
 void session_space_add_tab(Session *session, guint space, const char *url, const char *title, int group) {
@@ -161,6 +195,18 @@ char *session_to_text(Session *session) {
         SessionSpace *s = g_ptr_array_index(session->spaces, i);
         char *group = g_strdup_printf("space%u", i);
         g_key_file_set_string(file, group, "name", s->name ? s->name : "");
+        g_key_file_set_integer(file, group, "color", s->color);
+        if (s->icon != NULL) g_key_file_set_string(file, group, "icon", s->icon);
+        if (s->gradient_count > 0) {
+            g_key_file_set_integer(file, group, "gradient-count", (gint)s->gradient_count);
+            g_key_file_set_double(file, group, "gradient-angle", s->gradient_angle);
+            g_key_file_set_boolean(file, group, "gradient-grain", s->gradient_grain);
+            for (guint k = 0; k < s->gradient_count && k < 3; k++) {
+                char key[16];
+                g_snprintf(key, sizeof key, "gradient%d", k);
+                g_key_file_set_string(file, group, key, s->gradient[k] ? s->gradient[k] : "");
+            }
+        }
         g_key_file_set_integer(file, group, "active", s->active);
         g_key_file_set_integer(file, group, "tab-count", (gint)s->tabs->len);
         g_key_file_set_integer(file, group, "group-count", (gint)s->groups->len);
@@ -232,6 +278,30 @@ Session *session_from_text(const char *text) {
         char *name = g_key_file_get_string(file, group, "name", NULL);
         guint at = session_space_add(session, name && name[0] ? name : "Space");
         g_free(name);
+        gint color = g_key_file_get_integer(file, group, "color", NULL);
+        if (color != 0) session_space_set_color(session, at, color);
+        char *icon = g_key_file_get_string(file, group, "icon", NULL);
+        if (icon != NULL && icon[0]) session_space_set_icon(session, at, icon);
+        g_free(icon);
+        gint gradient_count = g_key_file_get_integer(file, group, "gradient-count", NULL);
+        if (gradient_count > 0) {
+            if (gradient_count > 3) gradient_count = 3;
+            char *colours[3] = {0};
+            gint got = 0;
+            for (gint k = 0; k < gradient_count; k++) {
+                char key[16];
+                g_snprintf(key, sizeof key, "gradient%d", k);
+                char *c = g_key_file_get_string(file, group, key, NULL);
+                if (c != NULL && c[0]) colours[got++] = c;
+                else g_free(c);
+            }
+            double angle = g_key_file_get_double(file, group, "gradient-angle", NULL);
+            if (angle <= 0.0) angle = 135.0;
+            gboolean grain = g_key_file_get_boolean(file, group, "gradient-grain", NULL);
+            if (got >= 2) session_space_set_gradient(session, at, (const char *const *)colours, (guint)got,
+                                                     angle, grain);
+            for (gint k = 0; k < got; k++) g_free(colours[k]);
+        }
         gint tab_count = g_key_file_get_integer(file, group, "tab-count", NULL);
         if (tab_count < 0) tab_count = 0;
         for (gint j = 0; j < tab_count; j++) {

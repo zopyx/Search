@@ -20,6 +20,32 @@
 .dark .space-chip:hover { background-color: #262626; color: #ededed; }
 .light .space-chip.active { background-color: #efefef; color: #171717; }
 .dark .space-chip.active { background-color: #2d2d2d; color: #ededed; }
+/* Space colours (right-click a space › Space Settings…); gradients are
+   drawn by a per-chip CSS provider from the same colours. */
+.light .space-chip.space-color-1, .space-chip.space-color-1 { background-color: #dbe4ff; color: #1d39c4; }
+.dark .space-chip.space-color-1 { background-color: #27346b; color: #c9d5ff; }
+.light .space-chip.space-color-2, .space-chip.space-color-2 { background-color: #d5f5e3; color: #18794e; }
+.dark .space-chip.space-color-2 { background-color: #1f4735; color: #b7f0d0; }
+.light .space-chip.space-color-3, .space-chip.space-color-3 { background-color: #ffe8d6; color: #b54708; }
+.dark .space-chip.space-color-3 { background-color: #5a3216; color: #ffd3a8; }
+.light .space-chip.space-color-4, .space-chip.space-color-4 { background-color: #ffdcdc; color: #b42318; }
+.dark .space-chip.space-color-4 { background-color: #5b2020; color: #ffc9c9; }
+.light .space-chip.space-color-5, .space-chip.space-color-5 { background-color: #ecdcff; color: #6e3bd1; }
+.dark .space-chip.space-color-5 { background-color: #3c2a5c; color: #e0ccff; }
+.light .space-chip.space-color-6 { background-color: #ffe0ef; color: #b01c6b; }
+.dark .space-chip.space-color-6 { background-color: #56203d; color: #ffc6e0; }
+.light .space-chip.space-color-7 { background-color: #e8f4f8; color: #0b6e8a; }
+.dark .space-chip.space-color-7 { background-color: #1d3d47; color: #b7e5f2; }
+
+/* Profile switcher at the bottom of the sidebar */
+.profile-button {
+  border: none; box-shadow: none; background: transparent;
+  padding: 6px 11px; margin: 2px 7px; font-size: 12px; border-radius: 6px;
+}
+.light .profile-button { color: #8c8c8c; }
+.dark .profile-button { color: #949494; }
+.light .profile-button:hover { background-color: #f6f6f6; color: #171717; }
+.dark .profile-button:hover { background-color: #262626; color: #ededed; }
 
 /* Pinned sites: their letter, in a row above the tabs */
 .pins { padding: 2px 9px 4px; }

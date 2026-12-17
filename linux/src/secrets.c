@@ -5,19 +5,32 @@
 
 struct Secrets {
     SecretSchema *schema;
+    char *schema_name;
 };
 
 Secrets *secrets_new(void) {
+    return secrets_new_for_profile(NULL);
+}
+
+Secrets *secrets_new_for_profile(const char *profile_id) {
     Secrets *s = g_new0(Secrets, 1);
-    s->schema = secret_schema_new("app.searchbrowser.SearchLinux.Password", SECRET_SCHEMA_NONE,
+    char *name;
+    if (profile_id == NULL || profile_id[0] == '\0' || strcmp(profile_id, "personal") == 0) {
+        name = g_strdup("app.searchbrowser.SearchLinux.Password");
+    } else {
+        name = g_strdup_printf("app.searchbrowser.SearchLinux.Password.Profile.%s", profile_id);
+    }
+    s->schema = secret_schema_new(name, SECRET_SCHEMA_NONE,
                                   "origin", SECRET_SCHEMA_ATTRIBUTE_STRING,
                                   "username", SECRET_SCHEMA_ATTRIBUTE_STRING, NULL);
+    s->schema_name = name; // owned by s, freed in secrets_free
     return s;
 }
 
 void secrets_free(Secrets *secrets) {
     if (secrets == NULL) return;
     if (secrets->schema) secret_schema_unref(secrets->schema);
+    g_free(secrets->schema_name);
     g_free(secrets);
 }
 

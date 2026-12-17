@@ -30,6 +30,12 @@ typedef struct {
 
 typedef struct {
     char *name;
+    int color;          // 0 none, 1 blue, 2 green, 3 orange, 4 red, 5 violet
+    char *icon;         // optional icon/short name (Mac-compatible export field)
+    char *gradient[3];  // "#RRGGBB" stops, 0 for none
+    guint gradient_count;
+    double gradient_angle; // CSS degrees, default 135
+    gboolean gradient_grain;
     GPtrArray *tabs;   // SessionPage*
     GPtrArray *groups; // SessionGroup*
     GPtrArray *splits; // SessionSplit*
@@ -48,6 +54,11 @@ void session_free(Session *session);
 
 guint session_space_add(Session *session, const char *name);
 void session_space_set_name(Session *session, guint space, const char *name);
+void session_space_set_color(Session *session, guint space, int color);
+void session_space_set_icon(Session *session, guint space, const char *icon);
+// Up to three "#RRGGBB" colours, CSS angle and optional grain; count 0 clears.
+void session_space_set_gradient(Session *session, guint space, const char *const *colours, guint count,
+                                double angle, gboolean grain);
 void session_space_add_tab(Session *session, guint space, const char *url, const char *title, int group);
 void session_group_add(Session *session, guint space, int id, const char *name, int color, gboolean collapsed);
 // Marks the tab added last in that space as a pane of split view `split`.

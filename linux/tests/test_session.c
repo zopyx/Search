@@ -20,6 +20,10 @@ int main(void) {
     EXPECT(work == 0 && home == 1, "space indices");
 
     session_group_add(s, work, 1, "News", 2, TRUE);
+    session_space_set_color(s, work, 4);
+    session_space_set_icon(s, work, "briefcase");
+    const char *grad[2] = {"#ff0000", "#00ff00"};
+    session_space_set_gradient(s, work, grad, 2, 90.0, TRUE);
     session_space_add_tab(s, work, "https://www.heise.de/", "heise online", 1);
     session_space_add_tab(s, work, "https://www.spiegel.de/", "DER SPIEGEL", 0);
     session_tab_set_split(s, work, 7);
@@ -41,6 +45,13 @@ int main(void) {
     SessionSpace *w = g_ptr_array_index(back->spaces, 0);
     SessionSpace *h = g_ptr_array_index(back->spaces, 1);
     EXPECT(strcmp(w->name, "Work") == 0, "space name kept");
+    EXPECT(w->color == 4, "space color kept");
+    EXPECT(g_strcmp0(w->icon, "briefcase") == 0, "space icon kept");
+    EXPECT(w->gradient_count == 2, "space gradient count kept");
+    EXPECT(g_strcmp0(w->gradient[0], "#ff0000") == 0, "space gradient start kept");
+    EXPECT(g_strcmp0(w->gradient[1], "#00ff00") == 0, "space gradient end kept");
+    EXPECT(w->gradient_angle == 90.0, "space gradient angle kept");
+    EXPECT(w->gradient_grain == TRUE, "space gradient grain kept");
     EXPECT(strcmp(h->name, "Personal") == 0, "second space name kept");
     EXPECT(w->tabs->len == 2, "two tabs in work");
     EXPECT(h->tabs->len == 1, "one tab in personal");
