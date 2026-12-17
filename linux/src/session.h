@@ -10,8 +10,9 @@
 typedef struct {
     char *url;
     char *title;
-    int group; // 0: not in a group
-    int split; // 0: not in a split view
+    int group;     // 0: not in a group
+    int split;     // 0: not in a split view
+    int split_pos; // 0-based pane position inside that split
 } SessionPage;
 
 typedef struct {
@@ -22,9 +23,16 @@ typedef struct {
 } SessionGroup;
 
 typedef struct {
+    int id;
+    int count;        // panes in the split (2..4)
+    double sizes[4];  // pane widths as fractions of the split's width
+} SessionSplit;
+
+typedef struct {
     char *name;
     GPtrArray *tabs;   // SessionPage*
     GPtrArray *groups; // SessionGroup*
+    GPtrArray *splits; // SessionSplit*
     int active;
 } SessionSpace;
 
@@ -44,6 +52,10 @@ void session_space_add_tab(Session *session, guint space, const char *url, const
 void session_group_add(Session *session, guint space, int id, const char *name, int color, gboolean collapsed);
 // Marks the tab added last in that space as a pane of split view `split`.
 void session_tab_set_split(Session *session, guint space, int split);
+// Marks the tab added last in that space with its pane position (0-based).
+void session_tab_set_split_pos(Session *session, guint space, int pos);
+// Remembers the pane widths of split `id` in that space.
+void session_split_add(Session *session, guint space, int id, guint count, const double *sizes);
 void session_set_active(Session *session, int space, int tab);
 void session_pin_add(Session *session, const char *url, const char *title);
 void session_pin_remove(Session *session, const char *url);

@@ -104,7 +104,7 @@ $(BUILD)/test_bookmarks: tests/test_bookmarks.c src/bookmarks.c src/bookmarks.h 
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_bookmarks.c src/bookmarks.c -lglib-2.0
 
 $(BUILD)/test_session: tests/test_session.c src/session.c src/session.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_session.c src/session.c -lglib-2.0
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_session.c src/session.c -lglib-2.0 -lm
 
 $(BUILD)/test_hides: tests/test_hides.c src/hides.c src/hides.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_hides.c src/hides.c -lglib-2.0

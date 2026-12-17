@@ -47,6 +47,8 @@ row.tab-row > box { padding: 0 7px 0 9px; }
 .dark row.tab-row:hover { background-color: #262626; }
 .light row.tab-row.active { background-color: #efefef; }
 .dark row.tab-row.active { background-color: #2d2d2d; }
+.light row.tab-row.focused { box-shadow: inset 0 0 0 1px #0090ff; }
+.dark row.tab-row.focused { box-shadow: inset 0 0 0 1px #4da3ff; }
 
 .tab-close {
   min-width: 18px; min-height: 18px; padding: 0; margin: 0;
@@ -178,10 +180,23 @@ row.tab-group > box { padding: 0 8px; }
 .light row.tab-group:hover { background-color: #f6f6f6; }
 .dark row.tab-group:hover { background-color: #262626; }
 
-/* Split view: a box of WebKitWebViews with 1px spacing between them */
-.split-box { }
-.light .split-box { background-color: #e8e8e8; }
-.dark .split-box { background-color: #333333; }
+/* Split view: nested GtkPaned with draggable CSS handles, and a focus frame
+   around the pane that holds the active tab. */
+.split-paned > separator {
+  min-width: 7px;
+  min-height: 7px;
+  background-color: #ededed;
+  background-image: none;
+  border-left: 1px solid #d4d4d4;
+  border-right: 1px solid #d4d4d4;
+}
+.light .split-paned > separator { background-color: #ededed; border-color: #d4d4d4; }
+.light .split-paned > separator:hover { background-color: #dcdcdc; border-color: #bdbdbd; }
+.dark .split-paned > separator { background-color: #2a2a2a; border-color: #444444; }
+.dark .split-paned > separator:hover { background-color: #363636; border-color: #5a5a5a; }
+.split-pane { padding: 2px; }
+.light .split-pane.focused { background-color: #0090ff; }
+.dark .split-pane.focused { background-color: #4da3ff; }
 
 /* Saved logins: "Sign in as" above the page */
 .fillbar { padding: 6px 10px; border-radius: 10px; border-width: 1px; }

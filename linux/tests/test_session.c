@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 
 static int failures = 0;
 #define EXPECT(cond, what)                                                       \
@@ -21,6 +22,10 @@ int main(void) {
     session_group_add(s, work, 1, "News", 2, TRUE);
     session_space_add_tab(s, work, "https://www.heise.de/", "heise online", 1);
     session_space_add_tab(s, work, "https://www.spiegel.de/", "DER SPIEGEL", 0);
+    session_tab_set_split(s, work, 7);
+    session_tab_set_split_pos(s, work, 1);
+    double split_sizes[4] = { 0.35, 0.65, 0.0, 0.0 };
+    session_split_add(s, work, 7, 2, split_sizes);
     session_space_add_tab(s, home, "https://example.com/", "Example Domain", 0);
     session_set_active(s, (int)work, 1);
     session_pin_add(s, "https://www.onkopedia.com/de", "Onkopedia");
@@ -50,6 +55,15 @@ int main(void) {
     EXPECT(h->groups->len == 0, "no groups in personal");
     EXPECT(((SessionPage *)g_ptr_array_index(w->tabs, 0))->group == 1, "tab group id kept");
     EXPECT(((SessionPage *)g_ptr_array_index(w->tabs, 1))->group == 0, "ungrouped tab kept");
+    EXPECT(((SessionPage *)g_ptr_array_index(w->tabs, 1))->split == 7, "tab split id kept");
+    EXPECT(((SessionPage *)g_ptr_array_index(w->tabs, 1))->split_pos == 1, "tab split position kept");
+    EXPECT(w->splits->len == 1, "one split in work");
+    SessionSplit *split = g_ptr_array_index(w->splits, 0);
+    EXPECT(split->id == 7, "split id kept");
+    EXPECT(split->count == 2, "split pane count kept");
+    EXPECT(fabs(split->sizes[0] - 0.35) < 0.0001, "first pane size kept");
+    EXPECT(fabs(split->sizes[1] - 0.65) < 0.0001, "second pane size kept");
+    EXPECT(h->splits->len == 0, "no splits in personal");
     EXPECT(back->active_space == 0, "active space kept");
     EXPECT(w->active == 1, "active tab kept");
     EXPECT(back->pins->len == 1, "pins deduplicated");

@@ -22,11 +22,16 @@ static void group_free(gpointer data) {
     g_free(g);
 }
 
+static void split_free(gpointer data) {
+    g_free(data);
+}
+
 static void space_free(gpointer data) {
     SessionSpace *s = data;
     g_free(s->name);
     g_ptr_array_unref(s->tabs);
     g_ptr_array_unref(s->groups);
+    g_ptr_array_unref(s->splits);
     g_free(s);
 }
 
@@ -51,6 +56,7 @@ guint session_space_add(Session *session, const char *name) {
     space->name = g_strdup(name);
     space->tabs = g_ptr_array_new_with_free_func(page_free);
     space->groups = g_ptr_array_new_with_free_func(group_free);
+    space->splits = g_ptr_array_new_with_free_func(split_free);
     g_ptr_array_add(session->spaces, space);
     return session->spaces->len - 1;
 }
@@ -61,6 +67,25 @@ void session_tab_set_split(Session *session, guint space, int split) {
     if (s->tabs->len == 0) return;
     SessionPage *p = g_ptr_array_index(s->tabs, s->tabs->len - 1);
     p->split = split;
+}
+
+void session_tab_set_split_pos(Session *session, guint space, int pos) {
+    if (space >= session->spaces->len) return;
+    SessionSpace *s = g_ptr_array_index(session->spaces, space);
+    if (s->tabs->len == 0) return;
+    SessionPage *p = g_ptr_array_index(s->tabs, s->tabs->len - 1);
+    p->split_pos = pos > 0 ? pos : 0;
+}
+
+void session_split_add(Session *session, guint space, int id, guint count, const double *sizes) {
+    if (space >= session->spaces->len) return;
+    SessionSpace *s = g_ptr_array_index(session->spaces, space);
+    SessionSplit *sp = g_new0(SessionSplit, 1);
+    sp->id = id;
+    if (count > 4) count = 4;
+    sp->count = (int)count;
+    for (guint i = 0; i < count; i++) sp->sizes[i] = sizes ? sizes[i] : 0.0;
+    g_ptr_array_add(s->splits, sp);
 }
 
 void session_group_add(Session *session, guint space, int id, const char *name, int color, gboolean collapsed) {
@@ -139,6 +164,7 @@ char *session_to_text(Session *session) {
         g_key_file_set_integer(file, group, "active", s->active);
         g_key_file_set_integer(file, group, "tab-count", (gint)s->tabs->len);
         g_key_file_set_integer(file, group, "group-count", (gint)s->groups->len);
+        g_key_file_set_integer(file, group, "split-count", (gint)s->splits->len);
         g_free(group);
         for (guint j = 0; j < s->tabs->len; j++) {
             SessionPage *p = g_ptr_array_index(s->tabs, j);
@@ -147,7 +173,20 @@ char *session_to_text(Session *session) {
             g_key_file_set_string(file, tab, "title", p->title);
             g_key_file_set_integer(file, tab, "group", p->group);
             g_key_file_set_integer(file, tab, "split", p->split);
+            g_key_file_set_integer(file, tab, "split-pos", p->split_pos);
             g_free(tab);
+        }
+        for (guint j = 0; j < s->splits->len; j++) {
+            SessionSplit *sp = g_ptr_array_index(s->splits, j);
+            char *spl = g_strdup_printf("space%u-split%u", i, j);
+            g_key_file_set_integer(file, spl, "id", sp->id);
+            g_key_file_set_integer(file, spl, "count", sp->count);
+            for (int k = 0; k < sp->count && k < 4; k++) {
+                char key[16];
+                g_snprintf(key, sizeof key, "size%d", k);
+                g_key_file_set_double(file, spl, key, sp->sizes[k]);
+            }
+            g_free(spl);
         }
         for (guint j = 0; j < s->groups->len; j++) {
             SessionGroup *g = g_ptr_array_index(s->groups, j);
@@ -201,9 +240,13 @@ Session *session_from_text(const char *text) {
             char *title = g_key_file_get_string(file, tab, "title", NULL);
             gint tab_group = g_key_file_get_integer(file, tab, "group", NULL);
             gint tab_split = g_key_file_get_integer(file, tab, "split", NULL);
+            gint tab_split_pos = g_key_file_get_integer(file, tab, "split-pos", NULL);
             if (url && url[0]) {
                 session_space_add_tab(session, at, url, title, tab_group);
-                if (tab_split > 0) session_tab_set_split(session, at, tab_split);
+                if (tab_split > 0) {
+                    session_tab_set_split(session, at, tab_split);
+                    session_tab_set_split_pos(session, at, tab_split_pos);
+                }
             }
             g_free(url);
             g_free(title);
@@ -220,6 +263,23 @@ Session *session_from_text(const char *text) {
             session_group_add(session, at, id, name && name[0] ? name : "Group", color, collapsed);
             g_free(name);
             g_free(grp);
+        }
+        gint split_count = g_key_file_get_integer(file, group, "split-count", NULL);
+        if (split_count < 0) split_count = 0;
+        for (gint j = 0; j < split_count; j++) {
+            char *spl = g_strdup_printf("space%d-split%d", i, j);
+            gint id = g_key_file_get_integer(file, spl, "id", NULL);
+            gint count = g_key_file_get_integer(file, spl, "count", NULL);
+            if (count < 2) count = 2;
+            if (count > 4) count = 4;
+            double sizes[4] = {0};
+            for (gint k = 0; k < count; k++) {
+                char key[16];
+                g_snprintf(key, sizeof key, "size%d", k);
+                sizes[k] = g_key_file_get_double(file, spl, key, NULL);
+            }
+            if (id > 0) session_split_add(session, at, id, (guint)count, sizes);
+            g_free(spl);
         }
         gint active = g_key_file_get_integer(file, group, "active", NULL);
         SessionSpace *s = g_ptr_array_index(session->spaces, at);
