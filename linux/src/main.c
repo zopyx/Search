@@ -9,6 +9,7 @@
 #include "session.h"
 #include "hides.h"
 #include "importer.h"
+#include "devmode.h"
 #include "secrets.h"
 #include "internal.h"
 #include "zoom.h"
@@ -44,6 +45,7 @@ typedef struct {
     int split_id; // 0: one page in the window, else a split group in its space
     char *last_prompt; // login form already offered to save, so it isn't asked twice
     gboolean is_private; // ephemeral session, nothing kept
+    gboolean inspector_open; // Web Inspector was shown for this tab
 } Tab;
 
 typedef struct Group {
@@ -153,6 +155,7 @@ struct App {
     Bookmarks *bookmarks;
     Settings *settings;
     Shortcuts *shortcuts;
+    DevMode *devmode;
     GtkWidget *settings_window;
     gpointer settings_ui; // SettingsUi, NULL while the dialog is closed
 
@@ -202,6 +205,9 @@ static void on_hide_message(WebKitUserContentManager *manager, JSCValue *value, 
 static void on_login_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void show_fill_bar(App *app, Tab *tab);
 static void apply_proxy(App *app);
+static void apply_developer_extras(App *app);
+static WebKitWebInspector *tab_inspector(Tab *tab);
+static void tab_show_inspector(Tab *tab);
 static void on_uri_scheme(WebKitURISchemeRequest *request, gpointer data);
 static void on_fill_close(GtkButton *button, gpointer data);
 static void on_proxy_changed(GtkEditable *editable, gpointer data);
@@ -583,6 +589,8 @@ static void close_tab(App *app, Tab *tab) {
     GtkWidget *row = tab->row;
     WebKitFindController *fc = webkit_web_view_get_find_controller(WEBKIT_WEB_VIEW(view));
     g_signal_handlers_disconnect_by_data(fc, tab);
+    WebKitWebInspector *inspector = tab_inspector(tab);
+    if (inspector != NULL) g_signal_handlers_disconnect_by_data(inspector, tab);
     g_signal_handlers_disconnect_by_data(view, tab);
     g_signal_handlers_disconnect_by_data(row, tab);
     g_signal_handlers_disconnect_by_data(tab->title, tab);
@@ -811,6 +819,54 @@ static Tab *app_open_tab_in(App *app, Space *space, const char *uri, gboolean la
     return app_open_tab_ex(app, space, uri, lazy, title, FALSE, FALSE);
 }
 
+static void on_inspector_closed(WebKitWebInspector *inspector, gpointer data) {
+    (void)inspector;
+    Tab *tab = data;
+    if (tab != NULL) tab->inspector_open = FALSE;
+}
+
+static gboolean on_inspector_shown(WebKitWebInspector *inspector, gpointer data) {
+    (void)inspector;
+    Tab *tab = data;
+    if (tab != NULL) tab->inspector_open = TRUE;
+    return FALSE; // let WebKit's own default show the inspector window/view
+}
+
+static WebKitWebInspector *tab_inspector(Tab *tab) {
+    if (tab == NULL || tab->view == NULL) return NULL;
+    return webkit_web_view_get_inspector(WEBKIT_WEB_VIEW(tab->view));
+}
+
+static void tab_show_inspector(Tab *tab) {
+    if (tab == NULL || tab->app == NULL || !tab->app->settings->web_inspector) return;
+    WebKitWebInspector *inspector = tab_inspector(tab);
+    if (inspector == NULL) return;
+    webkit_web_inspector_show(inspector);
+    tab->inspector_open = TRUE;
+}
+
+// Settings › Developer › Web Inspector: WebKit's developer extras on every
+// page, which is what gives every right-click menu its Inspect Element. Off
+// takes the menu entry away and puts away any inspector already open.
+static void apply_developer_extras(App *app) {
+    if (app == NULL) return;
+    gboolean on = app->settings->web_inspector;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            WebKitSettings *settings = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(tab->view));
+            webkit_settings_set_enable_developer_extras(settings, on);
+            if (!on && tab->inspector_open) {
+                WebKitWebInspector *inspector = tab_inspector(tab);
+                if (inspector != NULL) webkit_web_inspector_close(inspector);
+                tab->inspector_open = FALSE;
+            }
+        }
+    }
+    menu_refresh(app);
+}
+
 static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean lazy, const char *title,
                             gboolean is_private, gboolean background) {
     if (space == NULL) space = app->active_space;
@@ -834,7 +890,13 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     }
     g_object_ref_sink(tab->view); // the tab owns one reference; parents hold their own
     WebKitSettings *settings = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(tab->view));
-    webkit_settings_set_enable_developer_extras(settings, FALSE);
+    webkit_settings_set_enable_developer_extras(settings, app->settings->web_inspector);
+    WebKitWebInspector *inspector = webkit_web_view_get_inspector(WEBKIT_WEB_VIEW(tab->view));
+    if (inspector != NULL) {
+        g_signal_connect(inspector, "closed", G_CALLBACK(on_inspector_closed), tab);
+        g_signal_connect(inspector, "bring-to-front", G_CALLBACK(on_inspector_shown), tab);
+        g_signal_connect(inspector, "open-window", G_CALLBACK(on_inspector_shown), tab);
+    }
     if (app->settings->block_ads && app->filter != NULL) {
         webkit_user_content_manager_add_filter(webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view)),
                                                app->filter);
@@ -944,76 +1006,113 @@ static void open_link_tab(App *app, Tab *from, const char *uri, gboolean is_priv
     if (split && from) split_tabs(app, from, tab);
 }
 
-static void link_menu_new_tab(GtkButton *button, gpointer data);
-static void link_menu_private_tab(GtkButton *button, gpointer data);
-static void link_menu_split(GtkButton *button, gpointer data);
-static void link_menu_copy(GtkButton *button, gpointer data);
+typedef enum {
+    LINK_MENU_NEW_TAB,
+    LINK_MENU_PRIVATE_TAB,
+    LINK_MENU_SPLIT,
+    LINK_MENU_COPY,
+} LinkMenuKind;
+
+typedef struct {
+    Tab *tab;
+    char *uri;
+    LinkMenuKind kind;
+} LinkMenuCtx;
+
+static void link_menu_ctx_free(gpointer data) {
+    LinkMenuCtx *ctx = data;
+    if (ctx == NULL) return;
+    g_free(ctx->uri);
+    g_free(ctx);
+}
+
+static void on_link_menu_activate(GSimpleAction *action, GVariant *parameter, gpointer data) {
+    (void)parameter;
+    (void)data;
+    LinkMenuCtx *ctx = g_object_get_data(G_OBJECT(action), "link-menu-ctx");
+    if (ctx == NULL || ctx->tab == NULL || ctx->uri == NULL) return;
+    Tab *tab = ctx->tab;
+    if (ctx->kind == LINK_MENU_NEW_TAB) {
+        open_link_tab(tab->app, tab, ctx->uri, FALSE, FALSE);
+    } else if (ctx->kind == LINK_MENU_PRIVATE_TAB) {
+        open_link_tab(tab->app, tab, ctx->uri, TRUE, FALSE);
+    } else if (ctx->kind == LINK_MENU_SPLIT) {
+        open_link_tab(tab->app, tab, ctx->uri, FALSE, TRUE);
+    } else if (ctx->kind == LINK_MENU_COPY) {
+        GdkClipboard *clipboard = gtk_widget_get_clipboard(tab->view);
+        if (clipboard != NULL) gdk_clipboard_set_text(clipboard, ctx->uri);
+    }
+}
+
+static void context_menu_append_link_item(WebKitContextMenu *menu, const char *action_name,
+                                          const char *label, Tab *tab, const char *uri,
+                                          LinkMenuKind kind) {
+    GSimpleAction *action = g_simple_action_new(action_name, NULL);
+    LinkMenuCtx *ctx = g_new0(LinkMenuCtx, 1);
+    ctx->tab = tab;
+    ctx->uri = g_strdup(uri);
+    ctx->kind = kind;
+    g_object_set_data_full(G_OBJECT(action), "link-menu-ctx", ctx, link_menu_ctx_free);
+    g_signal_connect(action, "activate", G_CALLBACK(on_link_menu_activate), NULL);
+    WebKitContextMenuItem *item = webkit_context_menu_item_new_from_gaction(G_ACTION(action), label, NULL);
+    webkit_context_menu_append(menu, item);
+    g_object_unref(action);
+}
+
+static WebKitContextMenuItem *context_menu_find_inspect(WebKitContextMenu *menu) {
+    GList *items = webkit_context_menu_get_items(menu);
+    for (GList *l = items; l != NULL; l = l->next) {
+        WebKitContextMenuItem *item = l->data;
+        if (webkit_context_menu_item_is_separator(item)) continue;
+        if (webkit_context_menu_item_get_stock_action(item) == WEBKIT_CONTEXT_MENU_ACTION_INSPECT_ELEMENT)
+            return item;
+    }
+    return NULL;
+}
+
+static void context_menu_append_inspect(WebKitContextMenu *menu) {
+    if (webkit_context_menu_get_n_items(menu) > 0)
+        webkit_context_menu_append(menu, webkit_context_menu_item_new_separator());
+    webkit_context_menu_append(
+        menu, webkit_context_menu_item_new_from_stock_action_with_label(
+                  WEBKIT_CONTEXT_MENU_ACTION_INSPECT_ELEMENT, "Inspect Element"));
+}
+
+// Every page's right-click menu: a link keeps Search's link entries followed
+// by separator + Inspect Element; anywhere else WebKit's own menu is kept and
+// guaranteed to carry Inspect Element, so a right-click on the page body or
+// any element inspects it (as on the Mac).
 static gboolean on_context_menu(WebKitWebView *view, WebKitContextMenu *menu,
                                 WebKitHitTestResult *hit, gpointer data) {
+    (void)view;
     Tab *tab = data;
-    if (!webkit_hit_test_result_context_is_link(hit)) return FALSE;
-    const char *uri = webkit_hit_test_result_get_link_uri(hit);
-    if (uri == NULL || uri[0] == '\0') return FALSE;
+    if (tab == NULL || tab->app == NULL) return FALSE;
+    gboolean inspector = tab->app->settings->web_inspector;
+    const char *uri = NULL;
+    if (webkit_hit_test_result_context_is_link(hit)) uri = webkit_hit_test_result_get_link_uri(hit);
 
-    // In GTK4 the signal carries no GdkEvent; the proposed menu knows where
-    // the click was, relative to the view.
-    int xi = 0, yi = 0;
-    webkit_context_menu_get_position(menu, &xi, &yi);
-
-    GtkWidget *pop = gtk_popover_new();
-    gtk_widget_set_parent(pop, GTK_WIDGET(view));
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_add_css_class(box, "popover-box");
-    GtkWidget *b_new = gtk_button_new_with_label("Open Link in New Tab");
-    GtkWidget *b_priv = gtk_button_new_with_label("Open Link in Private Tab");
-    GtkWidget *b_split = gtk_button_new_with_label("Open Link in Split View");
-    GtkWidget *b_copy = gtk_button_new_with_label("Copy Link Address");
-    GtkWidget *b_arr[] = {b_new, b_priv, b_split, b_copy};
-    void (*cbs[])(GtkButton *, gpointer) = {link_menu_new_tab, link_menu_private_tab, link_menu_split, link_menu_copy};
-    for (int i = 0; i < 4; i++) {
-        gtk_widget_set_focusable(b_arr[i], FALSE);
-        if (i == 3) gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
-        gtk_box_append(GTK_BOX(box), b_arr[i]);
-        g_signal_connect(b_arr[i], "clicked", G_CALLBACK(cbs[i]), tab);
-        g_object_set_data_full(G_OBJECT(b_arr[i]), "search-link-uri", g_strdup(uri), g_free);
+    if (uri != NULL && uri[0] != '\0') {
+        webkit_context_menu_remove_all(menu);
+        context_menu_append_link_item(menu, "search-link-new-tab", "Open Link in New Tab", tab, uri,
+                                      LINK_MENU_NEW_TAB);
+        context_menu_append_link_item(menu, "search-link-private-tab", "Open Link in Private Tab", tab, uri,
+                                      LINK_MENU_PRIVATE_TAB);
+        context_menu_append_link_item(menu, "search-link-split", "Open Link in Split View", tab, uri,
+                                      LINK_MENU_SPLIT);
+        context_menu_append_link_item(menu, "search-link-copy", "Copy Link Address", tab, uri,
+                                      LINK_MENU_COPY);
+        if (inspector) context_menu_append_inspect(menu);
+        return FALSE;
     }
-    gtk_popover_set_child(GTK_POPOVER(pop), box);
-    gtk_popover_set_pointing_to(GTK_POPOVER(pop), &(GdkRectangle){xi, yi, 1, 1});
-    g_signal_connect(pop, "closed", G_CALLBACK(on_menu_closed), NULL);
-    gtk_popover_popup(GTK_POPOVER(pop));
-    return TRUE;
-}
 
-static void link_menu_new_tab(GtkButton *button, gpointer data) {
-    Tab *tab = data;
-    char *uri = g_strdup((const char *)g_object_get_data(G_OBJECT(button), "search-link-uri"));
-    popdown_from(GTK_WIDGET(button));
-    open_link_tab(tab->app, tab, uri, FALSE, FALSE);
-    g_free(uri);
+    WebKitContextMenuItem *inspect = context_menu_find_inspect(menu);
+    if (inspector) {
+        if (inspect == NULL) context_menu_append_inspect(menu);
+    } else if (inspect != NULL) {
+        webkit_context_menu_remove(menu, inspect);
+    }
+    return FALSE;
 }
-static void link_menu_private_tab(GtkButton *button, gpointer data) {
-    Tab *tab = data;
-    char *uri = g_strdup((const char *)g_object_get_data(G_OBJECT(button), "search-link-uri"));
-    popdown_from(GTK_WIDGET(button));
-    open_link_tab(tab->app, tab, uri, TRUE, FALSE);
-    g_free(uri);
-}
-static void link_menu_split(GtkButton *button, gpointer data) {
-    Tab *tab = data;
-    char *uri = g_strdup((const char *)g_object_get_data(G_OBJECT(button), "search-link-uri"));
-    popdown_from(GTK_WIDGET(button));
-    open_link_tab(tab->app, tab, uri, FALSE, TRUE);
-    g_free(uri);
-}
-static void link_menu_copy(GtkButton *button, gpointer data) {
-    (void)data;
-    const char *uri = g_object_get_data(G_OBJECT(button), "search-link-uri");
-    popdown_from(GTK_WIDGET(button));
-    GdkClipboard *clipboard = gtk_widget_get_clipboard(GTK_WIDGET(button));
-    if (clipboard && uri) gdk_clipboard_set_text(clipboard, uri);
-}
-
-static void on_menu_closed(GtkPopover *popover, gpointer data);
 
 static void app_open_tab(App *app, const char *uri) {
     if (app->active_space == NULL) {
@@ -2310,6 +2409,22 @@ static void on_restore_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     menu_refresh(app);
 }
 
+static void on_inspector_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->web_inspector = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    apply_developer_extras(app);
+}
+
+static void on_developer_local_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->developer_local = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    menu_refresh(app);
+}
+
 static void shortcuts_apply_accels(App *app) {
     gsize count = 0;
     const MenuItem *items = menu_items(&count);
@@ -2626,6 +2741,53 @@ static GtkWidget *build_general_page(App *app) {
     return box;
 }
 
+static GtkWidget *build_developer_page(App *app) {
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "settings-box");
+
+    GtkWidget *inspector = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(inspector), app->settings->web_inspector);
+    g_signal_connect(inspector, "notify::active", G_CALLBACK(on_inspector_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Web Inspector",
+                                      "WebKit developer extras on every page: Inspect Element on any "
+                                      "right-click, View › Web Inspector (Ctrl+Shift+I) and JavaScript "
+                                      "Console (Ctrl+Shift+J).",
+                                      inspector));
+
+    GtkWidget *local = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(local), app->settings->developer_local);
+    g_signal_connect(local, "notify::active", G_CALLBACK(on_developer_local_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Developer Mode on local sites",
+                                      "localhost, 127.0.0.0/8, ::1, .localhost and .test start in "
+                                      "Developer Mode. View › Developer Mode switches any site and "
+                                      "remembers it in devmode.ini.",
+                                      local));
+
+    WebKitSettings *webkit_settings = webkit_settings_new();
+    const char *ua = webkit_settings ? webkit_settings_get_user_agent(webkit_settings) : "";
+    const char *uri = app->active ? tab_url(app->active) : NULL;
+    char *host = devmode_host_of(uri);
+    gboolean dev_on = app->devmode != NULL &&
+                      devmode_is_on(app->devmode, uri, app->settings->developer_local);
+    char *diag = g_strdup_printf("WebKitGTK %u.%u.%u\nDeveloper Mode on this site: %s%s%s\n"
+                                 "User agent: %s",
+                                 webkit_get_major_version(), webkit_get_minor_version(),
+                                 webkit_get_micro_version(), dev_on ? "On" : "Off",
+                                 host ? " — " : "", host ? host : "", ua ? ua : "");
+    GtkWidget *hint = gtk_label_new(diag);
+    g_free(diag);
+    g_free(host);
+    if (webkit_settings) g_object_unref(webkit_settings);
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
+    gtk_label_set_selectable(GTK_LABEL(hint), TRUE);
+    gtk_widget_add_css_class(hint, "hint");
+    gtk_box_append(GTK_BOX(box), settings_label_row("Diagnostics", NULL, hint));
+    return box;
+}
+
 static GtkWidget *build_keyboard_page(SettingsUi *ui) {
     App *app = ui->app;
     GtkWidget *scroll = gtk_scrolled_window_new();
@@ -2745,6 +2907,7 @@ static void open_settings(App *app) {
 
     gtk_stack_add_titled(GTK_STACK(stack), build_general_page(app), "general", "General");
     gtk_stack_add_titled(GTK_STACK(stack), build_keyboard_page(ui), "keyboard", "Keyboard & Mouse");
+    gtk_stack_add_titled(GTK_STACK(stack), build_developer_page(app), "developer", "Developer");
     gtk_box_append(GTK_BOX(outer), stack);
 
     GtkWidget *close = gtk_button_new_with_label("Close");
@@ -3604,6 +3767,9 @@ static void menu_fill_context(App *app, MenuContext *ctx) {
     ctx->theme = settings_theme_name(app->settings->theme);
     ctx->block_ads = app->settings->block_ads;
     ctx->restore_session = app->settings->restore_session;
+    ctx->inspector_available = app->settings->web_inspector;
+    ctx->developer_mode = app->devmode != NULL &&
+                          devmode_is_on(app->devmode, uri, app->settings->developer_local);
     ctx->full_screen = gtk_window_is_fullscreen(GTK_WINDOW(app->window));
     gboolean panel = gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer));
     ctx->panel_bookmarks = panel && app->panel_mode == PANEL_BOOKMARKS;
@@ -3813,6 +3979,30 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
         if (tab != NULL && is_web_uri(tab_url(tab)) && tab->reader != state) toggle_reader(app);
     } else if (strcmp(id, "hide-elements") == 0) {
         start_hide_picker(app);
+    } else if (strcmp(id, "web-inspector") == 0) {
+        if (tab != NULL && app->settings->web_inspector) {
+            if (tab->inspector_open) {
+                WebKitWebInspector *inspector = tab_inspector(tab);
+                if (inspector != NULL) webkit_web_inspector_close(inspector);
+                tab->inspector_open = FALSE;
+            } else {
+                tab_show_inspector(tab);
+            }
+        }
+    } else if (strcmp(id, "javascript-console") == 0) {
+        // WebKitGTK's public inspector API only offers show/close; the
+        // developer extras bring the inspector, where Console sits.
+        if (tab != NULL) tab_show_inspector(tab);
+    } else if (strcmp(id, "inspect-element") == 0) {
+        // Picking a specific element happens in the page's right-click menu.
+        // From the menu or its key, show the inspector of the active tab.
+        if (tab != NULL) tab_show_inspector(tab);
+    } else if (strcmp(id, "developer-mode") == 0) {
+        const char *uri = tab ? tab_url(tab) : NULL;
+        if (uri != NULL && is_web_uri(uri) && app->devmode != NULL) {
+            devmode_set(app->devmode, uri, state, app->settings->developer_local);
+            devmode_save(app->devmode);
+        }
     } else if (strcmp(id, "full-screen") == 0) {
         if (state) gtk_window_fullscreen(GTK_WINDOW(app->window));
         else gtk_window_unfullscreen(GTK_WINDOW(app->window));
@@ -4368,6 +4558,9 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     g_free(path);
     path = config_path("shortcuts.ini");
     app->shortcuts = shortcuts_open(path);
+    g_free(path);
+    path = config_path("devmode.ini");
+    app->devmode = devmode_open(path);
     g_free(path);
 
     GBytes *reader = g_resources_lookup_data("/app/search/reader.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);

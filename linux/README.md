@@ -62,17 +62,34 @@ so the frame is rebuilt in GTK.
   pointer; a click saves the element's CSS selector for that host in
   `~/.config/search-linux/hides.ini`, applied as a user style sheet before the
   page draws (plus live right away). Esc leaves the picker.
-- **Import bookmarks** (`Ctrl+Shift+I`): reads another browser's HTML export
-  (Chrome, Firefox, Safari, Arc), adds the links and opens the bookmarks panel.
+- **Import bookmarks**: reads another browser's HTML export (Chrome, Firefox,
+  Safari, Arc), adds the links and opens the bookmarks panel. It has no default
+  key (the Mac's import has none either); assign one in Settings › Keyboard &
+  Mouse › Shortcuts if wanted (`Ctrl+Shift+I` is the Web Inspector).
 - **Tab groups**: right-click a tab → **New Group**; the group gets a header in
   the column, click it to collapse or expand, right-click the header to rename
   or delete. Groups persist in the session.
 - **Split View**: right-click a tab → **Open in Split View**, or drag a tab onto
   the page; up to four panes side by side, drag a tab onto the page to add it,
   close a pane to leave the split.
+- **Web Inspector / Developer Mode**: WebKitGTK's Web Inspector is on by default
+  (**Settings › Developer › Web Inspector**, stored in `settings.ini`):
+  WebKit developer extras are enabled on every page, so **Inspect Element** is
+  on every page's right-click menu — on links (after Search's link entries and
+  a separator) and on any element or page content, as on the Mac. **View › Web
+  Inspector** (`Ctrl+Shift+I`) toggles it, **View › Inspect Element**
+  (`Ctrl+Alt+C`) opens it, and **View › JavaScript Console** (`Ctrl+Shift+J`)
+  opens the inspector for the console. **View › Developer Mode**
+  (`Ctrl+Alt+Shift+I`) switches Developer Mode per site, remembered in
+  `~/.config/search-linux/devmode.ini`; local sites (`localhost`, `127.0.0.0/8`,
+  `::1`, `.localhost`, `.test`) start in Developer Mode unless the setting in
+  Settings › Developer turns that off. The same page shows WebKitGTK version,
+  default user agent and the active site's Developer Mode state.
 - **Link menu** (right-click a link): **Open Link in New Tab**, **Open Link in
-  Private Tab**, **Open Link in Split View**, **Copy Link Address**; elsewhere
-  the WebKit default page menu (Back/Forward/Stop/Reload) appears.
+  Private Tab**, **Open Link in Split View**, **Copy Link Address**, then a
+  separator and **Inspect Element**; elsewhere the WebKit page menu (Back/
+  Forward/Stop/Reload, …) appears with **Inspect Element** on any page
+  right-click.
 - **Private tabs**: an ephemeral WebKit network session (no cookies, cache or
   storage kept), never written to history or the saved session, no password
   offer.
@@ -82,11 +99,15 @@ so the frame is rebuilt in GTK.
   in a small dialog before the page gets them.
 - **Addresses on the command line**: `./search heise.de spiegel.de` opens them
   as tabs (also how a link from another program gets here).
-- **Settings** (`Ctrl+,`), two pages: *General* — search engine (Google,
+- **Settings** (`Ctrl+,`), three pages: *General* — search engine (Google,
   DuckDuckGo, Bing, Ecosia, Startpage, Kagi, Brave, Qwant), theme
   (system/light/dark), ad blocking, session restore, proxy (empty follows the
   desktop's own); *Keyboard & Mouse* — the **Shortcuts** editor (see below),
-  the **space number keys** option and the **link peek modifier**.
+  the **space number keys** option and the **link peek modifier**; *Developer*
+  — **Web Inspector** (developer extras + Inspect Element everywhere),
+  **Developer Mode on local sites**, and diagnostics (WebKitGTK version,
+  default User-Agent, active site's Developer Mode). All persist in
+  `~/.config/search-linux/settings.ini`.
 - **Keyboard shortcuts** (`src/shortcuts.c`): every default of the Mac app,
   mapped to Linux (`⌘` → `Ctrl`, `⌥` → `Alt`), shown in the menus and listed
   under Help › Keyboard Shortcuts. Settings › Keyboard & Mouse › Shortcuts
@@ -144,7 +165,10 @@ Settings › Keyboard & Mouse › Shortcuts (stored in
 | `Ctrl+Shift+B` / `Ctrl+Y` / `Ctrl+J` | Bookmarks / history / downloads panel |
 | `Ctrl+Shift+H` | Hide an element on this site for good (click it, Esc cancels) |
 | `Ctrl+Shift+U` | Hidden on This Site… — list what is hidden here, Show Again |
-| `Ctrl+Shift+I` | Import bookmarks from an HTML export |
+| `Ctrl+Shift+I` | Web Inspector (toggle) |
+| `Ctrl+Shift+J` | JavaScript Console (opens the inspector) |
+| `Ctrl+Alt+C` | Inspect Element (opens the inspector) |
+| `Ctrl+Alt+Shift+I` | Developer Mode for this site |
 | `Ctrl+S` / `Ctrl+Shift+S` | Hide the sidebar / show the sidebar |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
 | `Ctrl+Alt+N` | Open the active tab in split view |
@@ -197,6 +221,7 @@ WebKit libraries to the helpers.
 | `src/history.c` | History file, JSON-lines, suggestions |
 | `src/bookmarks.c` | Bookmarks key file |
 | `src/settings.c` | Settings key file, search engines (`Engine.swift`) |
+| `src/devmode.c` | Developer Mode per site: local-host rules, `devmode.ini` |
 | `src/shortcuts.c` | Shortcut table (defaults from the menu), combo parser, conflicts, `shortcuts.ini` |
 | `src/session.c` | Session model: spaces, tabs, pins, closed tabs |
 | `src/hides.c` | Per-host hidden-element rules |
@@ -215,6 +240,12 @@ WebKit libraries to the helpers.
 ## Still to port
 
 - Passkeys (WebAuthn) and one-time codes from authenticators.
+- WebKitGTK's public Web Inspector API exposes only show/close/attach/detach:
+  the JavaScript Console key opens the inspector without focusing Console, and
+  View › Inspect Element opens the inspector (element picking from the menu is
+  not exposed); right-click Inspect Element inspects the clicked element.
+  Inspector colour skinning (Chrome/dark colours) and the floating Dev Mode
+  bar are not ported; the Developer Mode setting and per-site state are.
 - Spaces import (from another Search profile).
 - Picture-in-picture, page translation, theme wallpapers.
 - Settings and spaces as internal pages (Settings is a dialog, spaces are

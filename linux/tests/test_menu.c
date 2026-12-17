@@ -100,6 +100,7 @@ int main(void) {
         "find", "find-next", "find-previous",
         "show-sidebar", "zoom-in", "zoom-out", "actual-size", "reload", "reload-origin",
         "reader", "hide-elements", "full-screen", "block-ads", "restore-session",
+        "web-inspector", "javascript-console", "inspect-element", "developer-mode",
         "theme",
         "split-view", "separate-split", "previous-tab", "next-tab", "switch-tab", "goto-tab-1",
         "goto-space-1", "duplicate-tab", "copy-address", "paste-and-go",
@@ -131,7 +132,29 @@ int main(void) {
     EXPECT(!menu_item_enabled(menu_item_find("duplicate-tab"), &ctx), "duplicate needs a tab");
     EXPECT(!menu_item_enabled(menu_item_find("copy-address"), &ctx), "copy address needs a tab");
     EXPECT(!menu_item_enabled(menu_item_find("hidden-on-site"), &ctx), "hidden needs a web page");
+    EXPECT(!menu_item_enabled(menu_item_find("web-inspector"), &ctx), "inspector needs a tab");
+    EXPECT(!menu_item_enabled(menu_item_find("javascript-console"), &ctx), "console needs a tab");
+    EXPECT(!menu_item_enabled(menu_item_find("inspect-element"), &ctx), "inspect element needs a tab");
+    EXPECT(!menu_item_enabled(menu_item_find("developer-mode"), &ctx), "developer mode needs a web page");
+    ctx.has_tab = TRUE;
+    EXPECT(!menu_item_enabled(menu_item_find("web-inspector"), &ctx), "inspector needs the setting on");
+    ctx.inspector_available = TRUE;
+    EXPECT(menu_item_enabled(menu_item_find("web-inspector"), &ctx), "inspector on a tab");
+    EXPECT(menu_item_enabled(menu_item_find("javascript-console"), &ctx), "console on a tab");
+    EXPECT(menu_item_enabled(menu_item_find("inspect-element"), &ctx), "inspect element on a tab");
+    EXPECT(!menu_item_enabled(menu_item_find("developer-mode"), &ctx), "developer mode still needs a web page");
+    ctx.web_page = TRUE;
+    EXPECT(menu_item_enabled(menu_item_find("developer-mode"), &ctx), "developer mode on a web page");
+    EXPECT(!menu_item_checked(menu_item_find("developer-mode"), &ctx), "developer mode unticked");
+    ctx.developer_mode = TRUE;
+    EXPECT(menu_item_checked(menu_item_find("developer-mode"), &ctx), "developer mode ticked");
+    ctx.developer_mode = FALSE;
 
+    ctx.has_tab = FALSE;
+    ctx.web_page = FALSE;
+    ctx.tab_count = 0;
+    ctx.tab_index = 0;
+    ctx.theme = NULL;
     ctx.has_tab = TRUE;
     ctx.web_page = TRUE;
     ctx.tab_count = 1;
