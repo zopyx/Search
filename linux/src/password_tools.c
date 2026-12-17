@@ -180,6 +180,73 @@ gboolean password_login_matches(const char *origin, const char *username, const 
     return match;
 }
 
+// ── one-time codes ──────────────────────────────────────────────────────────
+
+static gboolean ascii_all_digits(const char *text, gsize len) {
+    if (len == 0) return FALSE;
+    for (gsize i = 0; i < len; i++) {
+        if (!g_ascii_isdigit(text[i])) return FALSE;
+    }
+    return TRUE;
+}
+
+char *password_otp_from_text(const char *text) {
+    if (text == NULL) return NULL;
+    char *trimmed = g_strstrip(g_strdup(text));
+    gsize len = strlen(trimmed);
+    if (len == 0) {
+        g_free(trimmed);
+        return NULL;
+    }
+    // A link or a mail address is not a pasted code, even when it has "code=".
+    if (strstr(trimmed, "://") != NULL || strchr(trimmed, '@') != NULL) {
+        g_free(trimmed);
+        return NULL;
+    }
+    if (len >= 4 && len <= 8 && ascii_all_digits(trimmed, len)) return trimmed;
+
+    char *folded = g_utf8_casefold(trimmed, -1);
+    gboolean has_keyword = strstr(folded, "code") != NULL || strstr(folded, "otp") != NULL ||
+                           strstr(folded, "passcode") != NULL ||
+                           strstr(folded, "verification") != NULL ||
+                           strstr(folded, "one-time") != NULL || strstr(folded, "2fa") != NULL ||
+                           strstr(folded, "mfa") != NULL;
+    g_free(folded);
+    if (!has_keyword) {
+        g_free(trimmed);
+        return NULL;
+    }
+
+    char *found = NULL;
+    gboolean ambiguous = FALSE;
+    const char *p = trimmed;
+    while (*p) {
+        if (!g_ascii_isdigit(*p)) {
+            p++;
+            continue;
+        }
+        const char *start = p;
+        while (g_ascii_isdigit(*p)) p++;
+        gsize run = (gsize)(p - start);
+        // Inside a word token like abc123456 it is not a standalone code.
+        gboolean standalone = (start == trimmed || !g_ascii_isalnum(start[-1])) &&
+                              (*p == '\0' || !g_ascii_isalnum(*p));
+        if (!standalone) continue;
+        if (run < 4) continue; // "10 minutes", "2FA" style short numbers
+        if (run > 8 || found != NULL) {
+            ambiguous = TRUE;
+            break;
+        }
+        found = g_strndup(start, run);
+    }
+    g_free(trimmed);
+    if (ambiguous) {
+        g_free(found);
+        return NULL;
+    }
+    return found;
+}
+
 // ── CSV parsing ─────────────────────────────────────────────────────────────
 
 typedef struct {

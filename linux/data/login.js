@@ -1,12 +1,14 @@
 // Login forms, for saved passwords: tells Search when a password field is
 // focused or a form with a password is submitted, and fills a form when the
-// person picks a saved account. Never fills anything on its own.
+// person picks a saved account. Also reports focused one-time-code fields so
+// Search can offer a code from the clipboard; nothing is filled on its own.
 (function () {
   if (window.__searchLoginInit) return;
   window.__searchLoginInit = true;
 
   var lastPassword = null;
   var lastUsername = null;
+  var lastOtpField = null;
 
   function post(obj) {
     try {
@@ -46,9 +48,36 @@
     return null;
   }
 
+  function isOtpField(el) {
+    if (!el || !el.tagName || el.tagName !== 'INPUT') return false;
+    if (el.type === 'password' || el.type === 'hidden' || !visible(el)) return false;
+    var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    if (/(^|\s)one-time-code(\s|$)/.test(ac)) return true;
+    var hay = [
+      el.getAttribute('name') || '',
+      el.getAttribute('id') || '',
+      el.getAttribute('placeholder') || '',
+      el.getAttribute('aria-label') || '',
+      el.getAttribute('autocomplete') || ''
+    ].join(' ').toLowerCase();
+    if (!/(otp|one[-_ ]?time|totp|2fa|mfa|verification|passcode|auth code|security code|sms code|\bcode\b)/.test(hay)) {
+      return false;
+    }
+    var inputmode = (el.getAttribute('inputmode') || '').toLowerCase();
+    var numeric = inputmode === 'numeric' || inputmode === 'tel' || el.type === 'tel' ||
+                  el.type === 'number' || (el.getAttribute('pattern') || '').indexOf('[0-9]') !== -1;
+    var ml = parseInt(el.getAttribute('maxlength') || '0', 10);
+    return numeric || (ml >= 4 && ml <= 8);
+  }
+
   function onFocus(e) {
     var t = e.target;
     if (!t || !t.tagName || t.tagName !== 'INPUT') return;
+    if (isOtpField(t)) {
+      lastOtpField = t;
+      post({ type: 'otp' });
+      return;
+    }
     var pass = t.type === 'password' ? t : null;
     if (!pass) {
       var form = t.form || t.closest('form') || document;
@@ -94,6 +123,33 @@
     }
     if (lastUsername) setVal(lastUsername, user || '');
     setVal(lastPassword, pass || '');
+    return true;
+  };
+
+  window.__searchFillOtp = function (code) {
+    var el = lastOtpField;
+    if (!el || !el.isConnected) {
+      var sels = [
+        'input[autocomplete="one-time-code"]',
+        'input[name*=otp i]',
+        'input[id*=otp i]',
+        'input[name*=code i]',
+        'input[name*=verification i]'
+      ];
+      for (var i = 0; i < sels.length; i++) {
+        var c = document.querySelector(sels[i]);
+        if (c && isOtpField(c)) {
+          el = c;
+          break;
+        }
+      }
+    }
+    if (!el) return false;
+    lastOtpField = el;
+    el.focus();
+    el.value = String(code || '');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
     return true;
   };
 })();

@@ -39,6 +39,7 @@ int main(void) {
 
     char *about = internal_page("about", NULL, 0);
     EXPECT(strstr(about, "GTK 4 and WebKitGTK 6.0") != NULL, "about text");
+    EXPECT(strstr(about, "Passkeys (WebAuthn) are not available on Linux") != NULL, "about passkey note");
     g_free(about);
 
     if (failures) {

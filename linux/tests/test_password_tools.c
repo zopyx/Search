@@ -230,6 +230,46 @@ int main(void) {
     EXPECT(im->credentials->len == 0 && im->errors->len == 0, "null csv empty");
     password_import_free(im);
 
+    // ── one-time codes ──────────────────────────────────────────────────────
+    struct {
+        const char *text;
+        const char *want;
+        const char *what;
+    } otp_cases[] = {
+        {"123456", "123456", "bare six digits"},
+        {" 004821 \n", "004821", "bare code with whitespace"},
+        {"1234", "1234", "bare four digits"},
+        {"Your code is 123456.", "123456", "sentence with code"},
+        {"Ihr Code lautet: 654321", "654321", "case-insensitive keyword"},
+        {"Code: 123456 (valid for 10 minutes)", "123456", "short number ignored"},
+        {"G-123456 is your Google verification code", "123456", "hyphenated prefix"},
+        {"One-time code 99887766", "99887766", "eight digit code"},
+        {"Your code is 123456 or 654321", NULL, "two codes ambiguous"},
+        {"Code 123456, code 123456", NULL, "repeated code still ambiguous"},
+        {"Your code is 123456789", NULL, "overlong digit run refused"},
+        {"Call 1234567890 for your code", NULL, "phone number refused"},
+        {"abc123456 is your code", NULL, "embedded digits refused"},
+        {"Your code is 123 and 456", NULL, "too short refused"},
+        {"Order 2024-12-17", NULL, "date without keyword refused"},
+        {"Order 2024-12-17, code 123456", NULL, "date plus code ambiguous"},
+        {"https://example.com/?code=123456", NULL, "URL refused"},
+        {"mail user@example.com code 123456", NULL, "email refused"},
+        {"No code here", NULL, "keyword without digits"},
+        {"123", NULL, "bare three digits"},
+        {"123456789", NULL, "bare nine digits"},
+        {"", NULL, "empty text"},
+        {NULL, NULL, "null text"},
+    };
+    for (gsize i = 0; i < G_N_ELEMENTS(otp_cases); i++) {
+        char *got = password_otp_from_text(otp_cases[i].text);
+        if (otp_cases[i].want == NULL) {
+            EXPECT(got == NULL, otp_cases[i].what);
+        } else {
+            EXPECT(got != NULL && strcmp(got, otp_cases[i].want) == 0, otp_cases[i].what);
+        }
+        g_free(got);
+    }
+
     if (failures) {
         fprintf(stderr, "%d failed\n", failures);
         return 1;
