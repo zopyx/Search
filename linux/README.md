@@ -135,11 +135,12 @@ so the frame is rebuilt in GTK.
   video sink (`WEBKIT_GST_DISABLE_GL_SINK=1`); set `SEARCH_GL_VIDEO_SINK=1` to
   keep the GL sink and use the snapshot/control fallbacks instead. The 250 ms
   media tick keeps its last DOM scan and repeats it only when a
-  `MutationObserver` reports media added or removed (or the page has shadow
-  roots, which the observer cannot see into); without that cache a
+  `MutationObserver` reports media added or removed; shadow roots it finds are
+  observed with the same observer, and a slow two-second rescan catches a
+  shadow root attached to an existing element (issue #15 and #25;
+  `tests/test_pip_js.js` counts the queries). Without that cache a
   `querySelectorAll('*')` over a large page blocked the page's main thread for
-  milliseconds four times a second while scrolling (issue #15;
-  `tests/test_pip_js.js` counts the queries).
+  milliseconds four times a second while scrolling.
 - **Media keys / MPRIS**: `org.mpris.MediaPlayer2.search` on the session bus
   (GDBus, no extra dependency) exposes PlaybackStatus, Metadata, Position,
   Volume, CanSeek and forwards Play, Pause, PlayPause, Stop, Next, Previous,
@@ -1465,7 +1466,7 @@ WebKit libraries to the helpers.
 | `src/textfile.c` | Local text decoding and encoding detection / binary sniff |
 | `src/docview.c` | HTML pages for Markdown preview/editor, text viewer, archive list, errors |
 | `src/pip.c` | Picture-in-Picture helpers: media command JS (locale-safe numbers), RGBA frame decoding, snapshot crop/blank checks, host rules, MPRIS helpers |
-| `data/pip.js` | Page-side active media detection with a cached DOM scan (rescans only on media mutations, issue #15), `searchpip` state/frame bridge, play/pause/mute/seek, YouTube skip-ad and next/previous |
+| `data/pip.js` | Page-side active media detection with a cached DOM scan (rescans only on media/shadow-host mutations, found shadow roots observed, slow 2 s rescan for late shadow roots; issues #15, #25), `searchpip` state/frame bridge, play/pause/mute/seek, YouTube skip-ad and next/previous |
 | `data/media.js` | Page-side "What's playing" watcher with a cached DOM scan (rescans only on media mutations, issue #18), `searchmedia` state bridge and media event hooks |
 | `src/extensions.c` | Lightweight Chrome-style extension loader: manifest JSON parser, registry, match patterns, chrome shim, storage, CRX2/CRX3 containers, native-messaging framing/one-shot |
 | `src/menu.c` | The main menu table: entries, keys, enable/tick rules, `GMenuModel` |
@@ -1549,8 +1550,14 @@ Measured on the real app under Xvfb with WebKitGTK 2.54.5 for issue #18
   every second in every tab. `data/media.js` now caches the media elements and
   rescans only after a `MutationObserver` saw media added or removed (like
   `data/pip.js`, issue #15); the same page then costs 0.35 % CPU
-  (`tests/test_media_js.js` counts the scans). Only pages with open shadow
-  roots still rescan every 250 ms in `data/pip.js`.
+  (`tests/test_media_js.js` counts the scans). Pages with open shadow roots
+  were the remaining case: `data/pip.js` treated any shadow root as a reason to
+  rescan the whole document (`querySelectorAll('*')` plus the recursive shadow
+  walk) every 250 ms. On a 30,000-element call-like page (15,000 light-DOM
+  tiles and 15,000 nodes in one shadow root) the app's `WebKitWebProcess` used
+  3.6 % CPU against 1.7 % in a bare WebKitGTK window; shadow roots are now
+  observed too and the same page costs 1.5 % (issue #25, see "In-browser video
+  calls").
 - **Closed and sleeping tabs.** Closing a tab or putting it to sleep destroys
   its `WebKitWebView`, but WebKitGTK keeps the empty web process in its
   `WebProcessCache` for up to 5 minutes (process reuse for the next tab) and
@@ -1768,6 +1775,62 @@ frames.
   extension matches `youtube.com/youtubei/v1/player` or `googlevideo.com`
   (pause blocking for youtube.com in the site card).
 
+## In-browser video calls (issue #25)
+
+Checked on the Linux port (GTK 4 + WebKitGTK 2.54.5, and the prebuilt 2.52.6
+in `.sysroot`) for the macOS report of high CPU/energy in a Yandex Telemost
+call with a screen share (upstream driceroland/Search#2034; Search 1.0.23, no
+camera). The reported call cannot run in the Linux port: WebKitGTK is built
+with WebRTC disabled, so `RTCPeerConnection` does not exist and the call page
+fails before it can receive video.
+
+- **No WebRTC in the engine build (platform limitation).** WebKitGTK's CMake
+  default in `Source/cmake/OptionsGTK.cmake` is `ENABLE_WEB_RTC OFF`; the
+  locally built 2.54.5 (`../WebKit-deps/install`, CMakeCache
+  `ENABLE_WEB_RTC:BOOL=OFF`) and the prebuilt 2.52.6 in `.sysroot` both give
+  `typeof RTCPeerConnection === 'undefined'` (also `RTCRtpTransceiver` and
+  `RTCDataChannel`), and so does the real app under Xvfb:
+  `RTC=undefined Rtp=undefined Data=undefined GUM=true`.
+  `navigator.mediaDevices.getUserMedia`/`getDisplayMedia` and the
+  `enable-media-stream` setting exist, and the permission dialog grants
+  camera/microphone per host, but without `RTCPeerConnection` there is no
+  transport to a call peer. Telemost's web client checks the same APIs
+  (`app.js` 3.12.4: `isSupportedSync(){return !!window.RTCPeerConnection &&
+  !!window.RTCRtpTransceiver}`, `new RTCPeerConnection(...)`), so Telemost,
+  Meet, Teams and Zoom web calls cannot start here; that is a WebKitGTK
+  build/package limitation, not something the GTK port can fix in `main.c`.
+  The port's "WebKit from source" build command leaves the default OFF, and
+  Ubuntu's `libwebkitgtk-6.0-dev` package is built the same way. Calls need a
+  WebKitGTK built with `ENABLE_WEB_RTC=ON` (and the engine/package shipping
+  it); until then Linux users need the vendors' native apps or a
+  Chromium-based browser.
+- **Call-page DOM scan fixed (port-side CPU cost).** Call UIs are heavy
+  web-component pages with open shadow roots. `data/pip.js` kept its media
+  cache disabled whenever a page had a shadow root (a `MutationObserver` does
+  not see into shadow trees) and ran `querySelectorAll('*')` plus the
+  recursive shadow walk four times a second. Probe: 30,000-element page
+  (15,000 light-DOM tiles, one shadow root with 15,000 nodes, a one-second
+  clock mutation), real app under Xvfb, `WebKitWebProcess` CPU from `/proc`
+  over 10 s after 6 s warm-up. Bare WebKitGTK 2.54.5 without injected
+  scripts: 1.6–1.9 % with a playing video and 1.7 % without; the app before
+  the fix: 4.2–4.8 % with video and 3.6 % without; after the fix: 2.1–2.3 %
+  with video and 1.5–1.8 % without (the remaining difference is the page's
+  own work plus the injected scripts' normal observers). `data/pip.js` now
+  observes every shadow root it finds with the same `MutationObserver`, so
+  media added inside a shadow tree invalidates the cache at once, and only
+  runs a slow two-second rescan to catch a shadow root attached to an element
+  already in the document. `tests/test_pip_js.js` guards the cache on
+  shadow-root pages, invalidation from inside a shadow root, new/removed
+  shadow hosts and the two-second interval.
+- **CPU video sink.** The port sets `WEBKIT_GST_DISABLE_GL_SINK=1` so the
+  Picture-in-Picture float window can read frames into a canvas. On the same
+  probe it made no measurable difference under Xvfb (bare WebKitGTK 1.9 % with
+  the default GL sink vs 1.8 % with the CPU sink); it stays the default and
+  `SEARCH_GL_VIDEO_SINK=1` switches back to the GL sink.
+- **The macOS report itself.** It concerns Search 1.0.23 on macOS (WKWebView,
+  App Nap kept out of calls since 1.0.24, video decode/energy compared with
+  Brave); without a working WebRTC call page it cannot be reproduced here.
+
 ## Still to port
 
 - Passkeys (WebAuthn): blocked on WebKitGTK — the 2.54.5 GTK build has
@@ -1776,6 +1839,11 @@ frames.
   stub with no public API (see "Passkeys and verification codes" and
   [`docs/webauthn-status.md`](../docs/webauthn-status.md)); only clipboard
   one-time codes are offered.
+- In-browser video calls (Telemost, Meet, Teams, Zoom web): blocked on
+  WebKitGTK's default `ENABLE_WEB_RTC=OFF`, which leaves `RTCPeerConnection`
+  undefined in both the local 2.54.5 build and the Ubuntu package; see
+  "In-browser video calls (issue #25)". The port-side call-page DOM scan cost
+  is fixed in `data/pip.js`.
 - WebKitGTK's public Web Inspector API exposes only show/close/attach/detach:
   the JavaScript Console key opens the inspector without focusing Console, and
   View › Inspect Element opens the inspector (element picking from the menu is
@@ -1856,7 +1924,9 @@ The port runs on a locally built WebKitGTK 2.54.5 when one is installed in
 
 The built library is linked with video and audio (GStreamer) enabled; its
 helper processes come from `WebKit-deps/install/libexec/webkitgtk-6.0`, so
-no bubblewrap overlay is needed (`./search` sets `LD_LIBRARY_PATH`).
+no bubblewrap overlay is needed (`./search` sets `LD_LIBRARY_PATH`). The
+build leaves WebKit's default `ENABLE_WEB_RTC=OFF`, so `RTCPeerConnection` is
+not available; see "In-browser video calls (issue #25)".
 
 ## CI and releases
 

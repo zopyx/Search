@@ -30,12 +30,21 @@
   // query looking for media in shadow roots costs milliseconds on a large DOM
   // and stutters scrolling four times a second (GitHub issue #15). The last
   // scan is cached and repeated only when the DOM changed in a way that could
-  // add or remove media, or when the page has shadow roots (an observer does
-  // not see into those, so those pages keep scanning as before).
+  // add or remove media or a shadow host. Shadow roots that are found are
+  // observed with the same MutationObserver, so changes inside a shadow tree
+  // invalidate the cache too; a slow two-second rescan only catches a shadow
+  // root attached to an element already in the document, which fires no
+  // mutation record of its own (GitHub issue #25: call UIs built from web
+  // components kept the '*'-scan running four times a second).
   var mediaCache = null;
   var mediaCacheClean = false;
   var shadowSeen = false;
   var observing = false;
+  var observer = null;
+  var observedRoots = [];
+  var observedHosts = [];
+  var lastShadowScan = 0;
+  var SHADOW_RESCAN_MS = 2000;
 
   function hasBridge() {
     return !!(window.webkit && window.webkit.messageHandlers &&
@@ -49,7 +58,9 @@
   }
 
   // Every <video>/<audio> in the document and in open shadow roots. YouTube's
-  // player and several web components keep their media one root down.
+  // player and several web components keep their media one root down. Each
+  // shadow root found is observed like the document, so media added inside it
+  // invalidates the cache without scanning every tick.
   function allMedia(root, out) {
     out = out || [];
     var scope = root || document;
@@ -61,10 +72,49 @@
       var node = all[j];
       if (node && node.shadowRoot) {
         shadowSeen = true;
+        observeShadow(node, node.shadowRoot);
         allMedia(node.shadowRoot, out);
       }
     }
     return out;
+  }
+
+  function observeShadow(host, root) {
+    if (observedRoots.indexOf(root) !== -1) return;
+    observedHosts.push(host);
+    observedRoots.push(root);
+    if (observing && observer) {
+      try { observer.observe(root, { childList: true, subtree: true }); } catch (e) {}
+    }
+  }
+
+  // Forget shadow hosts that left the document, so long-lived single-page apps
+  // do not keep detached subtrees alive in these lists or in the observer.
+  function pruneShadows() {
+    var removed = false;
+    for (var i = observedHosts.length - 1; i >= 0; i--) {
+      var h = observedHosts[i];
+      if (h && h.isConnected === false) {
+        observedHosts.splice(i, 1);
+        observedRoots.splice(i, 1);
+        removed = true;
+      }
+    }
+    if (removed) resubscribe();
+  }
+
+  // MutationObserver has no unobserve; disconnect and observe the document and
+  // the remaining shadow roots again after a host was dropped.
+  function resubscribe() {
+    if (!observing || !observer) return;
+    try { observer.disconnect(); } catch (e) {}
+    try {
+      if (document && document.documentElement)
+        observer.observe(document.documentElement, { childList: true, subtree: true });
+    } catch (e) {}
+    for (var i = 0; i < observedRoots.length; i++) {
+      try { observer.observe(observedRoots[i], { childList: true, subtree: true }); } catch (e) {}
+    }
   }
 
   function srcOf(el) {
@@ -100,6 +150,40 @@
       try {
         if (node.contains && node.contains(el)) return true;
       } catch (e) {}
+      try {
+        if (node.shadowRoot && node.shadowRoot.contains && node.shadowRoot.contains(el)) return true;
+      } catch (e) {}
+    }
+    return false;
+  }
+
+  function addedRelevant(n) {
+    if (!n || n.nodeType !== 1) return false;
+    var tag = (n.tagName || '').toUpperCase();
+    if (tag === 'VIDEO' || tag === 'AUDIO') return true;
+    if (n.shadowRoot) return true;
+    // A custom element (tag with a dash) may attach its shadow root in its
+    // constructor or connectedCallback, so a light-DOM insertion is the only
+    // notification we get.
+    if (tag.indexOf('-') !== -1) return true;
+    try {
+      return !!(n.querySelector && n.querySelector('video,audio'));
+    } catch (e) { return false; }
+  }
+
+  function removedRelevant(n, cached) {
+    if (removedHadMedia(n, cached || [])) return true;
+    if (!n || n.nodeType !== 1) return false;
+    if (n.shadowRoot) return true;
+    try {
+      if (n.querySelector && n.querySelector('video,audio')) return true;
+    } catch (e) {}
+    for (var i = 0; i < observedHosts.length; i++) {
+      var h = observedHosts[i];
+      if (n === h) return true;
+      try {
+        if (n.contains && n.contains(h)) return true;
+      } catch (e) {}
     }
     return false;
   }
@@ -111,23 +195,14 @@
       if (!rec) continue;
       var added = rec.addedNodes || [];
       for (var i = 0; i < added.length; i++) {
-        var n = added[i];
-        if (!n || n.nodeType !== 1) continue;
-        var tag = (n.tagName || '').toUpperCase();
-        if (tag === 'VIDEO' || tag === 'AUDIO' || n.shadowRoot) {
+        if (addedRelevant(added[i])) {
           mediaCacheClean = false;
           return;
         }
-        try {
-          if (n.querySelector && n.querySelector('video,audio')) {
-            mediaCacheClean = false;
-            return;
-          }
-        } catch (e) {}
       }
       var removed = rec.removedNodes || [];
       for (var k = 0; k < removed.length; k++) {
-        if (removed[k] && removedHadMedia(removed[k], mediaCache || [])) {
+        if (removed[k] && removedRelevant(removed[k], mediaCache || [])) {
           mediaCacheClean = false;
           return;
         }
@@ -440,18 +515,22 @@
   }
 
   function tick(force) {
+    var now = Date.now();
+    var shadowStale = shadowSeen && (now - lastShadowScan >= SHADOW_RESCAN_MS);
     var els;
-    if (!force && mediaCacheClean && mediaCache) {
+    if (!force && mediaCacheClean && mediaCache && !shadowStale) {
       els = mediaCache;
     } else {
+      pruneShadows();
+      shadowSeen = false;
       els = allMedia(document);
       mediaCache = els;
-      mediaCacheClean = observing && !shadowSeen;
+      mediaCacheClean = observing;
+      lastShadowScan = now;
     }
     var el = pickFromList(els);
     var st = stateOf(el);
     var s = JSON.stringify(st);
-    var now = Date.now();
     var periodic = st.active && (now - lastSent >= 500);
     if (s !== lastState || force || periodic) {
       lastState = s;
@@ -480,7 +559,7 @@
 
   try {
     if (typeof MutationObserver === 'function' && document && document.documentElement) {
-      var observer = new MutationObserver(onDomMutation);
+      observer = new MutationObserver(onDomMutation);
       observer.observe(document.documentElement, { childList: true, subtree: true });
       observing = true;
     }

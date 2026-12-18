@@ -306,16 +306,21 @@ elements = [];
 // when media can have changed.
 function makeObserverContext() {
   const counts = { star: 0, media: 0 };
-  const listeners = [];
+  const targets = [];
+  let nowMs = 100000;
   class FakeMutationObserver {
     constructor(cb) { this.cb = cb; }
-    observe() { listeners.push(this.cb); }
-    disconnect() {}
+    observe(target, options) {
+      if (!targets.some((t) => t.target === target && t.cb === this.cb)) {
+        targets.push({ target, options, cb: this.cb });
+      }
+    }
+    disconnect() { targets.length = 0; }
   }
   let docElements = [];
   const tickPosted = [];
   const ctx = {
-    console, JSON, Math, Date, isFinite, String, Uint8ClampedArray,
+    console, JSON, Math, Date: { now: () => nowMs }, isFinite, String, Uint8ClampedArray,
     btoa: (bin) => Buffer.from(bin, 'binary').toString('base64'),
     Buffer,
     setTimeout() {}, setInterval() { return 1; }, clearInterval() {},
@@ -342,9 +347,18 @@ function makeObserverContext() {
   };
   ctx.window.document = ctx.document;
   vm.runInNewContext(source, ctx);
-  return { pip: ctx.window.__searchPip, counts, docElements: () => docElements,
-           setElements: (els) => { docElements = els; },
-           mutate: (rec) => listeners.forEach((cb) => cb([rec])), posted: tickPosted };
+  const fire = (rec, filter) => targets.slice().forEach((t) => {
+    if (!filter || filter(t.target)) t.cb([rec]);
+  });
+  return {
+    pip: ctx.window.__searchPip, counts, targets,
+    docElements: () => docElements,
+    setElements: (els) => { docElements = els; },
+    mutate: (rec) => fire(rec),
+    mutateOn: (target, rec) => fire(rec, (t) => t === target),
+    advance: (ms) => { nowMs += ms; },
+    posted: tickPosted,
+  };
 }
 
 {
@@ -390,22 +404,84 @@ function makeObserverContext() {
   assert.strictEqual(c.counts.star, 4, 'subtree with media rescans');
 }
 
-// Pages with shadow roots keep scanning every tick: an observer does not see
-// into shadow roots, so their media could appear without a light-DOM mutation.
+// Pages with shadow roots cache the scan too (issue #25: in-browser video
+// calls built from web components). The observer also watches each found
+// shadow root, so media added inside it invalidates the cache at once; a slow
+// two-second rescan catches a shadow root attached to an existing element.
 {
   const c = makeObserverContext();
-  const shadowVideo = makeEl('video', { paused: false });
+  const shadowVideo = makeEl('video', { paused: false, attrs: { title: 'Call' } });
+  const shadowRoot = {
+    querySelectorAll: (sel) => (sel === 'video,audio' ? [shadowVideo] : []),
+  };
   const host = {
     nodeType: 1,
-    tagName: 'DIV',
-    shadowRoot: { querySelectorAll: (sel) => (sel === 'video,audio' ? [shadowVideo] : []) },
+    tagName: 'CALL-PANEL',
+    isConnected: true,
+    shadowRoot,
+    querySelector: () => null,
   };
   c.setElements([host]);
   c.pip.tick(true);
   assert.strictEqual(c.counts.star, 1, 'shadow root found by the first scan');
+  assert(c.targets.some((t) => t.target === shadowRoot), 'found shadow root is observed');
+  assert.strictEqual(c.targets.find((t) => t.target === shadowRoot).options.subtree, true);
   c.pip.tick(false);
   c.pip.tick(false);
-  assert.strictEqual(c.counts.star, 3, 'shadow-root pages scan on every tick');
+  assert.strictEqual(c.counts.star, 1, 'quiet ticks reuse the cache on shadow-root pages');
+  assert.strictEqual(c.counts.media, 1, 'quiet ticks do not query media on shadow-root pages');
+
+  // Media added inside the observed shadow root invalidates and is picked up.
+  const second = makeEl('video', { paused: false, attrs: { title: 'Screen share' } });
+  shadowVideo.paused = true;
+  shadowRoot.querySelectorAll = (sel) => (sel === 'video,audio' ? [shadowVideo, second] : []);
+  c.mutateOn(shadowRoot, { addedNodes: [second], removedNodes: [] });
+  c.posted.length = 0;
+  c.pip.tick(false);
+  assert.strictEqual(c.counts.star, 2, 'media added in a shadow root rescans once');
+  assert(c.posted.some((m) => m && m.title === 'Screen share'),
+         'media from the shadow root is reported');
+
+  // A new custom element (proxy for a web component with a shadow root)
+  // invalidates once and its shadow root gets observed after the rescan.
+  const lateRoot = { querySelectorAll: (sel) => (sel === 'video,audio' ? [second] : []) };
+  const lateHost = {
+    nodeType: 1,
+    tagName: 'CALL-TILE',
+    isConnected: true,
+    shadowRoot: lateRoot,
+    querySelector: () => null,
+  };
+  c.setElements([host, lateHost]);
+  c.mutate({ addedNodes: [lateHost], removedNodes: [] });
+  c.pip.tick(false);
+  assert.strictEqual(c.counts.star, 3, 'added web component rescans once');
+  assert(c.targets.some((t) => t.target === lateRoot), 'new shadow root is observed');
+  c.pip.tick(false);
+  assert.strictEqual(c.counts.star, 3, 'cache is used again after the new shadow root');
+
+  // Removing a shadow host invalidates the cache.
+  host.isConnected = false;
+  c.setElements([lateHost]);
+  c.mutate({ addedNodes: [], removedNodes: [host] });
+  c.pip.tick(false);
+  assert.strictEqual(c.counts.star, 4, 'removed shadow host rescans');
+
+  // Safety net: a late-attached shadow root (no light-DOM mutation) is found
+  // by the slow periodic rescan, not on every 250 ms tick (issue #25).
+  const attachedRoot = {
+    querySelectorAll: (sel) => (sel === 'video,audio' ? [second] : (sel === '*' ? [second] : [])),
+  };
+  lateHost.shadowRoot = attachedRoot;
+  c.advance(1999);
+  c.pip.tick(false);
+  assert.strictEqual(c.counts.star, 4, 'no rescan before the shadow rescan interval');
+  c.advance(1);
+  c.pip.tick(false);
+  assert.strictEqual(c.counts.star, 5, 'two-second safety rescan finds late shadow changes');
+  c.advance(1000);
+  c.pip.tick(false);
+  assert.strictEqual(c.counts.star, 5, 'periodic rescan waits for the next interval');
 }
 
 console.log('test_pip_js: all checks passed');
