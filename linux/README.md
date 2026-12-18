@@ -129,7 +129,13 @@ so the frame is rebuilt in GTK.
   page never leaves its tab, so the playback position is kept. So that the
   video frames can be read into a canvas, Search starts WebKitGTK with its CPU
   video sink (`WEBKIT_GST_DISABLE_GL_SINK=1`); set `SEARCH_GL_VIDEO_SINK=1` to
-  keep the GL sink and use the snapshot/control fallbacks instead.
+  keep the GL sink and use the snapshot/control fallbacks instead. The 250 ms
+  media tick keeps its last DOM scan and repeats it only when a
+  `MutationObserver` reports media added or removed (or the page has shadow
+  roots, which the observer cannot see into); without that cache a
+  `querySelectorAll('*')` over a large page blocked the page's main thread for
+  milliseconds four times a second while scrolling (issue #15;
+  `tests/test_pip_js.js` counts the queries).
 - **Media keys / MPRIS**: `org.mpris.MediaPlayer2.search` on the session bus
   (GDBus, no extra dependency) exposes PlaybackStatus, Metadata, Position,
   Volume, CanSeek and forwards Play, Pause, PlayPause, Stop, Next, Previous,
@@ -1451,7 +1457,7 @@ WebKit libraries to the helpers.
 | `src/textfile.c` | Local text decoding and encoding detection / binary sniff |
 | `src/docview.c` | HTML pages for Markdown preview/editor, text viewer, archive list, errors |
 | `src/pip.c` | Picture-in-Picture helpers: media command JS (locale-safe numbers), RGBA frame decoding, snapshot crop/blank checks, host rules, MPRIS helpers |
-| `data/pip.js` | Page-side active media detection, `searchpip` state/frame bridge, play/pause/mute/seek, YouTube skip-ad and next/previous |
+| `data/pip.js` | Page-side active media detection with a cached DOM scan (rescans only on media mutations, issue #15), `searchpip` state/frame bridge, play/pause/mute/seek, YouTube skip-ad and next/previous |
 | `src/extensions.c` | Lightweight Chrome-style extension loader: manifest JSON parser, registry, match patterns, chrome shim, storage, CRX2/CRX3 containers, native-messaging framing/one-shot |
 | `src/menu.c` | The main menu table: entries, keys, enable/tick rules, `GMenuModel` |
 | `src/address.c` | Typed text → URL or search (`Address.swift`, `Engine.swift`), IDN hosts to punycode |

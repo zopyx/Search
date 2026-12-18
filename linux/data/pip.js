@@ -26,6 +26,17 @@
   var lastSent = 0;
   var frameError = false;
 
+  // The 250 ms tick must not walk the whole document on quiet pages: a '*'
+  // query looking for media in shadow roots costs milliseconds on a large DOM
+  // and stutters scrolling four times a second (GitHub issue #15). The last
+  // scan is cached and repeated only when the DOM changed in a way that could
+  // add or remove media, or when the page has shadow roots (an observer does
+  // not see into those, so those pages keep scanning as before).
+  var mediaCache = null;
+  var mediaCacheClean = false;
+  var shadowSeen = false;
+  var observing = false;
+
   function hasBridge() {
     return !!(window.webkit && window.webkit.messageHandlers &&
               window.webkit.messageHandlers.searchpip);
@@ -48,7 +59,10 @@
     var all = scope.querySelectorAll('*');
     for (var j = 0; j < all.length; j++) {
       var node = all[j];
-      if (node && node.shadowRoot) allMedia(node.shadowRoot, out);
+      if (node && node.shadowRoot) {
+        shadowSeen = true;
+        allMedia(node.shadowRoot, out);
+      }
     }
     return out;
   }
@@ -60,8 +74,7 @@
 
   // Playing media wins; otherwise the first loaded element (video preferred
   // when both are merely loaded).
-  function pickMedia(root) {
-    var els = allMedia(root);
+  function pickFromList(els) {
     var loaded = null;
     for (var i = 0; i < els.length; i++) {
       var m = els[i];
@@ -71,6 +84,55 @@
       else if (loaded.tagName !== 'VIDEO' && m.tagName === 'VIDEO') loaded = m;
     }
     return loaded;
+  }
+
+  function pickMedia(root) {
+    return pickFromList(allMedia(root));
+  }
+
+  // Any change that could bring in or take away media invalidates the cache;
+  // other DOM churn stays cheap because the added/removed subtrees are only
+  // looked at, never the whole document.
+  function removedHadMedia(node, cached) {
+    for (var i = 0; i < cached.length; i++) {
+      var el = cached[i];
+      if (el === node) return true;
+      try {
+        if (node.contains && node.contains(el)) return true;
+      } catch (e) {}
+    }
+    return false;
+  }
+
+  function onDomMutation(records) {
+    if (!records || mediaCacheClean === false) return;
+    for (var r = 0; r < records.length; r++) {
+      var rec = records[r];
+      if (!rec) continue;
+      var added = rec.addedNodes || [];
+      for (var i = 0; i < added.length; i++) {
+        var n = added[i];
+        if (!n || n.nodeType !== 1) continue;
+        var tag = (n.tagName || '').toUpperCase();
+        if (tag === 'VIDEO' || tag === 'AUDIO' || n.shadowRoot) {
+          mediaCacheClean = false;
+          return;
+        }
+        try {
+          if (n.querySelector && n.querySelector('video,audio')) {
+            mediaCacheClean = false;
+            return;
+          }
+        } catch (e) {}
+      }
+      var removed = rec.removedNodes || [];
+      for (var k = 0; k < removed.length; k++) {
+        if (removed[k] && removedHadMedia(removed[k], mediaCache || [])) {
+          mediaCacheClean = false;
+          return;
+        }
+      }
+    }
   }
 
   function titleOf(el) {
@@ -378,7 +440,15 @@
   }
 
   function tick(force) {
-    var el = pickMedia();
+    var els;
+    if (!force && mediaCacheClean && mediaCache) {
+      els = mediaCache;
+    } else {
+      els = allMedia(document);
+      mediaCache = els;
+      mediaCacheClean = observing && !shadowSeen;
+    }
+    var el = pickFromList(els);
     var st = stateOf(el);
     var s = JSON.stringify(st);
     var now = Date.now();
@@ -407,6 +477,14 @@
     buttonVisible: buttonVisible,
     allMedia: allMedia
   };
+
+  try {
+    if (typeof MutationObserver === 'function' && document && document.documentElement) {
+      var observer = new MutationObserver(onDomMutation);
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+      observing = true;
+    }
+  } catch (e) {}
 
   if (typeof setInterval === 'function') {
     setInterval(function () { tick(false); }, 250);

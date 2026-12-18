@@ -15,6 +15,7 @@ let canvases = [];
 function makeEl(tag, opts) {
   opts = opts || {};
   const el = {
+    nodeType: 1,
     tagName: tag.toUpperCase(),
     paused: opts.paused !== undefined ? opts.paused : false,
     ended: !!opts.ended,
@@ -296,5 +297,115 @@ assert(err && err.error === 'SecurityError', 'tainted canvas posts error');
 assert.strictEqual(pip.frames(false), true, 'frames off');
 sandbox.document.createElement = originalCreate;
 elements = [];
+
+// ── periodic ticks cache the media scan (issue #15: slow browsing) ──────────
+// The 250 ms tick used to run querySelectorAll('video,audio') and
+// querySelectorAll('*') over the whole document every time to find media in
+// shadow roots; on a large DOM that is milliseconds of main-thread work four
+// times a second. With a MutationObserver the scan is cached and repeated only
+// when media can have changed.
+function makeObserverContext() {
+  const counts = { star: 0, media: 0 };
+  const listeners = [];
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; }
+    observe() { listeners.push(this.cb); }
+    disconnect() {}
+  }
+  let docElements = [];
+  const tickPosted = [];
+  const ctx = {
+    console, JSON, Math, Date, isFinite, String, Uint8ClampedArray,
+    btoa: (bin) => Buffer.from(bin, 'binary').toString('base64'),
+    Buffer,
+    setTimeout() {}, setInterval() { return 1; }, clearInterval() {},
+    MutationObserver: FakeMutationObserver,
+    location: { hostname: 'example.test' },
+    navigator: {},
+    window: {
+      innerWidth: 1000, innerHeight: 500,
+      webkit: { messageHandlers: { searchpip: { postMessage: (m) => tickPosted.push(m) } } },
+      addEventListener() {},
+    },
+    document: {
+      title: 'Tick Page',
+      documentElement: {},
+      addEventListener() {},
+      createElement() { return {}; },
+      querySelectorAll(sel) {
+        if (sel === 'video,audio') { counts.media++; return docElements; }
+        if (sel === '*') { counts.star++; return docElements; }
+        return [];
+      },
+      querySelector() { return null; },
+    },
+  };
+  ctx.window.document = ctx.document;
+  vm.runInNewContext(source, ctx);
+  return { pip: ctx.window.__searchPip, counts, docElements: () => docElements,
+           setElements: (els) => { docElements = els; },
+           mutate: (rec) => listeners.forEach((cb) => cb([rec])), posted: tickPosted };
+}
+
+{
+  const c = makeObserverContext();
+  c.pip.tick(true);
+  assert.strictEqual(c.counts.star, 1, 'first tick scans the document');
+  const mediaQueries = c.counts.media;
+  c.pip.tick(false);
+  c.pip.tick(false);
+  assert.strictEqual(c.counts.star, 1, 'quiet periodic ticks do not rescan the document');
+  assert.strictEqual(c.counts.media, mediaQueries, 'quiet periodic ticks do not query media');
+
+  // A media element added later invalidates the cache and is reported.
+  const late = makeEl('video', { paused: false, attrs: { title: 'Late' } });
+  c.setElements([late]);
+  c.mutate({ addedNodes: [late], removedNodes: [] });
+  c.posted.length = 0;
+  c.pip.tick(false);
+  assert.strictEqual(c.counts.star, 2, 'added media rescans once');
+  assert(c.posted.some((m) => m && m.title === 'Late'), 'added media is reported');
+  c.pip.tick(false);
+  assert.strictEqual(c.counts.star, 2, 'cache is used again after the rescan');
+
+  // Removing the media element invalidates the cache as well.
+  const wrapper = { nodeType: 1, tagName: 'DIV', querySelector: () => null,
+                    contains: (el) => el === late };
+  c.setElements([]);
+  c.mutate({ addedNodes: [], removedNodes: [wrapper] });
+  c.pip.tick(false);
+  assert.strictEqual(c.counts.star, 3, 'removed media rescans');
+
+  // Unrelated DOM churn keeps the cached scan.
+  c.mutate({ addedNodes: [{ nodeType: 1, tagName: 'SPAN', querySelector: () => null }],
+             removedNodes: [] });
+  c.pip.tick(false);
+  assert.strictEqual(c.counts.star, 3, 'unrelated nodes keep the cache');
+
+  // A subtree that brings media in with it invalidates without a full scan.
+  const box = { nodeType: 1, tagName: 'DIV', querySelector: (sel) => (sel === 'video,audio' ? [late] : null) };
+  c.setElements([late]);
+  c.mutate({ addedNodes: [box], removedNodes: [] });
+  c.pip.tick(false);
+  assert.strictEqual(c.counts.star, 4, 'subtree with media rescans');
+}
+
+// Pages with shadow roots keep scanning every tick: an observer does not see
+// into shadow roots, so their media could appear without a light-DOM mutation.
+{
+  const c = makeObserverContext();
+  const shadowVideo = makeEl('video', { paused: false });
+  const host = {
+    nodeType: 1,
+    tagName: 'DIV',
+    shadowRoot: { querySelectorAll: (sel) => (sel === 'video,audio' ? [shadowVideo] : []) },
+  };
+  c.setElements([host]);
+  c.pip.tick(true);
+  assert.strictEqual(c.counts.star, 1, 'shadow root found by the first scan');
+  c.pip.tick(false);
+  c.pip.tick(false);
+  assert.strictEqual(c.counts.star, 3, 'shadow-root pages scan on every tick');
+}
 
 console.log('test_pip_js: all checks passed');
