@@ -38,6 +38,8 @@ typedef struct {
     guint gradient_count;
     double gradient_angle; // CSS degrees, default 135
     gboolean gradient_grain;
+    char *id;           // stable space id, names the space's own web session
+    char *proxy;        // per-space proxy setting (see spaceproxy.h; NULL: browser-wide)
     GPtrArray *tabs;   // SessionPage*
     GPtrArray *groups; // SessionGroup*
     GPtrArray *splits; // SessionSplit*
@@ -61,6 +63,10 @@ void session_space_set_icon(Session *session, guint space, const char *icon);
 // Up to three "#RRGGBB" colours, CSS angle and optional grain; count 0 clears.
 void session_space_set_gradient(Session *session, guint space, const char *const *colours, guint count,
                                 double angle, gboolean grain);
+// Stable id of a space (used for its own session data when it has a proxy).
+void session_space_set_id(Session *session, guint space, const char *id);
+// Per-space proxy setting: NULL/"" = browser-wide, "direct" or a proxy URI.
+void session_space_set_proxy(Session *session, guint space, const char *proxy);
 void session_space_add_tab(Session *session, guint space, const char *url, const char *title, int group);
 void session_group_add(Session *session, guint space, int id, const char *name, int color, gboolean collapsed);
 // Marks the tab added last in that space as a pane of split view `split`.

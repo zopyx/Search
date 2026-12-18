@@ -144,7 +144,7 @@ xdo click 1
 sleep 0.2
 xdo key Down Down Return
 sleep 0.2
-xdo mousemove 313 249
+xdo mousemove 313 461
 xdo click 1
 sleep 1.2
 SESSION="$WORK/config/search-linux/session.ini"

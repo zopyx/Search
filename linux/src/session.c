@@ -33,6 +33,8 @@ static void space_free(gpointer data) {
     g_free(s->name);
     g_free(s->icon);
     for (guint i = 0; i < 3; i++) g_free(s->gradient[i]);
+    g_free(s->id);
+    g_free(s->proxy);
     g_ptr_array_unref(s->tabs);
     g_ptr_array_unref(s->groups);
     g_ptr_array_unref(s->splits);
@@ -150,6 +152,20 @@ void session_space_set_gradient(Session *session, guint space, const char *const
     }
 }
 
+void session_space_set_id(Session *session, guint space, const char *id) {
+    if (space >= session->spaces->len) return;
+    SessionSpace *s = g_ptr_array_index(session->spaces, space);
+    g_free(s->id);
+    s->id = id != NULL && id[0] != '\0' ? g_strdup(id) : NULL;
+}
+
+void session_space_set_proxy(Session *session, guint space, const char *proxy) {
+    if (space >= session->spaces->len) return;
+    SessionSpace *s = g_ptr_array_index(session->spaces, space);
+    g_free(s->proxy);
+    s->proxy = proxy != NULL && proxy[0] != '\0' ? g_strdup(proxy) : NULL;
+}
+
 void session_space_add_tab(Session *session, guint space, const char *url, const char *title, int group) {
     if (space >= session->spaces->len) return;
     SessionSpace *s = g_ptr_array_index(session->spaces, space);
@@ -230,6 +246,8 @@ char *session_to_text(Session *session) {
         g_key_file_set_string(file, group, "name", s->name ? s->name : "");
         g_key_file_set_integer(file, group, "color", s->color);
         if (s->icon != NULL) g_key_file_set_string(file, group, "icon", s->icon);
+        if (s->id != NULL && s->id[0] != '\0') g_key_file_set_string(file, group, "id", s->id);
+        if (s->proxy != NULL && s->proxy[0] != '\0') g_key_file_set_string(file, group, "proxy", s->proxy);
         if (s->gradient_count > 0) {
             g_key_file_set_integer(file, group, "gradient-count", (gint)s->gradient_count);
             g_key_file_set_double(file, group, "gradient-angle", s->gradient_angle);
@@ -319,6 +337,12 @@ Session *session_from_text(const char *text) {
         char *icon = g_key_file_get_string(file, group, "icon", NULL);
         if (icon != NULL && icon[0]) session_space_set_icon(session, at, icon);
         g_free(icon);
+        char *space_id = g_key_file_get_string(file, group, "id", NULL);
+        if (space_id != NULL && space_id[0]) session_space_set_id(session, at, space_id);
+        g_free(space_id);
+        char *space_proxy = g_key_file_get_string(file, group, "proxy", NULL);
+        if (space_proxy != NULL && space_proxy[0]) session_space_set_proxy(session, at, space_proxy);
+        g_free(space_proxy);
         gint gradient_count = g_key_file_get_integer(file, group, "gradient-count", NULL);
         if (gradient_count > 0) {
             if (gradient_count > 3) gradient_count = 3;

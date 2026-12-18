@@ -22,6 +22,8 @@ int main(void) {
     session_group_add(s, work, 1, "News", 2, TRUE);
     session_space_set_color(s, work, 4);
     session_space_set_icon(s, work, "briefcase");
+    session_space_set_id(s, work, "space-work-id");
+    session_space_set_proxy(s, work, "socks5://127.0.0.1:1080");
     const char *grad[2] = {"#ff0000", "#00ff00"};
     session_space_set_gradient(s, work, grad, 2, 90.0, TRUE);
     session_space_add_tab(s, work, "https://www.heise.de/", "heise online", 1);
@@ -56,6 +58,10 @@ int main(void) {
     EXPECT(g_strcmp0(w->gradient[1], "#00ff00") == 0, "space gradient end kept");
     EXPECT(w->gradient_angle == 90.0, "space gradient angle kept");
     EXPECT(w->gradient_grain == TRUE, "space gradient grain kept");
+    EXPECT(g_strcmp0(w->id, "space-work-id") == 0, "space id kept");
+    EXPECT(g_strcmp0(w->proxy, "socks5://127.0.0.1:1080") == 0, "space proxy kept");
+    EXPECT(h->id == NULL, "space without id stays NULL");
+    EXPECT(h->proxy == NULL, "space without proxy stays NULL");
     EXPECT(strcmp(h->name, "Personal") == 0, "second space name kept");
     EXPECT(w->tabs->len == 2, "two tabs in work");
     EXPECT(h->tabs->len == 1, "one tab in personal");

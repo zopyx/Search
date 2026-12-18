@@ -11,6 +11,7 @@
 #include "settings_transfer.h"
 #include "bookmarks.h"
 #include "session.h"
+#include "spaceproxy.h"
 #include "tabstate.h"
 #include "profiles.h"
 #include "spaces_export.h"
@@ -252,6 +253,9 @@ struct Space {
     double grad_angle;
     gboolean grad_grain;
     GtkCssProvider *chip_css; // gradient wash on the chip, owned
+    char *id;             // stable id, names this space's own session data
+    char *proxy;          // per-space proxy setting ("" / NULL: browser-wide)
+    WebKitNetworkSession *net_session; // own session while proxy is set (owned)
     GPtrArray *tabs;   // Tab*
     GPtrArray *groups; // Group*
     GPtrArray *splits; // Split*
@@ -651,6 +655,10 @@ static void doc_request_save(Tab *tab);
 static void show_fill_bar(App *app, Tab *tab);
 static void show_autofill_bar(App *app, Tab *tab, const char *kind);
 static void apply_proxy(App *app);
+static void space_apply_proxy(App *app, Space *space);
+static WebKitNetworkSession *space_network_session(App *app, Space *space);
+static void space_proxy_set_on_session(App *app, WebKitNetworkSession *session, const char *space_proxy);
+static void site_panel_sync_proxy(App *app);
 static void apply_developer_extras(App *app);
 static WebKitWebInspector *tab_inspector(Tab *tab);
 static void tab_show_inspector(Tab *tab);
@@ -1047,6 +1055,7 @@ static Space *add_space_ui(App *app, const char *name, gboolean switch_to) {
     space->app = app;
     space->name = g_strdup(name && name[0] ? name : "Space");
     space->grad_angle = 135.0;
+    space->id = g_uuid_string_random();
     space->tabs = g_ptr_array_new();
     space->groups = g_ptr_array_new();
     space->splits = g_ptr_array_new();
@@ -1078,6 +1087,7 @@ static Space *add_space_ui(App *app, const char *name, gboolean switch_to) {
 static void switch_space(App *app, Space *space) {
     if (space == NULL) return;
     app->active_space = space;
+    site_panel_sync_proxy(app);
     if (space->tabs->len == 0) {
         app_open_tab_in(app, space, NULL, FALSE, NULL);
         activate_tab(app, space->active);
@@ -2568,7 +2578,12 @@ static Peek *link_peek_create(App *app, Tab *tab, Peek *parent, WebKitWebView *o
     gtk_box_append(GTK_BOX(header), peek->close);
     gtk_box_append(GTK_BOX(peek->panel), header);
 
-    peek->view = webkit_web_view_new();
+    // A peek is a page load like a tab: it follows the tab's space route.
+    WebKitNetworkSession *peek_session = space_network_session(app, tab->space);
+    if (peek_session != NULL)
+        peek->view = GTK_WIDGET(g_object_new(WEBKIT_TYPE_WEB_VIEW, "network-session", peek_session, NULL));
+    else
+        peek->view = webkit_web_view_new();
     gtk_widget_add_css_class(peek->view, "link-peek-view");
     gtk_widget_set_vexpand(peek->view, TRUE);
     gtk_widget_set_hexpand(peek->view, TRUE);
@@ -2782,6 +2797,8 @@ static void tab_setup_view(App *app, Tab *tab, gboolean is_private, WebKitNetwor
         // from this tab shares the session so its sign-ins come along.
         webkit_network_session_set_persistent_credential_storage_enabled(session, FALSE);
         webkit_network_session_set_itp_enabled(session, TRUE);
+        // A private tab in a space follows that space's proxy route too.
+        space_proxy_set_on_session(app, session, tab->space != NULL ? tab->space->proxy : NULL);
         if (g_object_get_data(G_OBJECT(session), "search-private-download") == NULL) {
             g_object_set_data(G_OBJECT(session), "search-private-download", GINT_TO_POINTER(1));
             g_signal_connect(session, "download-started", G_CALLBACK(on_private_download_started), NULL);
@@ -2789,7 +2806,14 @@ static void tab_setup_view(App *app, Tab *tab, gboolean is_private, WebKitNetwor
         tab->network_session = session; // owned by the tab
         tab->view = GTK_WIDGET(g_object_new(WEBKIT_TYPE_WEB_VIEW, "network-session", session, NULL));
     } else {
-        tab->view = webkit_web_view_new();
+        // A space with its own proxy route keeps its own network session (and
+        // with it its own cookies and sign-ins); other spaces share the
+        // browser-wide default session.
+        WebKitNetworkSession *space_session = space_network_session(app, tab->space);
+        if (space_session != NULL)
+            tab->view = GTK_WIDGET(g_object_new(WEBKIT_TYPE_WEB_VIEW, "network-session", space_session, NULL));
+        else
+            tab->view = webkit_web_view_new();
     }
     g_object_ref_sink(tab->view); // the tab owns one reference; parents hold their own
     WebKitSettings *settings = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(tab->view));
@@ -4196,6 +4220,35 @@ static void free_space_tabs(App *app, Space *space) {
     space->active = NULL;
 }
 
+// Root or leaf directory of a space's own web session (when it has a proxy),
+// under the profile's data tree: <data>/spaces/<space-id>[/<leaf>].
+static char *space_session_dir(App *app, Space *space, const char *leaf) {
+    const char *id = space != NULL && space->id != NULL && space->id[0] ? space->id : "space";
+    char *rel = leaf != NULL ? g_build_filename("spaces", id, leaf, NULL)
+                             : g_build_filename("spaces", id, NULL);
+    char *path = profile_data_path(app->profiles, app->profile_id, rel);
+    g_free(rel);
+    return path;
+}
+
+static void remove_dir_tree(const char *path) {
+    if (path == NULL || path[0] == '\0') return;
+    GDir *dir = g_dir_open(path, 0, NULL);
+    if (dir != NULL) {
+        const char *name;
+        while ((name = g_dir_read_name(dir)) != NULL) {
+            char *child = g_build_filename(path, name, NULL);
+            if (g_file_test(child, G_FILE_TEST_IS_DIR) && !g_file_test(child, G_FILE_TEST_IS_SYMLINK))
+                remove_dir_tree(child);
+            else
+                g_remove(child);
+            g_free(child);
+        }
+        g_dir_close(dir);
+    }
+    g_rmdir(path);
+}
+
 static void delete_space(App *app, Space *space) {
     if (app->spaces->len <= 1) return; // the last space stays
     gboolean was_active = space == app->active_space;
@@ -4227,6 +4280,12 @@ static void delete_space(App *app, Space *space) {
     g_signal_handlers_disconnect_by_data(space->chip, space);
     gtk_box_remove(GTK_BOX(app->spaces_box), space->chip);
     g_ptr_array_remove(app->spaces, space);
+    char *session_root = space_session_dir(app, space, NULL);
+    remove_dir_tree(session_root);
+    g_free(session_root);
+    if (space->net_session != NULL) g_object_unref(space->net_session);
+    g_free(space->id);
+    g_free(space->proxy);
     g_free(space->name);
     g_free(space->icon);
     for (guint i = 0; i < 3; i++) g_free(space->grad_colours[i]);
@@ -4393,7 +4452,22 @@ typedef struct {
     GtkWidget *name;
     GtkWidget *color_drop;
     GtkWidget *gradient_drop;
+    GtkWidget *proxy_drop;
+    GtkWidget *proxy_addr;
+    GtkWidget *proxy_error;
 } SpaceSettingsCtx;
+
+static const char *space_proxy_names[] = {
+    "Use browser setting", "Direct", "Custom", NULL
+};
+
+static void on_space_proxy_mode_changed(GObject *object, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    SpaceSettingsCtx *ctx = data;
+    guint mode = gtk_drop_down_get_selected(GTK_DROP_DOWN(object));
+    gtk_widget_set_sensitive(ctx->proxy_addr, mode == 2);
+    if (ctx->proxy_error != NULL) gtk_widget_set_visible(ctx->proxy_error, FALSE);
+}
 
 static void on_space_settings_window_destroy(GtkWidget *widget, gpointer data) {
     (void)widget;
@@ -4411,6 +4485,24 @@ static void on_space_settings_ok(GtkButton *button, gpointer data) {
     SpaceSettingsCtx *ctx = data;
     Space *space = ctx->space;
     App *app = ctx->app;
+    // Per-space proxy: stored in session.ini ([spaceN] proxy=). Validate it
+    // first so an invalid address keeps the dialog open without saving.
+    guint pmode = gtk_drop_down_get_selected(GTK_DROP_DOWN(ctx->proxy_drop));
+    char *new_proxy = NULL;
+    if (pmode == 1) {
+        new_proxy = g_strdup(SPACEPROXY_DIRECT);
+    } else if (pmode == 2) {
+        char *norm = spaceproxy_normalize(gtk_editable_get_text(GTK_EDITABLE(ctx->proxy_addr)));
+        if (norm == NULL || norm[0] == '\0' || strcmp(norm, SPACEPROXY_DIRECT) == 0) {
+            g_free(norm);
+            gtk_label_set_text(GTK_LABEL(ctx->proxy_error),
+                               "Enter a proxy as http://host:port or socks5://host:port.");
+            gtk_widget_set_visible(ctx->proxy_error, TRUE);
+            return;
+        }
+        new_proxy = norm;
+    }
+
     char *trimmed = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(ctx->name))));
     if (trimmed[0]) {
         g_free(space->name);
@@ -4438,6 +4530,13 @@ static void on_space_settings_ok(GtkButton *button, gpointer data) {
         space->grad_angle = 135.0;
     }
     apply_space_style(space);
+    if (g_strcmp0(new_proxy, space->proxy) != 0) {
+        g_free(space->proxy);
+        space->proxy = new_proxy;
+        space_apply_proxy(app, space);
+    } else {
+        g_free(new_proxy);
+    }
     schedule_save(app);
     gtk_window_destroy(GTK_WINDOW(ctx->window));
 }
@@ -4491,6 +4590,43 @@ static void space_settings_dialog(App *app, Space *space) {
     gtk_drop_down_set_selected(GTK_DROP_DOWN(ctx->gradient_drop), selected_grad);
     gtk_box_append(GTK_BOX(box), grad_label);
     gtk_box_append(GTK_BOX(box), ctx->gradient_drop);
+
+    // Per-space proxy: browser-wide setting, direct, or a custom proxy URI.
+    GtkWidget *proxy_label = gtk_label_new("Proxy");
+    gtk_label_set_xalign(GTK_LABEL(proxy_label), 0.0f);
+    ctx->proxy_drop = gtk_drop_down_new_from_strings(space_proxy_names);
+    guint proxy_mode = 0;
+    if (space->proxy != NULL && space->proxy[0] != '\0')
+        proxy_mode = g_strcmp0(space->proxy, SPACEPROXY_DIRECT) == 0 ? 1 : 2;
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(ctx->proxy_drop), proxy_mode);
+    gtk_box_append(GTK_BOX(box), proxy_label);
+    gtk_box_append(GTK_BOX(box), ctx->proxy_drop);
+
+    GtkWidget *proxy_addr_label = gtk_label_new("Proxy address");
+    gtk_label_set_xalign(GTK_LABEL(proxy_addr_label), 0.0f);
+    ctx->proxy_addr = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->proxy_addr), "http://host:3128 or socks5://host:1080");
+    if (proxy_mode == 2 && space->proxy != NULL)
+        gtk_editable_set_text(GTK_EDITABLE(ctx->proxy_addr), space->proxy);
+    gtk_box_append(GTK_BOX(box), proxy_addr_label);
+    gtk_box_append(GTK_BOX(box), ctx->proxy_addr);
+
+    GtkWidget *proxy_hint = gtk_label_new(
+        "A space with its own proxy keeps its own cookies and sign-ins. An unreachable proxy blocks this space's tabs instead of going direct.");
+    gtk_label_set_xalign(GTK_LABEL(proxy_hint), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(proxy_hint), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(proxy_hint), 36);
+    gtk_widget_add_css_class(proxy_hint, "hint");
+    gtk_box_append(GTK_BOX(box), proxy_hint);
+
+    ctx->proxy_error = gtk_label_new("Enter a proxy as http://host:port or socks5://host:port.");
+    gtk_label_set_xalign(GTK_LABEL(ctx->proxy_error), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(ctx->proxy_error), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(ctx->proxy_error), 36);
+    gtk_widget_set_visible(ctx->proxy_error, FALSE);
+    gtk_box_append(GTK_BOX(box), ctx->proxy_error);
+    gtk_widget_set_sensitive(ctx->proxy_addr, proxy_mode == 2);
+    g_signal_connect(ctx->proxy_drop, "notify::selected", G_CALLBACK(on_space_proxy_mode_changed), ctx);
 
     GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(buttons, GTK_ALIGN_END);
@@ -10338,10 +10474,20 @@ static void on_clear_confirm(GtkButton *button, gpointer data) {
                  WEBKIT_WEBSITE_DATA_SERVICE_WORKER_REGISTRATIONS | WEBKIT_WEBSITE_DATA_HSTS_CACHE |
                  WEBKIT_WEBSITE_DATA_ITP | WEBKIT_WEBSITE_DATA_DEVICE_ID_HASH_SALT;
     if (types != 0) {
+        GTimeSpan timespan = (GTimeSpan)privacy_range_span_usec(choice->range);
         WebKitWebsiteDataManager *manager =
             webkit_network_session_get_website_data_manager(webkit_network_session_get_default());
-        GTimeSpan timespan = (GTimeSpan)privacy_range_span_usec(choice->range);
         webkit_website_data_manager_clear(manager, types, timespan, NULL, on_website_data_cleared, app);
+        // Spaces with their own proxy have their own cookie jars and caches.
+        for (guint i = 0; app->spaces != NULL && i < app->spaces->len; i++) {
+            Space *space = g_ptr_array_index(app->spaces, i);
+            WebKitNetworkSession *own = space_network_session(app, space);
+            if (own == NULL) continue;
+            WebKitWebsiteDataManager *own_manager = webkit_network_session_get_website_data_manager(own);
+            if (own_manager != NULL)
+                webkit_website_data_manager_clear(own_manager, types, timespan, NULL,
+                                                  on_website_data_cleared, app);
+        }
     }
 
     if (choice->history && !choice->cache && !choice->cookies && !choice->site_data) {
@@ -14693,6 +14839,19 @@ static void site_panel_close(App *app) {
     menu_refresh(app);
 }
 
+// A WebKitWebView's network session is construct-only, so when the active
+// space's proxy route changes the side panel is closed; opening it again
+// builds a view for the new route.
+static void site_panel_sync_proxy(App *app) {
+    if (app == NULL || app->site_panel_view == NULL) return;
+    WebKitNetworkSession *have = webkit_web_view_get_network_session(WEBKIT_WEB_VIEW(app->site_panel_view));
+    WebKitNetworkSession *want = app->active_space != NULL
+                                     ? space_network_session(app, app->active_space)
+                                     : NULL;
+    if (want == NULL) want = webkit_network_session_get_default();
+    if (have != want) site_panel_close(app);
+}
+
 static void site_panel_open(App *app, const char *uri) {
     if (app == NULL || uri == NULL || !is_web_uri(uri)) return;
     // Never beside a private tab: the panel shares the ordinary session.
@@ -14701,7 +14860,11 @@ static void site_panel_open(App *app, const char *uri) {
         return;
     }
     if (app->site_panel_view == NULL) {
-        GtkWidget *view = webkit_web_view_new();
+        // The panel follows the active space's proxy route.
+        WebKitNetworkSession *panel_session = space_network_session(app, app->active_space);
+        GtkWidget *view = panel_session != NULL
+                              ? GTK_WIDGET(g_object_new(WEBKIT_TYPE_WEB_VIEW, "network-session", panel_session, NULL))
+                              : webkit_web_view_new();
         WebKitSettings *ws = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(view));
         webkit_settings_set_javascript_can_open_windows_automatically(ws, FALSE);
         WebKitUserContentManager *manager =
@@ -15320,6 +15483,8 @@ static void collect_session(App *app, Session *session) {
         guint index = session_space_add(session, space->name);
         session_space_set_color(session, index, space->color);
         if (space->icon != NULL && space->icon[0]) session_space_set_icon(session, index, space->icon);
+        if (space->id != NULL && space->id[0]) session_space_set_id(session, index, space->id);
+        if (space->proxy != NULL && space->proxy[0]) session_space_set_proxy(session, index, space->proxy);
         if (space->grad_count >= 2)
             session_space_set_gradient(session, index, (const char *const *)space->grad_colours,
                                        space->grad_count, space->grad_angle, space->grad_grain);
@@ -15455,6 +15620,11 @@ static gboolean restore_session(App *app) {
         Space *space = add_space_ui(app, ss->name, FALSE);
         space->color = ss->color;
         if (ss->icon != NULL) space->icon = g_strdup(ss->icon);
+        if (ss->id != NULL && ss->id[0]) {
+            g_free(space->id);
+            space->id = g_strdup(ss->id);
+        }
+        if (ss->proxy != NULL && ss->proxy[0]) space->proxy = g_strdup(ss->proxy);
         if (ss->gradient_count >= 2) {
             for (guint k = 0; k < 3 && k < ss->gradient_count; k++)
                 space->grad_colours[k] = g_strdup(ss->gradient[k]);
@@ -16051,7 +16221,11 @@ typedef struct {
     App *app;
     char *host;
     GtkLabel *status;
-    GList *websites;
+    GList *websites;     // matches from the manager being cleared (owned refs)
+    GPtrArray *sessions; // default session + spaces with their own proxy (owned refs)
+    guint at;
+    gboolean cleared;
+    gboolean failed;
 } SiteDataCtx;
 
 static void site_data_ctx_free(SiteDataCtx *ctx) {
@@ -16059,6 +16233,7 @@ static void site_data_ctx_free(SiteDataCtx *ctx) {
     if (ctx->websites != NULL) {
         g_list_free_full(ctx->websites, (GDestroyNotify)webkit_website_data_unref);
     }
+    if (ctx->sessions != NULL) g_ptr_array_unref(ctx->sessions);
     if (ctx->status != NULL) g_object_unref(ctx->status);
     g_free(ctx->host);
     g_free(ctx);
@@ -16080,20 +16255,45 @@ static gboolean site_data_name_matches(const char *name, const char *host) {
     return FALSE;
 }
 
+static void on_site_data_fetched(GObject *source, GAsyncResult *res, gpointer data);
+
+static void site_data_fetch_next(SiteDataCtx *ctx) {
+    while (ctx->at < ctx->sessions->len) {
+        WebKitNetworkSession *session = g_ptr_array_index(ctx->sessions, ctx->at++);
+        WebKitWebsiteDataManager *manager =
+            session != NULL ? webkit_network_session_get_website_data_manager(session) : NULL;
+        if (manager != NULL) {
+            webkit_website_data_manager_fetch(manager, SITE_DATA_TYPES, NULL, on_site_data_fetched, ctx);
+            return;
+        }
+    }
+    if (ctx->cleared) {
+        char *msg = g_strdup_printf("Cleared cookies, storage and cache for %s.", ctx->host);
+        site_data_status(ctx, msg);
+        g_free(msg);
+    } else if (ctx->failed) {
+        site_data_status(ctx, "Could not clear site data.");
+    } else {
+        char *msg = g_strdup_printf("No stored cookies or storage for %s.", ctx->host);
+        site_data_status(ctx, msg);
+        g_free(msg);
+    }
+    site_data_ctx_free(ctx);
+}
+
 static void on_site_data_removed(GObject *source, GAsyncResult *res, gpointer data) {
     SiteDataCtx *ctx = data;
     GError *error = NULL;
     gboolean ok = webkit_website_data_manager_remove_finish(
         WEBKIT_WEBSITE_DATA_MANAGER(source), res, &error);
     if (error != NULL) g_error_free(error);
-    if (ok) {
-        char *msg = g_strdup_printf("Cleared cookies, storage and cache for %s.", ctx->host);
-        site_data_status(ctx, msg);
-        g_free(msg);
-    } else {
-        site_data_status(ctx, "Could not clear site data.");
+    if (ok) ctx->cleared = TRUE;
+    else ctx->failed = TRUE;
+    if (ctx->websites != NULL) {
+        g_list_free_full(ctx->websites, (GDestroyNotify)webkit_website_data_unref);
+        ctx->websites = NULL;
     }
-    site_data_ctx_free(ctx);
+    site_data_fetch_next(ctx);
 }
 
 static void on_site_data_fetched(GObject *source, GAsyncResult *res, gpointer data) {
@@ -16103,8 +16303,8 @@ static void on_site_data_fetched(GObject *source, GAsyncResult *res, gpointer da
     GList *items = webkit_website_data_manager_fetch_finish(manager, res, &error);
     if (error != NULL) {
         g_error_free(error);
-        site_data_status(ctx, "Could not read site data.");
-        site_data_ctx_free(ctx);
+        ctx->failed = TRUE;
+        site_data_fetch_next(ctx);
         return;
     }
     for (GList *l = items; l != NULL; l = l->next) {
@@ -16115,10 +16315,7 @@ static void on_site_data_fetched(GObject *source, GAsyncResult *res, gpointer da
     }
     g_list_free_full(items, (GDestroyNotify)webkit_website_data_unref);
     if (ctx->websites == NULL) {
-        char *msg = g_strdup_printf("No stored cookies or storage for %s.", ctx->host);
-        site_data_status(ctx, msg);
-        g_free(msg);
-        site_data_ctx_free(ctx);
+        site_data_fetch_next(ctx);
         return;
     }
     webkit_website_data_manager_remove(manager, SITE_DATA_TYPES, ctx->websites, NULL,
@@ -16139,8 +16336,16 @@ static void on_site_clear_data(GtkButton *button, gpointer data) {
     ctx->app = ui->app;
     ctx->host = g_strdup(ui->host);
     ctx->status = GTK_LABEL(g_object_ref(ui->data_status));
+    ctx->sessions = g_ptr_array_new_with_free_func(g_object_unref);
+    g_ptr_array_add(ctx->sessions, g_object_ref(session));
+    // Spaces with their own proxy keep their own cookies and storage.
+    for (guint i = 0; ui->app != NULL && ui->app->spaces != NULL && i < ui->app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(ui->app->spaces, i);
+        WebKitNetworkSession *own = space_network_session(ui->app, space);
+        if (own != NULL) g_ptr_array_add(ctx->sessions, g_object_ref(own));
+    }
     gtk_label_set_text(GTK_LABEL(ui->data_status), "Clearing site data…");
-    webkit_website_data_manager_fetch(manager, SITE_DATA_TYPES, NULL, on_site_data_fetched, ctx);
+    site_data_fetch_next(ctx);
 }
 
 static void on_site_card_close_clicked(GtkButton *button, gpointer data) {
@@ -18579,19 +18784,164 @@ static void on_autofill_message(WebKitUserContentManager *manager, JSCValue *val
 }
 
 // ── proxy ───────────────────────────────────────────────────────────────────
+//
+// Settings › Advanced has the browser-wide proxy (shared default session).
+// Each space can override it (Space Settings › Proxy): "direct" or its own
+// http:// / socks5:// proxy. A WebKitNetworkSession carries its own proxy
+// settings, but it also owns its cookie jar, so a space with an override gets
+// a session of its own (data under <profile data>/spaces/<space-id>), while
+// spaces without one keep sharing the browser-wide session. A view's network
+// session is construct-only: when a space's session changes, its live tabs
+// get a fresh view and reload.
 
-static void apply_proxy(App *app) {
-    WebKitNetworkSession *session = webkit_network_session_get_default();
-    char *proxy = g_strstrip(g_strdup(app->settings->proxy ? app->settings->proxy : ""));
-    if (proxy[0] == '\0') {
+static void session_apply_route(WebKitNetworkSession *session, SpaceProxyRoute route, const char *uri) {
+    if (session == NULL) return;
+    if (route == SPACEPROXY_ROUTE_DEFAULT) {
         webkit_network_session_set_proxy_settings(session, WEBKIT_NETWORK_PROXY_MODE_DEFAULT, NULL);
+    } else if (route == SPACEPROXY_ROUTE_DIRECT) {
+        webkit_network_session_set_proxy_settings(session, WEBKIT_NETWORK_PROXY_MODE_NO_PROXY, NULL);
     } else {
-        WebKitNetworkProxySettings *settings = webkit_network_proxy_settings_new(proxy, NULL);
+        WebKitNetworkProxySettings *settings = webkit_network_proxy_settings_new(uri, NULL);
+        if (settings == NULL) {
+            g_warning("search: invalid proxy URI '%s'", uri != NULL ? uri : "");
+            return;
+        }
         webkit_network_session_set_proxy_settings(session, WEBKIT_NETWORK_PROXY_MODE_CUSTOM, settings);
         webkit_network_proxy_settings_free(settings);
     }
+}
+
+// Applies the route of `space_proxy` (NULL = browser-wide setting) to a
+// session. Used for the shared default session, per-space sessions and
+// private tabs' ephemeral sessions alike.
+static void space_proxy_set_on_session(App *app, WebKitNetworkSession *session, const char *space_proxy) {
+    if (app == NULL || session == NULL) return;
+    char *uri = NULL;
+    SpaceProxyRoute route = spaceproxy_route(space_proxy, app->settings->proxy, &uri);
+    session_apply_route(session, route, uri);
+    g_free(uri);
+}
+
+static WebKitNetworkSession *space_session_create(App *app, Space *space) {
+    char *data_dir = space_session_dir(app, space, "data");
+    char *cache_dir = space_session_dir(app, space, "cache");
+    g_mkdir_with_parents(data_dir, 0700);
+    g_mkdir_with_parents(cache_dir, 0700);
+    WebKitNetworkSession *session = webkit_network_session_new(data_dir, cache_dir);
+    g_free(data_dir);
+    g_free(cache_dir);
+    if (session != NULL && g_signal_lookup("download-started", G_OBJECT_TYPE(session)) != 0)
+        g_signal_connect(session, "download-started", G_CALLBACK(on_download_started), NULL);
+    return session;
+}
+
+// The own session of a space whose proxy route differs from the browser-wide
+// setting, created on first use; NULL means the shared default session.
+static WebKitNetworkSession *space_network_session(App *app, Space *space) {
+    if (app == NULL || space == NULL) return NULL;
+    if (!spaceproxy_uses_own_route(space->proxy)) return NULL;
+    if (space->net_session == NULL) {
+        space->net_session = space_session_create(app, space);
+        if (space->net_session != NULL) space_proxy_set_on_session(app, space->net_session, space->proxy);
+    }
+    return space->net_session;
+}
+
+// Gives a live tab a new view (and so another network session), reloading the
+// page it showed. A sleeping tab picks its session when it wakes.
+static void tab_rebind_view(App *app, Tab *tab) {
+    if (app == NULL || tab == NULL || tab->is_private || tab->sleeping) return;
+    if (tab->view == NULL || !WEBKIT_IS_WEB_VIEW(tab->view)) return;
+    Space *space = tab->space;
+    char *uri = g_strdup(tab_url(tab));
+    gboolean was_active = app->active == tab;
+    GtkWidget *old_view = tab->view;
+    // Peeks sit over the old page and have no session switch either.
+    link_peek_close_for_tab(app, tab);
+    WebKitFindController *fc = webkit_web_view_get_find_controller(WEBKIT_WEB_VIEW(old_view));
+    if (fc != NULL) g_signal_handlers_disconnect_by_data(fc, tab);
+    WebKitWebInspector *inspector = tab_inspector(tab);
+    if (inspector != NULL) g_signal_handlers_disconnect_by_data(inspector, tab);
+    WebKitUserContentManager *manager = webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(old_view));
+    if (manager != NULL) g_signal_handlers_disconnect_by_data(manager, tab);
+    g_signal_handlers_disconnect_by_data(old_view, tab);
+    GtkWidget *parent = gtk_widget_get_parent(old_view);
+    if (parent == app->stack) gtk_stack_remove(GTK_STACK(app->stack), old_view);
+    else if (parent != NULL) gtk_widget_unparent(old_view);
+    tab->view = NULL;
+    g_object_unref(old_view);
+
+    tab_setup_view(app, tab, FALSE, NULL, NULL);
+    if (tab->split_id != 0 && space != NULL) {
+        GtkWidget *pane = tab_pane_widget(tab);
+        GtkWidget *view = tab->view;
+        if (gtk_widget_get_parent(view) == app->stack) gtk_stack_remove(GTK_STACK(app->stack), view);
+        if (gtk_widget_get_parent(view) != pane) gtk_box_append(GTK_BOX(pane), view);
+        gtk_widget_set_visible(view, TRUE);
+        gtk_widget_set_hexpand(view, TRUE);
+        gtk_widget_set_vexpand(view, TRUE);
+    }
+    if (uri != NULL && uri[0] != '\0') {
+        if (tab->pending_uri != NULL && g_strcmp0(tab->pending_uri, uri) == 0)
+            g_clear_pointer(&tab->pending_uri, g_free);
+        adblock_tab_apply(tab, uri);
+        webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), uri);
+    } else {
+        tab_restore_on_load_finished(tab);
+    }
+    if (was_active) {
+        if (tab->split_id != 0 && space != NULL) {
+            Split *sp = split_find(space, tab->split_id);
+            if (sp != NULL && sp->paned != NULL)
+                gtk_stack_set_visible_child(GTK_STACK(app->stack), sp->paned);
+        } else {
+            gtk_stack_set_visible_child(GTK_STACK(app->stack), tab->view);
+        }
+    }
+    g_free(uri);
+}
+
+static void space_apply_proxy(App *app, Space *space) {
+    if (app == NULL || space == NULL) return;
+    gboolean want_own = spaceproxy_uses_own_route(space->proxy);
+    gboolean had_own = space->net_session != NULL;
+    if (want_own) {
+        if (!had_own) {
+            space->net_session = space_session_create(app, space);
+            if (space->net_session != NULL) {
+                space_proxy_set_on_session(app, space->net_session, space->proxy);
+                for (guint i = 0; i < space->tabs->len; i++)
+                    tab_rebind_view(app, g_ptr_array_index(space->tabs, i));
+            }
+        } else {
+            space_proxy_set_on_session(app, space->net_session, space->proxy);
+        }
+    } else if (had_own) {
+        WebKitNetworkSession *old = space->net_session;
+        space->net_session = NULL;
+        for (guint i = 0; i < space->tabs->len; i++)
+            tab_rebind_view(app, g_ptr_array_index(space->tabs, i));
+        g_object_unref(old);
+    }
+    // Private tabs in the space carry the route on their ephemeral session.
+    for (guint i = 0; i < space->tabs->len; i++) {
+        Tab *tab = g_ptr_array_index(space->tabs, i);
+        if (tab->is_private && tab->network_session != NULL)
+            space_proxy_set_on_session(app, tab->network_session, space->proxy);
+    }
+    if (app->active_space == space) site_panel_sync_proxy(app);
+}
+
+static void apply_proxy(App *app) {
+    if (app == NULL) return;
+    // Browser-wide setting on the shared session (spaces using it follow).
+    space_proxy_set_on_session(app, webkit_network_session_get_default(), NULL);
+    char *proxy = g_strstrip(g_strdup(app->settings->proxy ? app->settings->proxy : ""));
     if (app->suggest != NULL) suggest_client_set_proxy(app->suggest, proxy);
     g_free(proxy);
+    // Every space with a route of its own.
+    for (guint i = 0; i < app->spaces->len; i++)
+        space_apply_proxy(app, g_ptr_array_index(app->spaces, i));
 }
 
 static void on_proxy_changed(GtkEditable *editable, gpointer data) {

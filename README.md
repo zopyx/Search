@@ -25,11 +25,11 @@ The original **Search for macOS** by Office Commun is available at [searchbrowse
 [![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
 [![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
 [![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
-[![Linux tests: 82 files](https://img.shields.io/badge/Linux_tests-82_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Linux-specific tests: 53](https://img.shields.io/badge/Linux--specific_tests-53-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 84 files](https://img.shields.io/badge/Linux_tests-84_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux-specific tests: 55](https://img.shields.io/badge/Linux--specific_tests-55-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Ported from macOS: 32 test files](https://img.shields.io/badge/Ported_from_macOS-32_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
-[![Tests passing: 82/82](https://img.shields.io/badge/Tests_passing-82%2F82-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![UI tests passing: 30/30](https://img.shields.io/badge/UI_tests_passing-30%2F30-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 84/84](https://img.shields.io/badge/Tests_passing-84%2F84-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![UI tests passing: 31/31](https://img.shields.io/badge/UI_tests_passing-31%2F31-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Parity tracked: 149/986](https://img.shields.io/badge/Parity_tracked-149%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
 [![Coverage: not measured](https://img.shields.io/badge/Coverage-not_measured-9f9f9f)](linux/tests/TEST_OVERVIEW.md)
 <!-- test-badges:end -->
@@ -97,6 +97,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Import / export / welcome / what's new | ✅ all browsers + passwords + extensions | ✅ | Import dialog (Netscape, Chrome/Edge/Brave JSON, Firefox JSON, Safari XML plist, Chrome History/Firefox places SQLite, password CSV, spaces/settings), Export menu incl. Folder, Welcome/What's New; no Safari binary plist/history, password keychain extraction or open-tab/extension import |
 | Auto-updater / About / relaunch | ✅ signed Office Commun updates | ✅ | Version 0.01.1 in About, GitHub Releases check/banner, SHA-256 verified tarball download, Relaunch, Settings › Updates; manual install, no signature policy, `releases/latest` only |
 | HTTP auth / proxy auth / client certificates | ✅ | ✅ | Basic/Digest/Proxy auth dialog + libsecret remember, PEM/PKCS#12 client certs + PIN; cert choice session-only, no keyring enumeration |
+| Per-space proxy (issue #26) | 🟡 browser-wide only; per-space asked for in upstream #2619 | ✅ | Space Settings › Proxy: Use browser setting / Direct / Custom (`http://host:port`, `socks5://host:port`); an overridden space keeps its own `WebKitNetworkSession` (own cookies/sign-ins under `<profile data>/spaces/<space-id>`), fails closed when the proxy is unreachable or the stored value is invalid, and rebinds live tabs on change; `test_spaceproxy.c`, `ui_space_proxy_xvfb.sh`; see "Per-space proxy" in [`linux/README.md`](linux/README.md) |
 | DNS retry / captive portal | ✅ | ✅ | Friendly error page + native Retry, DNS retries 1/3/8 s, captive-portal probe + banner/Open Login Page; always on after failed loads |
 | Fullscreen / motion / scrollbar / transparency polish | ✅ | ✅ | F11/Esc fullscreen + sidebar hide, reduce motion, scrollbar system/overlay/hidden, glass CSS when composited, pointer lock, screenshot to Downloads + notification; no backdrop blur/desktop screenshot watcher |
 | Default browser / `.desktop` / desktop notifications / single instance | ✅ system integration | ✅ | `search.desktop` + installer/`make install-desktop`, xdg-mime/xdg-settings, Settings › Integration, GApplication single instance + URL forwarding, download notifications; mailto/webmail handler only documented |

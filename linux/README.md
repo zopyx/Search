@@ -655,7 +655,8 @@ so the frame is rebuilt in GTK.
   *Profiles* — local profiles; *Developer* — **Web Inspector** (developer
   extras + Inspect Element everywhere), **Developer Mode on local sites**,
   and diagnostics (WebKitGTK version, default User-Agent, active site's
-  Developer Mode); *Advanced* — proxy (empty follows the desktop's own),
+  Developer Mode); *Advanced* — proxy (empty follows the desktop's own; a
+  space can override it in its Space Settings › Proxy, see below),
   translation endpoint template with `{lang}`/`{q}`, **Settings transfer**
   and **Reset all settings**. Each page has a short description, and the
   page map and searchable entries live in `src/settings_index.c`. **Settings
@@ -700,6 +701,28 @@ so the frame is rebuilt in GTK.
   optional icon, gradient stops, angle and grain are saved in `session.ini`
   (`color=`, `icon=`, `gradient-count=`, `gradient0/1/2=`, `gradient-angle=`,
   `gradient-grain=`).
+- **Per-space proxy** (`src/spaceproxy.c`, Space Settings › **Proxy**): each
+  space chooses **Use browser setting**, **Direct**, or **Custom** with an
+  `http://host:port` or `socks5://host:port` proxy (stored in `session.ini` as
+  `[spaceN] proxy=`, next to the space's `id=`). A space with a route of its
+  own gets its own `WebKitNetworkSession` and with it its own cookies and
+  sign-ins (`<profile data>/spaces/<space-id>/{data,cache}`); every other
+  space keeps sharing the browser-wide session set in Settings › Advanced.
+  An invalid address is refused in the dialog with an inline error and nothing
+  is saved. A stored value that no longer parses fails closed (its route
+  becomes `http://127.0.0.1:1`): the space's tabs are blocked instead of going
+  direct. Changing the route rebinds the space's live tabs to a new view and
+  reloads them (peeks over a tab are closed; a sleeping tab picks its session
+  when it wakes); private tabs use the space's route on their ephemeral
+  session, the side panel follows the active space, and Clear Browsing Data
+  and the site card's Clear Site Data cover each space's own store. Proxy
+  sign-in uses the existing HTTP/Proxy Auth dialog (no credentials in the
+  address; WebKitGTK has no WebRTC, see below, so there is no UDP route to
+  leak). `tests/test_spaceproxy.c` covers parsing and the routing table,
+  `tests/ui_space_proxy_xvfb.sh` drives the real app: Work through proxy A,
+  Home through the browser-wide proxy B, Direct straight to the origin, Space
+  Settings refusing an invalid address, and an unreachable proxy failing
+  closed.
 - **Spaces export/import** (`src/spaces_export.c`, File › Export Spaces… /
   Import Spaces…): a documented JSON file, shaped like the Mac app's Search
   spaces file: `{"format":"search-spaces","version":1,"exported":"<ISO>",
@@ -1487,7 +1510,8 @@ WebKit libraries to the helpers.
 | `src/privacy.c` | Clear-browsing-data time ranges and history clearing |
 | `src/shortcuts.c` | Shortcut table (defaults from the menu), combo parser, conflicts, `shortcuts.ini` |
 | `src/privacy.c` | What a private tab keeps and what it leaves alone (persistence boundaries) |
-| `src/session.c` | Session model: spaces, tabs, pins, pin folders, keep-awake flags, closed tabs, split pane widths, space colour/gradient |
+| `src/session.c` | Session model: spaces, tabs, pins, pin folders, keep-awake flags, closed tabs, split pane widths, space colour/gradient, space id/proxy |
+| `src/spaceproxy.c` | Per-space proxy settings: value parsing/canonical form (`direct`, `http://`, `socks5://`), route choice (browser-wide, direct, custom) and fail-closed fallback for an invalid stored value |
 | `src/tabstate.c` | Tab sleep/keep-awake/unread state machine (idle minutes, loaded-tab limit, title-change counts) |
 | `src/profiles.c` | Profile registry (`profiles.ini`), per-profile config/data paths and keyring namespace |
 | `src/spaces_export.c` | Spaces JSON export/import (`search-spaces` version 1) and its parser |
@@ -1528,7 +1552,7 @@ WebKit libraries to the helpers.
 | `search-mcp` | Stdio MCP server for AI tools (stdlib Python) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), `test_media_js.js` (What's playing watcher: cached media scan and state), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), `test_media_js.js` (What's playing watcher: cached media scan and state), `test_spaceproxy.c` and `ui_space_proxy_xvfb.sh` (per-space proxy parsing/routing; Work/Home/Direct routes, invalid address refused, unreachable proxy fails closed; display `:246`), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
 
 ## Memory and CPU
 
