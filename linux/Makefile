@@ -277,6 +277,12 @@ test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)
 	$(BUILD)/test_http_auth
 	$(BUILD)/test_neterror
 
+test-parity:
+	python3 tests/check_test_parity.py
+
+test-parity-strict:
+	python3 tests/check_test_parity.py --strict
+
 install-desktop: search.bin
 	./install-desktop.sh
 

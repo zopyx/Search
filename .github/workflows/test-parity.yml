@@ -1,0 +1,24 @@
+name: Test parity
+
+on:
+  push:
+    paths:
+      - 'Tests/SearchTests/**'
+      - 'Tests/*.py'
+      - 'linux/tests/**'
+      - '.github/workflows/test-parity.yml'
+  pull_request:
+    paths:
+      - 'Tests/SearchTests/**'
+      - 'Tests/*.py'
+      - 'linux/tests/**'
+      - '.github/workflows/test-parity.yml'
+  workflow_dispatch:
+
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Mac/Linux test parity ledger
+        run: python3 linux/tests/check_test_parity.py
