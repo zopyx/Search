@@ -329,6 +329,7 @@ struct App {
     gboolean pip_preview_failed;
     gint64 pip_last_frame_us;
     char *pip_js;              // data/pip.js
+    char *media_js;            // data/media.js ("What's playing" watcher)
 
     // HTML5 video fullscreen (webkit fullscreen request from the page).
     gboolean video_fullscreen;
@@ -2135,53 +2136,6 @@ static char *build_peek_script(App *app) {
                            alt_ctrl ? "true" : "false", app->peek_js);
 }
 
-// Watches <audio>/<video> elements in the page and reports what is playing
-// (or loaded) to the sidebar's "What's playing" panel. Kept as an inline
-// string so it needs no extra resource file.
-static const char *MEDIA_JS =
-    "(function(){\n"
-    "  if (window.__searchMediaInit) return;\n"
-    "  window.__searchMediaInit = true;\n"
-    "  function send(o){ try { if (window.webkit && window.webkit.messageHandlers &&\n"
-    "      window.webkit.messageHandlers.searchmedia) window.webkit.messageHandlers.searchmedia.postMessage(o); } catch(e){} }\n"
-    "  var last = '';\n"
-    "  function tick(){\n"
-    "    try {\n"
-    "      var els = document.querySelectorAll('audio,video');\n"
-    "      var chosen = null, playing = false;\n"
-    "      for (var i = 0; i < els.length; i++) {\n"
-    "        var m = els[i];\n"
-    "        if (!m.__searchMediaHooked) {\n"
-    "          m.__searchMediaHooked = true;\n"
-    "          ['play','pause','ended','volumechange','loadedmetadata','emptied'].forEach(function(ev){\n"
-    "            m.addEventListener(ev, function(){ setTimeout(tick, 0); }, true);\n"
-    "          });\n"
-    "        }\n"
-    "        var has = !!(m.currentSrc || m.src);\n"
-    "        if (has && !m.paused && !m.ended) { chosen = m; playing = true; break; }\n"
-    "        if (has && !chosen) chosen = m;\n"
-    "      }\n"
-    "      var o;\n"
-    "      if (!chosen) {\n"
-    "        o = {active:false, playing:false, muted:false, title:'', src:''};\n"
-    "      } else {\n"
-    "        var title = chosen.getAttribute('title') || '';\n"
-    "        var md = navigator.mediaSession && navigator.mediaSession.metadata;\n"
-    "        if (md && md.title) title = md.title + (md.artist ? ' \\u2014 ' + md.artist : '');\n"
-    "        if (!title) title = document.title || location.hostname || 'Media';\n"
-    "        o = {active:true, playing:playing, muted:!!chosen.muted,\n"
-    "             title:title, src:chosen.currentSrc || chosen.src || ''};\n"
-    "      }\n"
-    "      var s = JSON.stringify(o);\n"
-    "      if (s !== last) { last = s; send(o); }\n"
-    "    } catch(e) {}\n"
-    "  }\n"
-    "  setInterval(tick, 1000);\n"
-    "  document.addEventListener('DOMContentLoaded', tick);\n"
-    "  window.addEventListener('load', tick);\n"
-    "  setTimeout(tick, 250);\n"
-    "})();\n";
-
 // Reports whether a page holds pointer lock (element.requestPointerLock) so
 // Esc can go to the page first and release the pointer before Search uses it.
 static const char *POINTER_LOCK_JS =
@@ -2239,11 +2193,13 @@ static void install_content_scripts(App *app, Tab *tab) {
         webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view));
     webkit_user_content_manager_remove_all_scripts(manager);
     // Media watcher for the "What's playing" widget.
-    WebKitUserScript *media_script =
-        webkit_user_script_new(MEDIA_JS, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
-                               WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
-    webkit_user_content_manager_add_script(manager, media_script);
-    webkit_user_script_unref(media_script);
+    if (app->media_js != NULL) {
+        WebKitUserScript *media_script =
+            webkit_user_script_new(app->media_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                   WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
+        webkit_user_content_manager_add_script(manager, media_script);
+        webkit_user_script_unref(media_script);
+    }
     if (app->pip_js != NULL) {
         WebKitUserScript *pip_script =
             webkit_user_script_new(app->pip_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
@@ -23073,6 +23029,7 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     app->peek_js = load_script("/app/search/peek.js");
     app->translate_js = load_script("/app/search/translate.js");
     app->pip_js = load_script("/app/search/pip.js");
+    app->media_js = load_script("/app/search/media.js");
 
     GBytes *autofill = g_resources_lookup_data("/app/search/autofill.js", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
     if (autofill) {

@@ -107,11 +107,15 @@ so the frame is rebuilt in GTK.
   `src/settings_index.c` has a catalogue entry).
 - **What's playing**: a small panel at the foot of the sidebar lists tabs
   whose page has an `<audio>`/`<video>` element (or media session metadata).
-  An injected page script reports title, playing and muted state to the GTK
-  side over a `searchmedia` message handler (inline JS in `src/main.c`, no
-  extra resource file); its title activates the tab and its **Play/Pause** and
-  **Mute/Unmute** buttons talk back to the page's media elements over
-  JavaScript. Hidden while the sidebar is folded to icons or hidden.
+  An injected page script (`data/media.js`) reports title, playing and muted
+  state to the GTK side over a `searchmedia` message handler; its title
+  activates the tab and its **Play/Pause** and **Mute/Unmute** buttons talk
+  back to the page's media elements over JavaScript. Hidden while the sidebar
+  is folded to icons or hidden. The script caches the page's media elements
+  and scans the document only after a `MutationObserver` saw media added or
+  removed — the old inline script queried the whole document every second in
+  every tab, about 1.25 % CPU per heavy page (`tests/test_media_js.js`, issue
+  #18).
 - **Picture-in-Picture** (`Ctrl+Shift+P`, View › **Float Video (Picture in
   Picture)**): lifts the active tab's `<video>` (or its `<audio>` when there is
   no video) into a small floating GTK 4 window that stays above other windows
@@ -1462,6 +1466,7 @@ WebKit libraries to the helpers.
 | `src/docview.c` | HTML pages for Markdown preview/editor, text viewer, archive list, errors |
 | `src/pip.c` | Picture-in-Picture helpers: media command JS (locale-safe numbers), RGBA frame decoding, snapshot crop/blank checks, host rules, MPRIS helpers |
 | `data/pip.js` | Page-side active media detection with a cached DOM scan (rescans only on media mutations, issue #15), `searchpip` state/frame bridge, play/pause/mute/seek, YouTube skip-ad and next/previous |
+| `data/media.js` | Page-side "What's playing" watcher with a cached DOM scan (rescans only on media mutations, issue #18), `searchmedia` state bridge and media event hooks |
 | `src/extensions.c` | Lightweight Chrome-style extension loader: manifest JSON parser, registry, match patterns, chrome shim, storage, CRX2/CRX3 containers, native-messaging framing/one-shot |
 | `src/menu.c` | The main menu table: entries, keys, enable/tick rules, `GMenuModel` |
 | `src/address.c` | Typed text → URL or search (`Address.swift`, `Engine.swift`), IDN hosts to punycode |
@@ -1522,7 +1527,55 @@ WebKit libraries to the helpers.
 | `search-mcp` | Stdio MCP server for AI tools (stdlib Python) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), `test_media_js.js` (What's playing watcher: cached media scan and state), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
+
+## Memory and CPU
+
+Measured on the real app under Xvfb with WebKitGTK 2.54.5 for issue #18
+(local probe pages; memory is `VmRSS` of the `WebKitWebProcess` read from
+`/proc`):
+
+- **One web process per tab.** WebKitGTK starts a separate `WebKitWebProcess`
+  for every `WebKitWebView` (inside `bwrap` and an `xdg-dbus-proxy` when the
+  sandbox is on). A blank page costs about 170–200 MB RSS, a page with 300,000
+  elements about 1.0–1.05 GB. This is the engine's cost for the page and
+  matches the upstream report of a 1.7 GB heavy tab; the WebKitGTK defaults
+  already include its memory pressure handler (3 GB base threshold, 30 s
+  polling, conservative/strict/kill levels reported by the UI process'
+  `MemoryPressureMonitor`).
+- **Idle CPU.** A static page with 300,000 elements needs about 0.05 % CPU in
+  a bare WebKitGTK window. With the port's injected scripts it was 1.25 %:
+  the "What's playing" watcher ran `document.querySelectorAll('audio,video')`
+  every second in every tab. `data/media.js` now caches the media elements and
+  rescans only after a `MutationObserver` saw media added or removed (like
+  `data/pip.js`, issue #15); the same page then costs 0.35 % CPU
+  (`tests/test_media_js.js` counts the scans). Only pages with open shadow
+  roots still rescan every 250 ms in `data/pip.js`.
+- **Closed and sleeping tabs.** Closing a tab or putting it to sleep destroys
+  its `WebKitWebView`, but WebKitGTK keeps the empty web process in its
+  `WebProcessCache` for up to 5 minutes (process reuse for the next tab) and
+  does not suspend it on GLib (`platformSuspendProcess()` is `notImplemented`
+  in WebKit, webkit.org/b/280014). Measured: closing a 1.05 GB tab dropped its
+  process to 415 MB within a second and to 244 MB after a minute, still in the
+  cache, and it exited just after the 5-minute lifetime; a blank tab stays
+  near its 190 MB baseline until then. System
+  memory pressure clears the cache (`WebProcessPool::handleMemoryPressureWarning`).
+  WebKitGTK 6.0 has no API to disable or shorten the cache.
+- **Tab sleep is the port's lever.** Inactive tabs are unloaded after the idle
+  time and beyond the loaded-tab limit (Settings › General, default 30
+  minutes / 12 tabs; **Keep Awake** per tab or pinned site). Sleeping drops
+  the page, its DOM and its history (restored on wake); the process stays
+  cached as described above.
+- **No long-running growth.** A page script that replaced a ~24,000-element
+  DOM subtree in place every 400 ms for 75 s (an SPA switching conversations
+  without a page load) kept the web process between 300 and 450 MB with no
+  rising trend. The draft-tracker and swipe-gesture retainers fixed upstream
+  (#2472, #2476) are page scripts the Linux port does not inject (no draft
+  tracker, no edge-swipe gesture).
+- **Show tab memory on hover** (macOS Settings › Tabs › Memory) is not
+  available: WebKitGTK has no public API to map a `WebKitWebView` to its
+  `WebKitWebProcess` (PID or memory), so the port cannot show a per-tab figure
+  reliably.
 
 ## Still to port
 
