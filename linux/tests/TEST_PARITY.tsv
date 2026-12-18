@@ -724,7 +724,7 @@ Tests/itp_interaction.py	python	1		pending	ITP enabled in Linux; user-interactio
 Tests/keep_window_last_tab.py	python	1		pending	Keep-window-when-last-tab-closes setting not ported
 Tests/kept_icons.py	python	1		pending	Persistent icon index (path-only key, history deletion cleanup) not implemented in Linux
 Tests/keyboard.py	python	1		macos-only	macOS Carbon TIS keyboard-layout helper
-Tests/launch_hang_pins.py	python	1		pending	macOS PerfLog/sample launch-hang probe on a 300-tab profile; no Linux performance test
+Tests/launch_hang_pins.py	python	1		pending	macOS PerfLog/sample launch-hang probe on a 300-tab profile; Linux pin-restore blocking covered by ui_many_pins_xvfb.sh (1500 pins/300 folders)
 Tests/launcher.py	python	1		pending	global launcher panel/hotkey not implemented in Linux port
 Tests/link_chooser.py	python	1		pending	single-instance URL forwarding tested in ui_integration_xvfb.sh; space chooser for external links not ported
 Tests/link_menu.py	python	1		pending	link context menu implemented; ui_omnibox_xvfb.sh covers Copy Clean Link only, other items untested

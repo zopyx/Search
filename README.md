@@ -25,11 +25,11 @@ The original **Search for macOS** by Office Commun is available at [searchbrowse
 [![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
 [![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
 [![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
-[![Linux tests: 79 files](https://img.shields.io/badge/Linux_tests-79_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Linux-specific tests: 50](https://img.shields.io/badge/Linux--specific_tests-50-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 80 files](https://img.shields.io/badge/Linux_tests-80_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux-specific tests: 51](https://img.shields.io/badge/Linux--specific_tests-51-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Ported from macOS: 32 test files](https://img.shields.io/badge/Ported_from_macOS-32_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
-[![Tests passing: 79/79](https://img.shields.io/badge/Tests_passing-79%2F79-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![UI tests passing: 28/28](https://img.shields.io/badge/UI_tests_passing-28%2F28-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 80/80](https://img.shields.io/badge/Tests_passing-80%2F80-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![UI tests passing: 29/29](https://img.shields.io/badge/UI_tests_passing-29%2F29-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Parity tracked: 149/986](https://img.shields.io/badge/Parity_tracked-149%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
 [![Coverage: not measured](https://img.shields.io/badge/Coverage-not_measured-9f9f9f)](linux/tests/TEST_OVERVIEW.md)
 <!-- test-badges:end -->
@@ -54,7 +54,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Peek / hover tab previews | ✅ | ✅ | Delayed WebKit snapshot popover on tab rows (pins: tooltip/folder only) |
 | Peek at a link | ✅ panel, nested peeks, stays with tab | 🟡 | Modified click or middle-click opens the link in a `GtkOverlay` panel with a `WebKitWebView`; nested peek stack, Escape/outside click/× closes only the innermost, tab-bound stacks hide/pause/restore with their tab, Keep as Tab; Settings › Keyboard & Mouse › Peek at a link (Off, Shift/Ctrl/Alt-click, Middle-click, Alt+Shift, Alt+Ctrl); Mission Control overview missing |
 | Unread badges, tab offers | ✅ | ✅ | Unread dot/count on background tabs; clicking the tab you are on turns its row (or its tab across the top) into an address field with the offers list under it: matching open tabs and pins first (relevance ranking in `taboffers.c`), then bookmarks/history, commands and a search row; ↑/↓ walk, Return takes the picked row or goes where what was typed points, Ctrl+Return opens it in a new tab behind (Ctrl+Shift+Return in front), Escape cancels, clicking elsewhere keeps what was typed (`test_taboffers.c`, `ui_tab_offers_xvfb.sh`) |
-| Pinned folders / live folders | ✅ | ✅ | Named pin folders, collapsible headers, Keep Awake persisted |
+| Pinned folders / live folders | ✅ | ✅ | Named pin folders, collapsible headers, Keep Awake persisted; session restore adds pins in one pass and rebuilds the pinned box once (1500 pins/300 folders ready with the window, issue #17; `ui_many_pins_xvfb.sh`) |
 | Sidebar layouts / tabs across the top / icons only | ✅ | ✅ | Layout sidebar/top, compact icons-only strip (hover-× on every tile after 0.5 s), configurable buttons; top layout hides sidebar |
 | What's playing | ✅ | ✅ | JS media bridge: Play/Pause/Mute/go to tab in sidebar foot |
 | Bookmarks bar + folders + manager | ✅ | ✅ | Bar (titles/icons), folders, context menus, manager, HTML/INI export/import; ordering via ↑/↓ (no drag) |

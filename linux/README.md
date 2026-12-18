@@ -153,7 +153,10 @@ so the frame is rebuilt in GTK.
   Folder…**, **Remove from Folder**, **Open in Private Tab** and **Unpin
   Site**. Pins in the same folder sit under a collapsible folder header;
   folders and the keep-awake flag persist in the session. Pinned sites are
-  shared by all spaces.
+  shared by all spaces. Restoring a session with many pins is one pass and a
+  single rebuild of the pinned box, not one rebuild per pin (issue #17: 1000
+  pins in 200 folders kept the main thread busy for 13 s after the window
+  appeared before this; `tests/ui_many_pins_xvfb.sh`).
 - **One field**: a new tab shows it in the middle, `Ctrl+L` opens it over the
   page with the current address. Words are a search (engine from Settings,
   Google by default), otherwise the same rules as `Sources/Search/Address.swift`:
@@ -1278,6 +1281,7 @@ make               # ./search.bin, started by ./search
 ./tests/ui_ai_xvfb.sh          # optional Xvfb UI test (AI panel + Settings › AI, mock endpoint, display :60)
 ./tests/ui_site_panel_xvfb.sh  # website side panel with extension page scripts (display :82)
 ./tests/ui_sidebar_xvfb.sh     # sidebar/tabs layout UI test (display :66)
+./tests/ui_many_pins_xvfb.sh   # session restore with 1500 pins/300 folders stays responsive (display :245)
 ./tests/ui_themes_xvfb.sh      # optional Xvfb UI test (new-tab backgrounds/darken, display :65)
 ./tests/ui_pip_xvfb.sh         # Picture-in-Picture, MPRIS and video fullscreen UI test (display :61)
 ./tests/ui_import_export_xvfb.sh # welcome + unified Import UI test (display :58)

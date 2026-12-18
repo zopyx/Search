@@ -3921,31 +3921,38 @@ static void rebuild_pins(App *app) {
     GtkWidget *child;
     while ((child = gtk_widget_get_first_child(app->pins_box)) != NULL)
         gtk_box_remove(GTK_BOX(app->pins_box), child);
-    guint total = 0;
+    // Group the pins by folder in one pass (folder name -> pins), keeping the
+    // order the folders first appear in, so a session with hundreds of pin
+    // folders is rebuilt in O(pins) rather than scanning every pin per folder.
+    GtkWidget *top_flow = NULL;
+    GHashTable *by_folder = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                                  (GDestroyNotify)g_ptr_array_unref);
+    GPtrArray *folders = g_ptr_array_new();
     for (guint i = 0; i < app->pins->len; i++) {
         Pin *pin = g_ptr_array_index(app->pins, i);
-        if (pin->folder == NULL || pin->folder[0] == '\0') total++;
-    }
-    if (total > 0) {
-        GtkWidget *flow = pin_flow_new();
-        for (guint i = 0; i < app->pins->len; i++) {
-            Pin *pin = g_ptr_array_index(app->pins, i);
-            if (pin->folder != NULL && pin->folder[0] != '\0') continue;
-            pin_attach_to_flow(flow, pin->button);
+        if (pin->folder == NULL || pin->folder[0] == '\0') {
+            if (top_flow == NULL) top_flow = pin_flow_new();
+            pin_attach_to_flow(top_flow, pin->button);
+            continue;
         }
-        gtk_box_append(GTK_BOX(app->pins_box), flow);
+        GPtrArray *group = g_hash_table_lookup(by_folder, pin->folder);
+        if (group == NULL) {
+            group = g_ptr_array_new();
+            char *key = g_strdup(pin->folder);
+            g_hash_table_insert(by_folder, key, group);
+            g_ptr_array_add(folders, key);
+        }
+        g_ptr_array_add(group, pin);
     }
-    GHashTable *seen = g_hash_table_new(g_str_hash, g_str_equal);
-    for (guint i = 0; i < app->pins->len; i++) {
-        Pin *pin = g_ptr_array_index(app->pins, i);
-        if (pin->folder == NULL || pin->folder[0] == '\0') continue;
-        if (g_hash_table_contains(seen, pin->folder)) continue;
-        g_hash_table_add(seen, pin->folder);
+    if (top_flow != NULL) gtk_box_append(GTK_BOX(app->pins_box), top_flow);
+    for (guint f = 0; f < folders->len; f++) {
+        const char *folder = g_ptr_array_index(folders, f);
+        GPtrArray *group = g_hash_table_lookup(by_folder, folder);
         gboolean collapsed =
-            GPOINTER_TO_INT(g_hash_table_lookup(app->pin_folders_collapsed, pin->folder)) != 0;
+            GPOINTER_TO_INT(g_hash_table_lookup(app->pin_folders_collapsed, folder)) != 0;
         GtkWidget *header = gtk_button_new_with_label("");
         char *label = g_strdup_printf("%s  %s", collapsed ? "\xe2\x96\xb8" : "\xe2\x96\xbe",
-                                      pin->folder);
+                                      folder);
         gtk_button_set_label(GTK_BUTTON(header), label);
         g_free(label);
         gtk_widget_add_css_class(header, "pin-folder");
@@ -3953,20 +3960,20 @@ static void rebuild_pins(App *app) {
         gtk_widget_set_halign(header, GTK_ALIGN_START);
         PinFolderToggle *ctx = g_new0(PinFolderToggle, 1);
         ctx->app = app;
-        ctx->folder = g_strdup(pin->folder);
+        ctx->folder = g_strdup(folder);
         g_signal_connect_data(header, "clicked", G_CALLBACK(on_pin_folder_toggle), ctx,
                               pin_folder_toggle_free, 0);
         gtk_box_append(GTK_BOX(app->pins_box), header);
         if (collapsed) continue;
         GtkWidget *flow = pin_flow_new();
-        for (guint j = 0; j < app->pins->len; j++) {
-            Pin *p = g_ptr_array_index(app->pins, j);
-            if (g_strcmp0(p->folder, pin->folder) == 0)
-                pin_attach_to_flow(flow, p->button);
+        for (guint j = 0; j < group->len; j++) {
+            Pin *p = g_ptr_array_index(group, j);
+            pin_attach_to_flow(flow, p->button);
         }
         gtk_box_append(GTK_BOX(app->pins_box), flow);
     }
-    g_hash_table_unref(seen);
+    g_ptr_array_unref(folders);
+    g_hash_table_unref(by_folder);
 }
 
 static void on_pin_menu_keep_awake(GtkButton *button, gpointer data) {
@@ -4114,7 +4121,10 @@ static void pin_folder_dialog(App *app, Pin *pin) {
     gtk_widget_grab_focus(ctx->entry);
 }
 
-static void pin_add(App *app, const char *url, const char *title) {
+// Adds a pin. rebuild=FALSE skips the rebuild of the pinned box, for callers
+// adding many pins at once (session restore, spaces import) that rebuild once
+// afterwards instead of rebuilding the whole box per pin.
+static void pin_add_ex(App *app, const char *url, const char *title, gboolean rebuild) {
     if (url == NULL || url[0] == '\0' || pin_contains(app, url)) return;
     Pin *pin = g_new0(Pin, 1);
     pin->app = app;
@@ -4135,8 +4145,12 @@ static void pin_add(App *app, const char *url, const char *title) {
     g_signal_connect(rc, "pressed", G_CALLBACK(on_pin_right_click), pin);
     gtk_widget_add_controller(pin->button, GTK_EVENT_CONTROLLER(rc));
     g_ptr_array_add(app->pins, pin);
-    rebuild_pins(app);
+    if (rebuild) rebuild_pins(app);
     schedule_save(app);
+}
+
+static void pin_add(App *app, const char *url, const char *title) {
+    pin_add_ex(app, url, title, TRUE);
 }
 
 static void pin_remove(App *app, const char *url) {
@@ -15591,7 +15605,7 @@ static gboolean restore_session(App *app) {
     }
     for (guint i = 0; i < session->pins->len; i++) {
         SessionPage *p = g_ptr_array_index(session->pins, i);
-        pin_add(app, p->url, p->title);
+        pin_add_ex(app, p->url, p->title, FALSE);
         Pin *pin = pin_find(app, p->url);
         if (pin != NULL) {
             pin->keep_awake = p->keep_awake;
@@ -21923,8 +21937,9 @@ static char *import_spaces_path(App *app, const char *path) {
     }
     for (guint i = 0; i < imported->pins->len; i++) {
         SessionPage *p = g_ptr_array_index(imported->pins, i);
-        if (!pin_contains(app, p->url)) pin_add(app, p->url, p->title);
+        if (!pin_contains(app, p->url)) pin_add_ex(app, p->url, p->title, FALSE);
     }
+    rebuild_pins(app);
     rebuild_sidebar(app);
     schedule_save(app);
     if (first_new != NULL) switch_space(app, first_new);
