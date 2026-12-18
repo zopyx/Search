@@ -1861,6 +1861,153 @@ static void on_row_right_click(GtkGestureClick *gesture, int n_press, double x, 
     gtk_popover_popup(GTK_POPOVER(pop));
 }
 
+// The column menu: a right-click on the sidebar where no tab, pin, group or
+// space chip answers it, as in the Mac app's ColumnMenu. Those keep their
+// own menus; the empty column, buttons and gaps get New Tab, Reopen Closed
+// Tab, Paste and Go (for a URL on the clipboard), Hide Sidebar and Sidebar
+// Settings….
+static char *column_paste_url(const char *raw) {
+    if (raw == NULL) return NULL;
+    char *text = g_strstrip(g_strdup(raw));
+    char *url = NULL;
+    if (text[0] != '\0' && strlen(text) < 4096 && strpbrk(text, " \t\r\n") == NULL) {
+        char *candidate = NULL;
+        if (g_str_has_prefix(text, "http://") || g_str_has_prefix(text, "https://")) {
+            candidate = g_strdup(text);
+        } else if (strchr(text, '.') != NULL && text[0] != '.' &&
+                   text[strlen(text) - 1] != '.') {
+            candidate = g_strdup_printf("https://%s", text);
+        }
+        if (candidate != NULL) {
+            GUri *uri = g_uri_parse(candidate, G_URI_FLAGS_NONE, NULL);
+            if (uri != NULL) {
+                const char *host = g_uri_get_host(uri);
+                if (host != NULL && host[0] != '\0' && strchr(host, '.') != NULL)
+                    url = g_strdup(candidate);
+                g_uri_unref(uri);
+            }
+            g_free(candidate);
+        }
+    }
+    g_free(text);
+    return url;
+}
+
+static void on_column_menu_new_tab(GtkButton *button, gpointer data) {
+    popdown_from(GTK_WIDGET(button));
+    app_open_tab(data, NULL);
+}
+
+static void on_column_menu_reopen(GtkButton *button, gpointer data) {
+    popdown_from(GTK_WIDGET(button));
+    reopen_closed_tab(data);
+}
+
+static void on_column_menu_paste(GtkButton *button, gpointer data) {
+    (void)data;
+    char *url = g_object_get_data(G_OBJECT(button), "column-paste-url");
+    popdown_from(GTK_WIDGET(button));
+    App *app = g_object_get_data(G_OBJECT(button), "column-app");
+    if (url != NULL && app != NULL) app_open_tab(app, url);
+}
+
+static void on_column_menu_hide(GtkButton *button, gpointer data) {
+    popdown_from(GTK_WIDGET(button));
+    menu_perform(data, "hide-sidebar", NULL);
+}
+
+static void on_column_menu_settings(GtkButton *button, gpointer data) {
+    popdown_from(GTK_WIDGET(button));
+    open_settings_on(data, "tabs");
+}
+
+static GtkWidget *column_menu_button(const char *label, App *app, GCallback cb) {
+    GtkWidget *button = gtk_button_new_with_label(label);
+    gtk_widget_set_focusable(button, TRUE);
+    g_signal_connect(button, "clicked", cb, app);
+    return button;
+}
+
+static void column_menu_show(App *app, double x, double y, char *paste_url) {
+    GtkWidget *pop = gtk_popover_new();
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(box, "popover-box");
+    gtk_box_append(GTK_BOX(box), column_menu_button("New Tab", app,
+                                                     G_CALLBACK(on_column_menu_new_tab)));
+    GtkWidget *reopen = column_menu_button("Reopen Closed Tab", app,
+                                            G_CALLBACK(on_column_menu_reopen));
+    gtk_widget_set_sensitive(reopen, app->closed != NULL && app->closed->len > 0);
+    gtk_box_append(GTK_BOX(box), reopen);
+    if (paste_url != NULL) {
+        gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+        GtkWidget *paste = column_menu_button("Paste and Go", app,
+                                               G_CALLBACK(on_column_menu_paste));
+        g_object_set_data_full(G_OBJECT(paste), "column-paste-url", paste_url, g_free);
+        g_object_set_data(G_OBJECT(paste), "column-app", app);
+        paste_url = NULL;
+        gtk_box_append(GTK_BOX(box), paste);
+    }
+    gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    gtk_box_append(GTK_BOX(box), column_menu_button("Hide Sidebar", app,
+                                                     G_CALLBACK(on_column_menu_hide)));
+    gtk_box_append(GTK_BOX(box), column_menu_button("Sidebar Settings\xe2\x80\xa6", app,
+                                                     G_CALLBACK(on_column_menu_settings)));
+    g_free(paste_url);
+    gtk_popover_set_child(GTK_POPOVER(pop), box);
+    g_signal_connect(pop, "closed", G_CALLBACK(on_menu_closed), NULL);
+    gtk_widget_set_parent(pop, app->sidebar);
+    GdkRectangle at = {(int)x, (int)y, 1, 1};
+    gtk_popover_set_pointing_to(GTK_POPOVER(pop), &at);
+    gtk_popover_popup(GTK_POPOVER(pop));
+}
+
+typedef struct {
+    App *app;
+    double x;
+    double y;
+} ColumnMenuClick;
+
+static void column_menu_clipboard_text(GObject *source, GAsyncResult *result, gpointer data) {
+    ColumnMenuClick *click = data;
+    char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), result, NULL);
+    char *url = column_paste_url(text);
+    g_free(text);
+    column_menu_show(click->app, click->x, click->y, url);
+    g_free(click);
+}
+
+static gboolean sidebar_child_has_own_menu(App *app, double x, double y) {
+    GtkWidget *hit = gtk_widget_pick(app->sidebar, (int)x, (int)y, GTK_PICK_DEFAULT);
+    for (GtkWidget *w = hit; w != NULL && w != app->sidebar; w = gtk_widget_get_parent(w)) {
+        if (gtk_widget_has_css_class(w, "tab-row") ||
+            gtk_widget_has_css_class(w, "pin") ||
+            gtk_widget_has_css_class(w, "pin-folder") ||
+            gtk_widget_has_css_class(w, "tab-group") ||
+            gtk_widget_has_css_class(w, "space-chip"))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static void on_sidebar_right_click(GtkGestureClick *gesture, int n_press, double x, double y,
+                                   gpointer data) {
+    (void)gesture;
+    (void)n_press;
+    App *app = data;
+    if (sidebar_child_has_own_menu(app, x, y)) return;
+    ColumnMenuClick *click = g_new0(ColumnMenuClick, 1);
+    click->app = app;
+    click->x = x;
+    click->y = y;
+    GdkClipboard *clipboard = gtk_widget_get_clipboard(app->sidebar);
+    if (clipboard != NULL) {
+        gdk_clipboard_read_text_async(clipboard, NULL, column_menu_clipboard_text, click);
+    } else {
+        column_menu_show(app, x, y, NULL);
+        g_free(click);
+    }
+}
+
 // The page scripts every tab carries: the login-form watcher and the link
 // peek, whose modifier comes from Settings › Keyboard & Mouse. Added again
 // when the peek choice changes.
@@ -21605,6 +21752,12 @@ static void app_build_window(App *app, gboolean restore) {
     app->sidebar = sidebar;
     gtk_widget_add_css_class(sidebar, "sidebar");
     gtk_widget_set_size_request(sidebar, SIDEBAR_WIDTH, -1);
+    {
+        GtkGesture *sidebar_rc = gtk_gesture_click_new();
+        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(sidebar_rc), GDK_BUTTON_SECONDARY);
+        g_signal_connect(sidebar_rc, "pressed", G_CALLBACK(on_sidebar_right_click), app);
+        gtk_widget_add_controller(sidebar, GTK_EVENT_CONTROLLER(sidebar_rc));
+    }
 
     app->spaces_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     gtk_widget_add_css_class(app->spaces_box, "spaces");
