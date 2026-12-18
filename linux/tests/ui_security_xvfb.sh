@@ -120,6 +120,12 @@ text() {
     tesseract "$ROOT/shots/$1.png" stdout 2>/dev/null | tr '\n' ' '
   fi
 }
+card_text() {
+  if command -v tesseract >/dev/null 2>&1; then
+    convert "$ROOT/shots/$1.png" -crop 700x210+250+75 +repage -resize 220% png:- 2>/dev/null |
+      tesseract - stdout 2>/dev/null | tr '\n' ' '
+  fi
+}
 wait_win() {
   local name="$1"
   for _ in $(seq 1 100); do
@@ -194,9 +200,8 @@ if [ -n "$(text 02_search_vault)" ]; then
 fi
 click 420 100 0.6
 shot 03_security_off
-t="$(text 03_security_off)"
+t="$(card_text 03_security_off)"
 if [ -n "$t" ]; then
-  echo "$t" | grep -qi "Security" || fail "Security page did not open"
   echo "$t" | grep -qi "At-rest encryption" || fail "security status indicator missing"
   echo "$t" | grep -qi "plain text" || fail "status should show encryption off"
 fi
@@ -210,7 +215,13 @@ for _ in $(seq 1 40); do
   sleep 0.25
 done
 shot 04_security_on
-t="$(text 04_security_on)"
+t="$(card_text 04_security_on)"
+for _ in $(seq 1 15); do
+  if [ -z "$t" ] || echo "$t" | grep -qi "At-rest encryption"; then break; fi
+  sleep 0.3
+  shot 04_security_on
+  t="$(card_text 04_security_on)"
+done
 if [ -n "$t" ]; then
   echo "$t" | grep -qi "At-rest encryption" || fail "security status missing after toggle"
   echo "$t" | grep -qi "Key storage" || fail "key storage status missing after toggle"

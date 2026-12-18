@@ -55,6 +55,8 @@ char *internal_page(const char *name, const PageLink *links, guint count) {
                     "li { padding: 8px 0; border-bottom: 1px solid; }"
                     "a { text-decoration: none; display: block; }"
                     "a:hover { text-decoration: underline; }"
+                    ".author { margin: 0 0 12px; }"
+                    ".author a { display: inline; }"
                     ".title { font-size: 14px; }"
                     ".url { font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }"
                     ".empty { opacity: .6; }"
@@ -69,6 +71,12 @@ char *internal_page(const char *name, const PageLink *links, guint count) {
                                "<p class=\"version\">Version %s</p>"
                                "<p><a href=\"%s\">Releases on GitHub</a></p>",
                                SEARCH_LINUX_VERSION, UPDATER_RELEASES_URL);
+        g_string_append(html,
+                        "<p class=\"author\"><strong>Andreas Jung</strong><br>"
+                        "<a href=\"mailto:andreas@andreas-jung.com\">andreas@andreas-jung.com</a> · "
+                        "<a href=\"https://www.andreas-jung.com\">www.andreas-jung.com</a></p>"
+                        "<p class=\"url\">The Search Linux version has been accomplished with human "
+                        "assistance by AI.</p>");
         g_string_append(html,
                         "<p class=\"url\">Updates are checked from GitHub Releases and only downloaded "
                         "when you ask; nothing is installed silently. The tarball download is verified "

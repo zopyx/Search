@@ -330,6 +330,39 @@ int main(void) {
         g_object_unref(top);
     }
 
+    // The standard menu bar: top-level submenus only, Settings and Quit in File.
+    GMenuModel *bar = menu_build_bar_model();
+    EXPECT(bar != NULL && g_menu_model_get_n_items(bar) == 8, "bar has eight top-level menus");
+    if (bar != NULL) {
+        static const char *bar_titles[] = {"File", "Edit", "View", "Tabs",
+                                           "Bookmarks", "History", "Window", "Help"};
+        for (guint i = 0; i < 8; i++) {
+            char *lbl = NULL;
+            g_menu_model_get_item_attribute(bar, i, G_MENU_ATTRIBUTE_LABEL, "s", &lbl);
+            EXPECT(g_strcmp0(lbl, bar_titles[i]) == 0, "bar menu title");
+            g_free(lbl);
+            GMenuModel *sub = g_menu_model_get_item_link(bar, i, G_MENU_LINK_SUBMENU);
+            EXPECT(sub != NULL, "bar menu has a submenu");
+            if (sub) g_object_unref(sub);
+        }
+        GArray *bar_flat = g_array_new(FALSE, TRUE, sizeof(Flat));
+        flat_add(bar, bar_flat);
+        gboolean bar_settings = FALSE, bar_quit = FALSE;
+        for (guint i = 0; i < bar_flat->len; i++) {
+            Flat *f = &g_array_index(bar_flat, Flat, i);
+            if (g_strcmp0(f->action, "win.settings") == 0) bar_settings = TRUE;
+            if (g_strcmp0(f->action, "win.quit") == 0) bar_quit = TRUE;
+        }
+        EXPECT(bar_settings && bar_quit, "bar exposes Settings and Quit");
+        for (guint i = 0; i < bar_flat->len; i++) {
+            Flat *f = &g_array_index(bar_flat, Flat, i);
+            g_free(f->label);
+            g_free(f->action);
+        }
+        g_array_free(bar_flat, TRUE);
+        g_object_unref(bar);
+    }
+
     // Flatten the whole model (sections and submenus included) into the entries GTK shows.
     GArray *flat = g_array_new(FALSE, TRUE, sizeof(Flat));
     flat_add(model, flat);

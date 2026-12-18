@@ -90,6 +90,10 @@ gboolean menu_item_checked(const MenuItem *item, const MenuContext *ctx);
 // The GMenuModel for the hamburger button. Actions are "win.<action>".
 GMenuModel *menu_build_model(void);
 
+// The GMenuModel for the standard menu bar (top-level submenus only;
+// Settings and Quit are in File).
+GMenuModel *menu_build_bar_model(void);
+
 // Label of a top-level menu ("File", ...); NULL for submenus and sections.
 const char *menu_section_title(MenuSection section);
 

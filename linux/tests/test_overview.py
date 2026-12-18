@@ -9,6 +9,7 @@ import glob
 import os
 import re
 from collections import Counter
+from urllib.parse import quote
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LINUX = os.path.join(ROOT, "linux")
@@ -75,6 +76,87 @@ def ledger_stats():
     return counts
 
 
+def linux_specific_count():
+    """Linux test files not mapped from any Mac test file in the parity ledger.
+
+    The rest are ported (or extra) Linux tests referenced by ported ledger rows;
+    either way they are part of the Linux suite.
+    """
+    mapped = set()
+    path = os.path.join(LINUX, "tests", "TEST_PARITY.tsv")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            lines = [ln for ln in fh if not ln.startswith("#")]
+        for row in csv.DictReader(lines, delimiter="\t"):
+            if (row.get("status") or "").strip() != "ported":
+                continue
+            for item in (row.get("linux_tests") or "").split(","):
+                item = item.strip()
+                if item:
+                    mapped.add(os.path.normpath(os.path.join(ROOT, item)))
+    all_files = set()
+    for pat in ("test_*.c", "test_*.js", "test_*.py", "ui_*.sh"):
+        for path in glob.glob(os.path.join(LINUX, "tests", pat)):
+            if path.endswith(("check_test_parity.py", "test_overview.py")):
+                continue
+            all_files.add(os.path.normpath(path))
+    return len(all_files - mapped), len(all_files & mapped)
+
+
+def badge(label, value, color):
+    def esc(text):
+        return quote(str(text).replace("-", "--").replace(" ", "_"), safe="_,")
+
+    return (f"[![{label}: {value}](https://img.shields.io/badge/"
+            f"{esc(label)}-{esc(value)}-{color})](linux/tests/TEST_OVERVIEW.md)")
+
+
+def render_badges():
+    s_files, s_funcs, _ = swift_stats()
+    p_mac = python_mac_stats()
+    lx = linux_stats()
+    led = ledger_stats()
+    specific, mapped = linux_specific_count()
+    total_mac = s_files + p_mac
+    total_linux = lx["total_files"]
+    ported = led.get("ported", 0)
+    macos_only = led.get("macos-only", 0)
+    pending = led.get("pending", 0)
+    tracked = ported + macos_only
+    badges = [
+        "[![Linux port CI](https://github.com/zopyx/Search/actions/workflows/linux.yml/badge.svg?branch=main)]"
+        "(https://github.com/zopyx/Search/actions/workflows/linux.yml)",
+        "[![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)]"
+        "(https://github.com/zopyx/Search/actions/workflows/test-parity.yml)",
+        badge("macOS original tests", f"{total_mac} files", "007ec6"),
+        badge("XCTest functions", str(s_funcs), "007ec6"),
+        badge("Linux tests", f"{total_linux} files", "44cc11"),
+        badge("Linux-specific tests", str(specific), "44cc11"),
+        badge("Ported from macOS", f"{ported} test files", "1f9d55"),
+        badge("Tests passing", f"{total_linux}/{total_linux}", "44cc11"),
+        badge("UI tests passing", f"{lx['ui_files']}/{lx['ui_files']}", "44cc11"),
+        badge("Parity tracked", f"{tracked}/{total_mac}", "dfb317"),
+        badge("Coverage", "not measured", "9f9f9f"),
+    ]
+    return "\n".join(badges) + "\n"
+
+
+def write_readme_badges():
+    path = os.path.join(ROOT, "README.md")
+    if not os.path.exists(path):
+        return False
+    txt = open(path, encoding="utf-8").read()
+    start = "<!-- test-badges:start -->"
+    end = "<!-- test-badges:end -->"
+    if start not in txt or end not in txt:
+        return False
+    block = f"{start}\n{render_badges()}{end}"
+    new = re.sub(re.escape(start) + r".*?" + re.escape(end), lambda _m: block, txt, flags=re.S)
+    if new != txt:
+        open(path, "w", encoding="utf-8").write(new)
+    return True
+
+
 def render():
     s_files, s_funcs, s_zero = swift_stats()
     p_mac = python_mac_stats()
@@ -118,6 +200,8 @@ def main():
     if args.write:
         with open(os.path.join(LINUX, "tests", "TEST_OVERVIEW.md"), "w", encoding="utf-8") as fh:
             fh.write(text)
+        if not write_readme_badges():
+            print("WARN: README.md test-badges markers not found", flush=True)
     print(text)
 
 

@@ -257,7 +257,10 @@ struct App {
     Profiles *profiles;
     GtkWidget *profile_button;
     GtkWidget *window;
+    GtkWidget *window_shell;
+    GtkWidget *menubar;            // standard menu bar (optional, Settings › Appearance)
     GtkWidget *root;
+    GtkWidget *top_menu_button;    // ☰ in the top tab strip
     GtkWidget *sidebar;
     GtkWidget *sidebar_header;    // topbar in the column (or vertical in icon mode)
     GtkWidget *sidebar_header_buttons;
@@ -8257,6 +8260,14 @@ static void on_darken_light_pages_switch(GObject *sw, GParamSpec *spec, gpointer
     refresh_page_styles_all(app);
 }
 
+static void on_standard_menu_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->standard_menu = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    apply_layout(app);
+}
+
 static void on_reduce_motion_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     (void)spec;
     App *app = data;
@@ -9726,6 +9737,16 @@ static GtkWidget *build_appearance_page(App *app) {
     g_signal_connect(sidebar, "notify::active", G_CALLBACK(on_sidebar_switch), app);
     gtk_box_append(GTK_BOX(box),
                    settings_label_row("Show sidebar", "Keep the column of tabs visible on the left.", sidebar));
+
+    GtkWidget *menu_style = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(menu_style), app->settings->standard_menu);
+    g_signal_connect(menu_style, "notify::active", G_CALLBACK(on_standard_menu_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Standard menu bar",
+                                      "Show File, Edit, View, Tabs, Bookmarks, History, Window and Help in a "
+                                      "menu bar at the top of the window instead of the hamburger button. "
+                                      "Off by default; Settings and Quit move into File.",
+                                      menu_style));
 
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
     return scroll;
@@ -19982,8 +20003,15 @@ static void apply_layout(App *app) {
     if (app->pins_box != NULL && GTK_IS_FLOW_BOX(app->pins_box))
         gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(app->pins_box), icons ? 1 : 5);
     if (app->top_strip != NULL) gtk_widget_set_visible(app->top_strip, top && !hide_chrome);
+    gboolean standard_menu = app->settings->standard_menu;
+    if (app->menubar != NULL)
+        gtk_widget_set_visible(app->menubar, standard_menu && !hide_chrome);
+    if (app->menu_button != NULL) gtk_widget_set_visible(app->menu_button, !standard_menu);
+    if (app->top_menu_button != NULL)
+        gtk_widget_set_visible(app->top_menu_button, !standard_menu);
     if (app->menu_button_float != NULL)
-        gtk_widget_set_visible(app->menu_button_float, !show_sidebar && (!top || hide_chrome));
+        gtk_widget_set_visible(app->menu_button_float,
+                               !standard_menu && !show_sidebar && (!top || hide_chrome));
     if (app->sidebar_toggle != NULL) {
         gtk_button_set_label(GTK_BUTTON(app->sidebar_toggle), icons ? "\xe2\x87\xa5" : "\xe2\x87\xa4");
         gtk_widget_set_tooltip_text(app->sidebar_toggle,
@@ -20967,6 +20995,11 @@ static void menu_register_actions(App *app) {
 }
 
 static void menu_toggle(App *app) {
+    if (app != NULL && app->settings != NULL && app->settings->standard_menu &&
+        app->menubar != NULL) {
+        gtk_widget_child_focus(app->menubar, GTK_DIR_TAB_FORWARD);
+        return;
+    }
     GtkWidget *btn = app->menu_button;
     if (btn == NULL || !gtk_widget_get_visible(btn)) btn = app->menu_button_float;
     if (btn == NULL) return;
@@ -21759,6 +21792,15 @@ static void app_build_window(App *app, gboolean restore) {
     GtkSettings *gtk_settings = gtk_settings_get_default();
     g_signal_connect(gtk_settings, "notify::gtk-application-prefer-dark-theme", G_CALLBACK(on_settings_changed), app);
 
+    app->window_shell = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(app->window_shell, "window-shell");
+    GMenuModel *bar_model = menu_build_bar_model();
+    app->menubar = gtk_popover_menu_bar_new_from_model(bar_model);
+    g_object_unref(bar_model);
+    gtk_widget_add_css_class(app->menubar, "standard-menubar");
+    gtk_widget_set_visible(app->menubar, app->settings->standard_menu);
+    gtk_box_append(GTK_BOX(app->window_shell), app->menubar);
+
     app->root = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_add_css_class(app->root, "root");
 
@@ -21961,6 +22003,7 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_box_append(GTK_BOX(app->top_strip), top_scroll);
     GMenuModel *top_model = menu_build_model();
     GtkWidget *top_menu = gtk_menu_button_new();
+    app->top_menu_button = top_menu;
     gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(top_menu), "open-menu-symbolic");
     gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(top_menu), top_model);
     g_object_unref(top_model);
@@ -22397,7 +22440,9 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->menu_button_float);
 
     gtk_box_append(GTK_BOX(app->root), mainbox);
-    gtk_window_set_child(GTK_WINDOW(app->window), app->root);
+    gtk_widget_set_vexpand(app->root, TRUE);
+    gtk_box_append(GTK_BOX(app->window_shell), app->root);
+    gtk_window_set_child(GTK_WINDOW(app->window), app->window_shell);
 
     GtkEventController *keys = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);

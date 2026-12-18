@@ -97,6 +97,7 @@ typedef struct {
     char *newtab_mural;    // preset id
     char *newtab_image;    // cached path, empty for none
     gboolean darken_light_pages; // CSS filter on pages that stay light
+    gboolean standard_menu;      // standard menu bar instead of the hamburger button (off)
     char *proxy; // "http://host:port", empty for the system's own
     // Downloads (Settings › Downloads, and the downloads panel).
     gboolean warn_download_duplicates; // ask before downloading an address again (on)

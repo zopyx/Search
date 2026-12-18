@@ -1,23 +1,40 @@
-# Search
+# Search for Linux
 
-A small, fast, quiet web browser for the Mac, by [Office Commun](https://officecommun.com).
+**Search for Linux** is an AI-based port of the macOS browser [Search](https://github.com/driceroland/Search) by [Office Commun](https://officecommun.com) — a small, fast, quiet web browser with its tabs down the left and a page taking the rest of the window.
+
+The Linux port has been accomplished with human assistance by AI by [Andreas Jung](https://www.andreas-jung.com) · [andreas@andreas-jung.com](mailto:andreas@andreas-jung.com). It is written in C against **GTK 4** and **WebKitGTK 6.0** (the same WebKit engine, built locally with video and audio); the code lives in [`linux/`](linux/).
 
 ![Search, with its tabs down the left and a page taking the rest of the window](.github/screenshot.png)
 
-**[Download for macOS →](https://searchbrowser.app)** · macOS 14 or later · free · 10–11 MB download
+**[Download for Linux →](https://github.com/zopyx/Search/releases)** · prebuilt x86_64 tarballs (tags `linux-v*`) with SHA-256 checksum · [upstream macOS download](https://searchbrowser.app)
 
-Or with [Homebrew](https://brew.sh): `brew install --cask search-browser`
+### Build and run (Linux)
 
-Installed it from `driceroland/tap/search` before? Nothing to change: both casks install the same signed app, and Search updates itself.
-
-### Linux port (this fork)
-
-This fork also carries a native **Linux port** of Search in [`linux/`](linux/) — written in C against **GTK 4** and **WebKitGTK 6.0** (the same WebKit engine, built locally with video and audio).
-
-- **Download:** prebuilt x86_64 tarballs are published under [Releases](https://github.com/zopyx/Search/releases) (tags `linux-v*`), with a SHA-256 checksum.
 - **Requirements (Ubuntu 24.04+ or a distribution with WebKitGTK 6.0):** `libgtk-4-dev`, `libwebkitgtk-6.0-dev` (runtime: `libwebkitgtk-6.0-4`), `libsecret-1-dev`, GStreamer plugins for video/audio.
-- **Build:** `make -C linux` and run `./linux/search`; tests: `make -C linux test`. See [`linux/README.md`](linux/README.md) for the full feature list, shortcuts, configuration paths, and how to build WebKitGTK 2.54.5 from source.
+- **Build:** `make -C linux` and run `./linux/search`; tests: `make -C linux test` or the full quality gate `make -C linux test-all`. See [`linux/README.md`](linux/README.md) for the full feature list, shortcuts, configuration paths, and how to build WebKitGTK 2.54.5 from source.
 - **Parity:** browser features are ported progressively (tabs/spaces/pins/split view, bookmarks bar and folders, history/downloads, reader, site card, passwords/autofill, privacy & ad-block lists, live suggestions, DevTools/Inspect Element everywhere, Google page translation, themes, profiles, multiple windows, Markdown/archives, picture-in-picture float window with media keys (MPRIS), HTML5 video fullscreen, …). macOS-only services are not available: iCloud sync, Handoff, Messages verification codes, Apple Passwords/Keychain, Passkeys/WebAuthn (WebKitGTK has no public WebAuthn API), Chrome extensions and the Sparkle/Office Commun auto-updater are still on the to-do list.
+
+### Upstream macOS browser
+
+The original **Search for macOS** by Office Commun is available at [searchbrowser.app](https://searchbrowser.app) (macOS 14 or later, free, 10–11 MB download) or with [Homebrew](https://brew.sh): `brew install --cask search-browser`. Installed it from `driceroland/tap/search` before? Nothing to change: both casks install the same signed app, and Search updates itself.
+
+#### Test suites and parity
+
+<!-- test-badges:start -->
+[![Linux port CI](https://github.com/zopyx/Search/actions/workflows/linux.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/linux.yml)
+[![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
+[![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
+[![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 72 files](https://img.shields.io/badge/Linux_tests-72_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux-specific tests: 46](https://img.shields.io/badge/Linux--specific_tests-46-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Ported from macOS: 30 test files](https://img.shields.io/badge/Ported_from_macOS-30_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 72/72](https://img.shields.io/badge/Tests_passing-72%2F72-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![UI tests passing: 24/24](https://img.shields.io/badge/UI_tests_passing-24%2F24-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Parity tracked: 147/986](https://img.shields.io/badge/Parity_tracked-147%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
+[![Coverage: not measured](https://img.shields.io/badge/Coverage-not_measured-9f9f9f)](linux/tests/TEST_OVERVIEW.md)
+<!-- test-badges:end -->
+
+Badges and counts are generated by `python3 linux/tests/test_overview.py --write`; the full table lives in [`linux/tests/TEST_OVERVIEW.md`](linux/tests/TEST_OVERVIEW.md). Coverage is not instrumented yet (the badge says so); the quality gate is `make -C linux test-all`.
 
 #### Feature parity: macOS vs. Linux
 
@@ -25,7 +42,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 
 | Feature | macOS (Search) | Linux port | Notes |
 |---|---|---|---|
-| Main menu bar (File/Edit/View/Tabs/Bookmarks/History/Window/Help) | ✅ native menu bar | ✅ | `GtkPopoverMenu`/`GMenu`, `☰` button, `F10`/Alt; entries enable/tick from context |
+| Main menu bar (File/Edit/View/Tabs/Bookmarks/History/Window/Help) | ✅ native menu bar | ✅ | `☰` hamburger (default) or standard menu bar (Settings › Appearance › Standard menu bar); `GtkPopoverMenu`/`GtkPopoverMenuBar`/`GMenu`, `F10`; entries enable/tick from context |
 | Keyboard shortcuts + editor | ✅ full macOS key map, Settings editor | ✅ | Mac defaults mapped to Ctrl/Alt, editable in Settings › Keyboard & Mouse › Shortcuts |
 | One-field address bar / omnibox | ✅ history completion, engine suggestions | ✅ | History/books/suggestions completion, IDN, email-typo, fuzzy, clean links, `@keyword`, commands |
 | Tabs, Spaces, pins, session restore | ✅ | ✅ | Lazy restore, spaces, pins, closed tabs, drag reorder, duplicate/mute |

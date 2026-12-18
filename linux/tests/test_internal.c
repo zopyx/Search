@@ -50,6 +50,10 @@ int main(void) {
            strstr(about, "Handoff") != NULL && strstr(about, "Apple Passwords") != NULL,
            "about names Apple-only services");
     EXPECT(strstr(about, "xdg-mime and xdg-settings") != NULL, "about desktop integration note");
+    EXPECT(strstr(about, "Andreas Jung") != NULL, "about author");
+    EXPECT(strstr(about, "andreas@andreas-jung.com") != NULL, "about author email");
+    EXPECT(strstr(about, "www.andreas-jung.com") != NULL, "about author website");
+    EXPECT(strstr(about, "human assistance by AI") != NULL, "about AI assistance note");
     g_free(about);
 
     if (failures) {

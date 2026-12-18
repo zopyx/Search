@@ -374,6 +374,35 @@ static GMenuModel *build_section(MenuSection section) {
     return G_MENU_MODEL(menu);
 }
 
+// The standard menu bar shows the same entries as the hamburger menu, with
+// Settings and Quit moved into File (top-level items cannot live in a
+// GtkPopoverMenuBar, which expects only submenus at the root).
+GMenuModel *menu_build_bar_model(void) {
+    GMenu *root = g_menu_new();
+    for (gsize i = 0; i < G_N_ELEMENTS(top_sections); i++) {
+        MenuSection section = top_sections[i];
+        GMenu *sub = g_menu_new();
+        build_into(sub, section);
+        if (section == MENU_FILE) {
+            GMenu *top = g_menu_new();
+            gsize count = 0;
+            const MenuItem *items = menu_items(&count);
+            for (gsize j = 0; j < count; j++) {
+                const MenuItem *item = &items[j];
+                if (item->section != MENU_TOP || item->action == NULL) continue;
+                char *detailed = g_strdup_printf("win.%s", item->action);
+                g_menu_append(top, item->label, detailed);
+                g_free(detailed);
+            }
+            g_menu_append_section(sub, NULL, G_MENU_MODEL(top));
+            g_object_unref(top);
+        }
+        g_menu_append_submenu(root, menu_section_title(section), G_MENU_MODEL(sub));
+        g_object_unref(sub);
+    }
+    return G_MENU_MODEL(root);
+}
+
 GMenuModel *menu_build_model(void) {
     GMenu *root = g_menu_new();
     for (gsize i = 0; i < G_N_ELEMENTS(top_sections); i++) {

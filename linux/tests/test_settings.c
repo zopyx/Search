@@ -50,6 +50,7 @@ int main(void) {
     EXPECT(g_strcmp0(s->newtab_mural, "stars") == 0, "default newtab mural");
     EXPECT(s->newtab_image != NULL && s->newtab_image[0] == '\0', "no new tab image by default");
     EXPECT(s->darken_light_pages == FALSE, "darken light pages off by default");
+    EXPECT(s->standard_menu == FALSE, "standard menu bar off by default");
     EXPECT(s->warn_download_duplicates == TRUE, "duplicate download warning on by default");
     EXPECT(s->ask_where_to_save == FALSE, "ask where to save off by default");
     EXPECT(s->remember_download_folder == FALSE, "remember last folder off by default");
@@ -114,6 +115,7 @@ int main(void) {
     g_free(s->newtab_image);
     s->newtab_image = g_strdup("/home/someone/.config/search-linux/backgrounds/bg.png");
     s->darken_light_pages = TRUE;
+    s->standard_menu = TRUE;
     s->warn_download_duplicates = FALSE;
     s->ask_where_to_save = TRUE;
     s->remember_download_folder = TRUE;
@@ -181,6 +183,7 @@ int main(void) {
                      "/home/someone/.config/search-linux/backgrounds/bg.png") == 0,
            "new tab image path saved");
     EXPECT(again->darken_light_pages == TRUE, "darken light pages saved");
+    EXPECT(again->standard_menu == TRUE, "standard menu bar saved");
     EXPECT(again->warn_download_duplicates == FALSE, "duplicate warning saved");
     EXPECT(again->ask_where_to_save == TRUE, "ask where saved");
     EXPECT(again->remember_download_folder == TRUE, "remember folder saved");

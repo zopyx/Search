@@ -335,6 +335,7 @@ static void settings_defaults(Settings *s) {
     g_free(s->newtab_image);
     s->newtab_image = g_strdup("");
     s->darken_light_pages = FALSE;
+    s->standard_menu = FALSE;
     g_free(s->proxy);
     s->proxy = g_strdup("");
     s->warn_download_duplicates = TRUE;
@@ -494,6 +495,7 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
     s->translate_enabled = read_bool(file, "translate-enabled", s->translate_enabled);
     s->ai_enabled = read_bool(file, "ai-enabled", s->ai_enabled);
     s->darken_light_pages = read_bool(file, "darken-light-pages", s->darken_light_pages);
+    s->standard_menu = read_bool(file, "standard-menu", s->standard_menu);
     s->reduce_motion = read_bool(file, "reduce-motion", s->reduce_motion);
     s->glass = read_bool(file, "glass", s->glass);
     s->tab_sleep_enabled = read_bool(file, "tab-sleep-enabled", s->tab_sleep_enabled);
@@ -564,6 +566,7 @@ static void settings_fill_file(const Settings *s, GKeyFile *file) {
                           s->newtab_mural ? s->newtab_mural : "stars");
     g_key_file_set_string(file, "general", "newtab-image", s->newtab_image ? s->newtab_image : "");
     g_key_file_set_boolean(file, "general", "darken-light-pages", s->darken_light_pages);
+    g_key_file_set_boolean(file, "general", "standard-menu", s->standard_menu);
     g_key_file_set_string(file, "general", "proxy", s->proxy ? s->proxy : "");
     g_key_file_set_boolean(file, "general", "block-ads", s->block_ads);
     g_key_file_set_boolean(file, "general", "restore-session", s->restore_session);
