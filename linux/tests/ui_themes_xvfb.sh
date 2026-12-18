@@ -183,7 +183,10 @@ sleep 1.0
 SET_WID="$(wait_window '^Settings$')"
 geometry_of "$SET_WID"
 SET_X="$X"; SET_Y="$Y"
-Xdo mousemove $((SET_X + 208)) $((SET_Y + 27)) click 1
+Xdo mousemove $((SET_X + 120)) $((SET_Y + 29)) click 1
+Xdo type --delay 30 'appearance'
+sleep 0.6
+Xdo mousemove $((SET_X + 420)) $((SET_Y + 100)) click 1
 sleep 0.8
 screenshot settings-appearance.png
 ocr_contains settings-appearance.png Appearance
@@ -193,13 +196,13 @@ ocr_contains settings-appearance.png Murals
 ocr_contains settings-appearance.png "Darken pages"
 
 # 2. Colour swatch (navy) and mural preset (Dunes) update and persist.
-Xdo mousemove $((SET_X + 65)) $((SET_Y + 327)) click 1
+Xdo mousemove $((SET_X + 309)) $((SET_Y + 341)) click 1
 sleep 0.6
 grep -q '^newtab-background=color$' "$WORK/config/search-linux/settings.ini" ||
     { echo "FAIL: colour swatch did not set background=color" >&2; exit 1; }
 grep -q '^newtab-color=#1e3a5f$' "$WORK/config/search-linux/settings.ini" ||
     { echo "FAIL: colour swatch did not save #1e3a5f" >&2; exit 1; }
-Xdo mousemove $((SET_X + 111)) $((SET_Y + 512)) click 1
+Xdo mousemove $((SET_X + 322)) $((SET_Y + 529)) click 1
 sleep 0.6
 grep -q '^newtab-background=mural$' "$WORK/config/search-linux/settings.ini" ||
     { echo "FAIL: mural preset did not set background=mural" >&2; exit 1; }
@@ -207,7 +210,7 @@ grep -q '^newtab-mural=dunes$' "$WORK/config/search-linux/settings.ini" ||
     { echo "FAIL: mural preset did not save dunes" >&2; exit 1; }
 
 # 3. Local image picker copies the PNG into the profile and persists the path.
-Xdo mousemove $((SET_X + 85)) $((SET_Y + 603)) click 1
+Xdo mousemove $((SET_X + 321)) $((SET_Y + 619)) click 1
 sleep 1.2
 DLG_WID="$(wait_window '^Choose New Tab Background$')"
 geometry_of "$DLG_WID"
@@ -231,8 +234,12 @@ grep -q "^newtab-image=$CACHED$" "$WORK/config/search-linux/settings.ini" ||
     { echo "FAIL: newtab-image path not saved" >&2; exit 1; }
 screenshot settings-image-selected.png
 
-# 4. Darken switch persists.
-Xdo mousemove $((SET_X + 40)) $((SET_Y + 705)) click 1
+# 4. Darken switch persists (scroll the Appearance page down to the row).
+Xdo mousemove $((SET_X + 800)) $((SET_Y + 400))
+for _ in $(seq 1 6); do Xdo click 5; sleep 0.05; done
+sleep 0.5
+screenshot settings-darken-scrolled.png
+Xdo mousemove $((SET_X + 280)) $((SET_Y + 285)) click 1
 sleep 0.6
 grep -q '^darken-light-pages=true$' "$WORK/config/search-linux/settings.ini" ||
     { echo "FAIL: darken switch did not save true" >&2; exit 1; }

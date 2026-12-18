@@ -283,6 +283,15 @@ test-parity:
 test-parity-strict:
 	python3 tests/check_test_parity.py --strict
 
+test-overview:
+	python3 tests/test_overview.py
+
+test-overview-write:
+	python3 tests/test_overview.py --write
+
+test-all:
+	bash tests/run_all_tests.sh
+
 install-desktop: search.bin
 	./install-desktop.sh
 

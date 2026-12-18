@@ -186,10 +186,12 @@ shot "01_page"
 "$XDO" key ctrl+comma
 wait_win '^Settings$' >/dev/null || fail "Settings dialog did not open"
 sleep 0.5
-click 1010 22 0.5
+"$XDO" type --delay 30 'autofill'
+sleep 0.6
+click 420 100 0.7
 shot "02_autofill_empty"
 
-click 1128 176 0.5
+click 866 204 0.5
 wait_win '^Add Address$' >/dev/null || fail "Add Address dialog did not open"
 "$XDO" type --delay 10 'Alice Example'
 "$XDO" key Tab; "$XDO" type --delay 10 'alice@example.com'
@@ -207,8 +209,8 @@ keyring_has address 'email=alice@example.com' || fail "saved address email missi
 shot "04_address_saved"
 wait_toast_gone
 
-# ── edit the address (email) ───────────────────────────────────────────────
-click 1108 273 0.5
+# ── edit the address (email) ────────────────────────────────────────────────
+click 850 322 0.5
 wait_win '^Edit Address$' >/dev/null || fail "Edit Address dialog did not open"
 "$XDO" key Tab
 "$XDO" key ctrl+a
@@ -225,7 +227,7 @@ shot "06_address_edited"
 wait_toast_gone
 
 # ── add a payment card (brand autodetected) ────────────────────────────────
-click 1138 352 0.5
+click 880 402 0.5
 wait_win '^Add Payment Card$' >/dev/null || fail "Add Payment Card dialog did not open"
 "$XDO" type --delay 10 'Alice Example'
 "$XDO" key Tab; "$XDO" key Tab
@@ -247,7 +249,7 @@ if command -v tesseract >/dev/null 2>&1; then
     fail "full card number shown in Settings list"
   fi
 fi
-click 1172 674 0.5
+click 912 692 0.5
 wait_gone '^Settings$' || fail "Settings dialog did not close"
 
 # ── address suggestion bar: click-only fill ────────────────────────────────
@@ -278,15 +280,17 @@ shot "12_card_filled"
 "$XDO" key ctrl+comma
 wait_win '^Settings$' >/dev/null || fail "Settings dialog did not reopen"
 sleep 0.4
-click 1010 22 0.5
+"$XDO" type --delay 30 'autofill'
+sleep 0.6
+click 420 100 0.7
 shot "13_settings_before_delete"
-click 1157 450 0.5
+click 901 516 0.5
 confirm_delete '^Delete Payment Card$' "14_delete_card_confirm"
 if command -v secret-tool >/dev/null 2>&1; then
   if keyring_item card | grep -q 'number='; then fail "deleted card still in keyring"; fi
 fi
 wait_toast_gone
-click 1157 273 0.5
+click 901 322 0.5
 confirm_delete '^Delete Address$' "15_delete_address_confirm"
 if command -v secret-tool >/dev/null 2>&1; then
   if keyring_item address | grep -q 'name='; then fail "deleted address still in keyring"; fi

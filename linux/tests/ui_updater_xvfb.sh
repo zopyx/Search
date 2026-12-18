@@ -9,6 +9,8 @@
 set -euo pipefail
 
 LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APP_VERSION="$(sed -n 's/^#define SEARCH_LINUX_VERSION "\([^"]*\)"/\1/p' "$LINUX_DIR/src/updater.h")"
+[ -n "$APP_VERSION" ] || { echo "cannot read SEARCH_LINUX_VERSION" >&2; exit 1; }
 XDO="${XDO:-/tmp/xdo/usr/bin/xdotool}"
 if [ ! -x "$XDO" ]; then
   XDO="$(command -v xdotool || true)"
@@ -70,8 +72,8 @@ if [ -z "${SEARCH_UPDATER_UI_INNER:-}" ]; then
   if [ -n "${EVIDENCE_DIR:-}" ] && [ -d "$ROOT/shots" ]; then
     mkdir -p "$EVIDENCE_DIR"
     cp -f "$ROOT"/shots/*.png "$ROOT/app.log" "$ROOT/http.log" "$EVIDENCE_DIR/" 2>/dev/null || true
-    [ -f "$ROOT/Downloads/search-linux-0.0.2-x86_64.tar.gz" ] &&
-      cp -f "$ROOT/Downloads/search-linux-0.0.2-x86_64.tar.gz" "$EVIDENCE_DIR/" 2>/dev/null || true
+    [ -f "$ROOT/Downloads/search-linux-9.9.9-x86_64.tar.gz" ] &&
+      cp -f "$ROOT/Downloads/search-linux-9.9.9-x86_64.tar.gz" "$EVIDENCE_DIR/" 2>/dev/null || true
   fi
   if [ -n "${SEARCH_UPDATER_UI_KEEP:-}" ]; then
     echo "kept: $ROOT"
@@ -167,27 +169,27 @@ print(s.getsockname()[1])
 s.close()
 PY
 )"
-printf 'mock update tarball content\n' >"$ROOT/web/search-linux-0.0.2-x86_64.tar.gz"
-(cd "$ROOT/web" && sha256sum "search-linux-0.0.2-x86_64.tar.gz" >"search-linux-0.0.2-x86_64.tar.gz.sha256")
+printf 'mock update tarball content\n' >"$ROOT/web/search-linux-9.9.9-x86_64.tar.gz"
+(cd "$ROOT/web" && sha256sum "search-linux-9.9.9-x86_64.tar.gz" >"search-linux-9.9.9-x86_64.tar.gz.sha256")
 cat >"$ROOT/web/latest" <<EOF
 {
-  "tag_name": "linux-v0.0.2",
-  "name": "Search for Linux 0.0.2",
+  "tag_name": "linux-v9.9.9",
+  "name": "Search for Linux 9.9.9",
   "html_url": "http://127.0.0.1:$PORT/release.html",
   "body": "Test release notes",
   "assets": [
-    {"name": "search-linux-0.0.2-x86_64.tar.gz.sha256",
-     "browser_download_url": "http://127.0.0.1:$PORT/search-linux-0.0.2-x86_64.tar.gz.sha256",
+    {"name": "search-linux-9.9.9-x86_64.tar.gz.sha256",
+     "browser_download_url": "http://127.0.0.1:$PORT/search-linux-9.9.9-x86_64.tar.gz.sha256",
      "size": 90},
-    {"name": "search-linux-0.0.2-x86_64.tar.gz",
-     "browser_download_url": "http://127.0.0.1:$PORT/search-linux-0.0.2-x86_64.tar.gz",
+    {"name": "search-linux-9.9.9-x86_64.tar.gz",
+     "browser_download_url": "http://127.0.0.1:$PORT/search-linux-9.9.9-x86_64.tar.gz",
      "size": 27}
   ]
 }
 EOF
 cat >"$ROOT/web/release.html" <<'EOF'
 <!DOCTYPE html><html><head><title>Release Notes Mock</title></head>
-<body><h1>Release Notes Mock</h1><p>Search 0.0.2 test notes.</p></body></html>
+<body><h1>Release Notes Mock</h1><p>Search 9.9.9 test notes.</p></body></html>
 EOF
 python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$ROOT/web" >"$ROOT/http.log" 2>&1 &
 SERVER_PID=$!
@@ -213,7 +215,7 @@ WIN="$(wait_win '^About$')" || fail "main window did not appear"
 "$XDO" windowfocus --sync "$WIN" || true
 sleep 0.8
 shot 01_about
-text 01_about | grep -q "Version 0.0.1" || fail "About page does not show Version 0.0.1"
+text 01_about | grep -q "Version $APP_VERSION" || fail "About page does not show Version $APP_VERSION"
 text 01_about | grep -q "Releases on GitHub" || fail "About page releases link missing"
 
 # Startup check runs after ~2s and should show the unobtrusive banner.
@@ -224,13 +226,13 @@ text 02_banner | grep -qi "Release Notes" || fail "update banner release link mi
 # Optional verified tarball download from the banner.
 click_ocr 02_banner "Download Tarball"
 for _ in $(seq 1 80); do
-  [ -f "$ROOT/Downloads/search-linux-0.0.2-x86_64.tar.gz" ] && break
+  [ -f "$ROOT/Downloads/search-linux-9.9.9-x86_64.tar.gz" ] && break
   sleep 0.1
 done
-[ -f "$ROOT/Downloads/search-linux-0.0.2-x86_64.tar.gz" ] || fail "tarball not saved to Downloads"
-cmp -s "$ROOT/Downloads/search-linux-0.0.2-x86_64.tar.gz" \
-       "$ROOT/web/search-linux-0.0.2-x86_64.tar.gz" || fail "saved tarball differs"
-(cd "$ROOT/Downloads" && sha256sum -c "$ROOT/web/search-linux-0.0.2-x86_64.tar.gz.sha256") >/dev/null 2>&1 ||
+[ -f "$ROOT/Downloads/search-linux-9.9.9-x86_64.tar.gz" ] || fail "tarball not saved to Downloads"
+cmp -s "$ROOT/Downloads/search-linux-9.9.9-x86_64.tar.gz" \
+       "$ROOT/web/search-linux-9.9.9-x86_64.tar.gz" || fail "saved tarball differs"
+(cd "$ROOT/Downloads" && sha256sum -c "$ROOT/web/search-linux-9.9.9-x86_64.tar.gz.sha256") >/dev/null 2>&1 ||
   fail "saved tarball fails SHA-256 check"
 sleep 0.4
 shot 03_downloaded
@@ -238,10 +240,10 @@ shot 03_downloaded
 # Release Notes link in the banner opens the release page in a tab.
 click_ocr 03_downloaded "Release Notes"
 wait_text 04_release_notes "Release Notes Mock" || fail "release notes did not open"
-text 04_release_notes | grep -q "0.0.2 test notes" || fail "release page text missing"
+text 04_release_notes | grep -q "9.9.9 test notes" || fail "release page text missing"
 "$XDO" key ctrl+w
 sleep 0.5
-wait_text 04b_back "Version 0.0.1" || fail "closing release tab did not return to About"
+wait_text 04b_back "Version $APP_VERSION" || fail "closing release tab did not return to About"
 
 # Settings › Updates via live search.
 WIN="$(wait_win '^About$')" || WIN="$("$XDO" search --onlyvisible --name 'Search' | head -1 || true)"
@@ -255,7 +257,7 @@ shot 05_search
 click 500 100 0.5
 sleep 0.5
 shot 06_updates
-for needle in "Check for updates automatically" "Check interval" "Check Now" "Open Releases Page" "Download Tarball" "Relaunch" "0.0.1"; do
+for needle in "Check for updates automatically" "Check interval" "Check Now" "Open Releases Page" "Download Tarball" "Relaunch" "$APP_VERSION"; do
   text 06_updates | grep -qi -- "$needle" || fail "Updates page missing: $needle"
 done
 text 06_updates | grep -qi "SHA-256 verified" || fail "download status not shown on Updates page"
@@ -267,7 +269,7 @@ sleep 1.0
 AFTER="$(grep -c 'GET /latest ' "$ROOT/http.log" || true)"
 [ "$AFTER" -gt "$BEFORE" ] || fail "Check Now did not request /latest"
 shot 07_checked
-text 07_checked | grep -qi "0.0.2 is available" || fail "manual check status missing"
+text 07_checked | grep -qi "9.9.9 is available" || fail "manual check status missing"
 
 # Turning the toggle off persists settings.ini.
 click 283 196 0.4

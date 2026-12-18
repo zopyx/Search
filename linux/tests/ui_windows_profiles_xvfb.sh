@@ -59,6 +59,7 @@ proxy=
 block-ads=false
 restore-session=false
 sidebar=true
+sidebar-bookmarks=false
 bookmarks-bar=true
 EOF
 

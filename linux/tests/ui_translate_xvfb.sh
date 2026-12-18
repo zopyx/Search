@@ -127,7 +127,7 @@ translate_menu() {
     xdo mousemove "$RX" "$RY"
     xdo click 3
     sleep 0.7
-    xdo mousemove $((RX + 80)) $((RY + 154))
+    xdo mousemove $((RX + 80)) $((RY + 197))
     xdo click 1
     sleep 0.7
     xdo mousemove $((RX + 60)) $((RY + lang_offset))
@@ -136,7 +136,7 @@ translate_menu() {
 
 banner_text() {
     DISPLAY=":$DISPLAY_NAME" import -window root "$WORK/shot.png"
-    convert "$WORK/shot.png" -crop 550x36+430+10 -resize 300% "$WORK/banner.png"
+    convert "$WORK/shot.png" -crop 500x50+450+45 -resize 300% "$WORK/banner.png"
     if command -v tesseract >/dev/null 2>&1; then
         tesseract "$WORK/banner.png" stdout 2>/dev/null | tr -d '[:space:]'
     fi
@@ -185,7 +185,7 @@ PY
 xdo mousemove "$RX" "$RY"
 xdo click 3
 sleep 0.7
-xdo mousemove $((RX + 60)) $((RY + 154))
+xdo mousemove $((RX + 80)) $((RY + 196))
 xdo click 1
 wait_title "Hello world"
 sleep 0.3

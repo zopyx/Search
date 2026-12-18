@@ -1,989 +1,989 @@
 # Test parity ledger: every Mac test file maps to Linux test(s) (ported) or a macOS-only reason.
 # Maintained by linux/tests/check_test_parity.py; pending rows are the backfill queue.
 mac_file	kind	mac_tests	linux_tests	status	reason
-Tests/SearchTests/AccountListKeysTests.swift	swift	14		pending	
-Tests/SearchTests/AccountListRoomTests.swift	swift	7		pending	
-Tests/SearchTests/ActiveMarkDarkTests.swift	swift	2		pending	
-Tests/SearchTests/AdWallsTests.swift	swift	5		pending	
-Tests/SearchTests/AddressCommandTests.swift	swift	9		pending	
-Tests/SearchTests/AddressDeleteLineTests.swift	swift	3		pending	
-Tests/SearchTests/AddressDragOutTests.swift	swift	3		pending	
-Tests/SearchTests/AddressLineLaunchTests.swift	swift	9		pending	
-Tests/SearchTests/AddressTests.swift	swift	10		pending	
-Tests/SearchTests/AgentCardTests.swift	swift	2		pending	
-Tests/SearchTests/AgentControlTests.swift	swift	29		pending	
-Tests/SearchTests/AgentQuestionPlaceTests.swift	swift	2		pending	
-Tests/SearchTests/AgentTrustTests.swift	swift	19		pending	
-Tests/SearchTests/AlertCallTests.swift	swift	4		pending	
-Tests/SearchTests/AllURLsRemovalTests.swift	swift	1		pending	
-Tests/SearchTests/AppSitesTests.swift	swift	9		pending	
-Tests/SearchTests/ApplePasswordsOfferTests.swift	swift	11		pending	
-Tests/SearchTests/ApplePasswordsRowTests.swift	swift	5		pending	
-Tests/SearchTests/ApplePasswordsTests.swift	swift	81		pending	
-Tests/SearchTests/ApplePasswordsVectors.swift	swift	0		pending	
-Tests/SearchTests/ArcIconTests.swift	swift	3		pending	
-Tests/SearchTests/ArcToolbarTests.swift	swift	4		pending	
-Tests/SearchTests/ArchiveTests.swift	swift	9		pending	
-Tests/SearchTests/AtRestTests.swift	swift	17		pending	
-Tests/SearchTests/AutoplayChoiceTests.swift	swift	3		pending	
-Tests/SearchTests/BackupsWipeStrayTests.swift	swift	1		pending	
-Tests/SearchTests/BarFolderIconsTests.swift	swift	2		pending	
-Tests/SearchTests/BenchAuthorizationTests.swift	swift	2		pending	
-Tests/SearchTests/BenchOpenStoreTests.swift	swift	1		pending	
-Tests/SearchTests/BlankAheadTests.swift	swift	4		pending	
-Tests/SearchTests/BlockedPopupsTests.swift	swift	11		pending	
-Tests/SearchTests/BookmarkAllTabsTests.swift	swift	2		pending	
-Tests/SearchTests/BookmarkExtensionsDoorTests.swift	swift	3		pending	
-Tests/SearchTests/BookmarkFolderMemoryTests.swift	swift	4		pending	
-Tests/SearchTests/BookmarkIconArrivalTests.swift	swift	1		pending	
-Tests/SearchTests/BookmarkMenuEverywhereTests.swift	swift	2		pending	
-Tests/SearchTests/BookmarkOutlineNamesTests.swift	swift	1		pending	
-Tests/SearchTests/BookmarksAfterHistoryTests.swift	swift	3		pending	
-Tests/SearchTests/BookmarksBarFoldTests.swift	swift	1		pending	
-Tests/SearchTests/BookmarksBarMenuTests.swift	swift	3		pending	
-Tests/SearchTests/BookmarksBarUnderStripTests.swift	swift	10		pending	
-Tests/SearchTests/BookmarksExportTests.swift	swift	10		pending	
-Tests/SearchTests/BrowserDiscoveryTests.swift	swift	9		pending	
-Tests/SearchTests/BrowserImportBoundaryTests.swift	swift	6		pending	
-Tests/SearchTests/BrowserViewConstraintsTests.swift	swift	3		pending	
-Tests/SearchTests/CaptivePortalTests.swift	swift	3		pending	
-Tests/SearchTests/CaptureChoicesTests.swift	swift	4		pending	
-Tests/SearchTests/CardFullScreenTests.swift	swift	3		pending	
-Tests/SearchTests/CertificateExceptionTests.swift	swift	3		pending	
-Tests/SearchTests/ChromeThemeTests.swift	swift	1		pending	
-Tests/SearchTests/CleanLinkTests.swift	swift	5		pending	
-Tests/SearchTests/ClearBrowsingDataTests.swift	swift	4		pending	
-Tests/SearchTests/ClearHistorySpanTests.swift	swift	10		pending	
-Tests/SearchTests/ClearRecentlyClosedTests.swift	swift	3		pending	
-Tests/SearchTests/CloseBothTests.swift	swift	3		pending	
-Tests/SearchTests/CloseClickTests.swift	swift	4		pending	
-Tests/SearchTests/CloseKeysTests.swift	swift	6		pending	
-Tests/SearchTests/CloseTabsBelowTests.swift	swift	20		pending	
-Tests/SearchTests/ClosedRowKeyTests.swift	swift	1		pending	
-Tests/SearchTests/ColumnCarryTests.swift	swift	16		pending	
-Tests/SearchTests/ColumnCoverHoverTests.swift	swift	2		pending	
-Tests/SearchTests/ColumnDragPaceTests.swift	swift	2		pending	
-Tests/SearchTests/ColumnDragTests.swift	swift	2		pending	
-Tests/SearchTests/ColumnMenuReopenTests.swift	swift	1		pending	
-Tests/SearchTests/CompositionReturnTests.swift	swift	1		pending	
-Tests/SearchTests/ContactFillTests.swift	swift	19		pending	
-Tests/SearchTests/CopyAddressTabTests.swift	swift	1		pending	
-Tests/SearchTests/CrashCountTests.swift	swift	2		pending	
-Tests/SearchTests/CrashLoopTests.swift	swift	9		pending	
-Tests/SearchTests/CrxLengthTests.swift	swift	4		pending	
-Tests/SearchTests/CustomFiltersTests.swift	swift	4		pending	
-Tests/SearchTests/DNSRetryTests.swift	swift	14		pending	
-Tests/SearchTests/DataLossTests.swift	swift	13		pending	
-Tests/SearchTests/DataPagesTests.swift	swift	12		pending	
-Tests/SearchTests/DefaultsOnTests.swift	swift	7		pending	
-Tests/SearchTests/DevModeTests.swift	swift	6		pending	
-Tests/SearchTests/DevToolsStageFocusTests.swift	swift	1		pending	
-Tests/SearchTests/DockMenuTests.swift	swift	1		pending	
-Tests/SearchTests/DownloadDragOutTests.swift	swift	5		pending	
-Tests/SearchTests/DownloadFlightTests.swift	swift	7		pending	
-Tests/SearchTests/DownloadFoldersTests.swift	swift	2		pending	
-Tests/SearchTests/DownloadLifecycleTests.swift	swift	19		pending	
-Tests/SearchTests/DownloadReplaceTests.swift	swift	3		pending	
-Tests/SearchTests/DownloadTwiceTests.swift	swift	12		pending	
-Tests/SearchTests/DownloadsAnchorTests.swift	swift	2		pending	
-Tests/SearchTests/DownloadsOpeningTests.swift	swift	12		pending	
-Tests/SearchTests/DragStripDoubleClickTests.swift	swift	8		pending	
-Tests/SearchTests/DropTextTests.swift	swift	3		pending	
-Tests/SearchTests/DuplicateTabHistoryTests.swift	swift	3		pending	
-Tests/SearchTests/DuskApartTests.swift	swift	1		pending	
-Tests/SearchTests/DuskGoogleEditorsTests.swift	swift	2		pending	
-Tests/SearchTests/DuskSwitchTests.swift	swift	1		pending	
-Tests/SearchTests/EmailTypoTests.swift	swift	4		pending	
-Tests/SearchTests/EmptyHalfOpenTabsTests.swift	swift	4		pending	
-Tests/SearchTests/EngineSuggestTests.swift	swift	15		pending	
-Tests/SearchTests/EscapeBlankBackTests.swift	swift	2		pending	
-Tests/SearchTests/ExtensionClipboardTests.swift	swift	7		pending	
-Tests/SearchTests/ExtensionDownloadNameTests.swift	swift	3		pending	
-Tests/SearchTests/ExtensionDownloadPageTests.swift	swift	1		pending	
-Tests/SearchTests/ExtensionErrorsTests.swift	swift	2		pending	
-Tests/SearchTests/ExtensionExternalTests.swift	swift	6		pending	
-Tests/SearchTests/ExtensionFetchTests.swift	swift	39		pending	
-Tests/SearchTests/ExtensionFileAccessTests.swift	swift	2		pending	
-Tests/SearchTests/ExtensionFolderLinkTests.swift	swift	1		pending	
-Tests/SearchTests/ExtensionIdentityShimTests.swift	swift	4		pending	
-Tests/SearchTests/ExtensionKeyWebKitTakesTests.swift	swift	4		pending	
-Tests/SearchTests/ExtensionLimitsTests.swift	swift	2		pending	
-Tests/SearchTests/ExtensionLoadRaceTests.swift	swift	1		pending	
-Tests/SearchTests/ExtensionNativePermissionTests.swift	swift	4		pending	
-Tests/SearchTests/ExtensionOptionalGrantsTests.swift	swift	5		pending	
-Tests/SearchTests/ExtensionPagePolicyTests.swift	swift	4		pending	
-Tests/SearchTests/ExtensionPageScriptTests.swift	swift	5		pending	
-Tests/SearchTests/ExtensionPeekPrivacyTests.swift	swift	2		pending	
-Tests/SearchTests/ExtensionPermissionQueryTests.swift	swift	1		pending	
-Tests/SearchTests/ExtensionPinOrderTests.swift	swift	9		pending	
-Tests/SearchTests/ExtensionPinnedTabTests.swift	swift	1		pending	
-Tests/SearchTests/ExtensionPopupMultiwindowTests.swift	swift	2		pending	
-Tests/SearchTests/ExtensionPopupSizingTests.swift	swift	5		pending	
-Tests/SearchTests/ExtensionPopupWindowTests.swift	swift	3		pending	
-Tests/SearchTests/ExtensionPortTests.swift	swift	1		pending	
-Tests/SearchTests/ExtensionProxyTests.swift	swift	29		pending	
-Tests/SearchTests/ExtensionRuleRedirectTests.swift	swift	13		pending	
-Tests/SearchTests/ExtensionSandboxTests.swift	swift	5		pending	
-Tests/SearchTests/ExtensionScriptingTests.swift	swift	1		pending	
-Tests/SearchTests/ExtensionShimGateTests.swift	swift	1		pending	
-Tests/SearchTests/ExtensionSiteAccessTests.swift	swift	14		pending	
-Tests/SearchTests/ExtensionSiteGrantTests.swift	swift	6		pending	
-Tests/SearchTests/ExtensionSitePatternsTests.swift	swift	15		pending	
-Tests/SearchTests/ExtensionStaticHeaderRulesTests.swift	swift	3		pending	
-Tests/SearchTests/ExtensionUpdateTests.swift	swift	4		pending	
-Tests/SearchTests/ExtensionWakeInjectTests.swift	swift	2		pending	
-Tests/SearchTests/ExtensionWatchShimTests.swift	swift	8		pending	
-Tests/SearchTests/ExtensionWatchTests.swift	swift	13		pending	
-Tests/SearchTests/ExtensionWorkerLinkTests.swift	swift	3		pending	
-Tests/SearchTests/ExtensionWorkerPortTests.swift	swift	14		pending	
-Tests/SearchTests/ExtensionsAtAddressTests.swift	swift	7		pending	
-Tests/SearchTests/FaviconMemoryTests.swift	swift	3		pending	
-Tests/SearchTests/FetchEntryTests.swift	swift	14		pending	
-Tests/SearchTests/FieldFinishTests.swift	swift	6		pending	
-Tests/SearchTests/FileReadRootTests.swift	swift	8		pending	
-Tests/SearchTests/FilterResponsesTests.swift	swift	5		pending	
-Tests/SearchTests/FilterRulesTests.swift	swift	13		pending	
-Tests/SearchTests/FilterRulesWebKitMatchTests.swift	swift	3		pending	
-Tests/SearchTests/FindReturnTests.swift	swift	0		pending	
-Tests/SearchTests/FindStageTests.swift	swift	4		pending	
-Tests/SearchTests/FloatDisplaysTests.swift	swift	3		pending	
-Tests/SearchTests/FloatResizeTests.swift	swift	8		pending	
-Tests/SearchTests/FloatUnseenTests.swift	swift	7		pending	
-Tests/SearchTests/FloatingAddressCommandTests.swift	swift	2		pending	
-Tests/SearchTests/FloatingSidebarShortcutTests.swift	swift	2		pending	
-Tests/SearchTests/FoldDwellTests.swift	swift	8		pending	
-Tests/SearchTests/FoldFlingTests.swift	swift	5		pending	
-Tests/SearchTests/FoldGlassTests.swift	swift	1		pending	
-Tests/SearchTests/FoldIconsEdgeTests.swift	swift	8		pending	
-Tests/SearchTests/FoldIconsSwitchTests.swift	swift	5		pending	
-Tests/SearchTests/FoldStaysPutTests.swift	swift	6		pending	
-Tests/SearchTests/FoldTitleTests.swift	swift	3		pending	
-Tests/SearchTests/FoldedColumnDragTests.swift	swift	2		pending	
-Tests/SearchTests/FollowFileTests.swift	swift	5		pending	
-Tests/SearchTests/FormFieldCorpusTests.swift	swift	17		pending	
-Tests/SearchTests/FormFrameTests.swift	swift	1		pending	
-Tests/SearchTests/FormRelayOriginTests.swift	swift	2		pending	
-Tests/SearchTests/FrameZoomTests.swift	swift	8		pending	
-Tests/SearchTests/FreshAgainTests.swift	swift	1		pending	
-Tests/SearchTests/FullScreenLightsTests.swift	swift	4		pending	
-Tests/SearchTests/FullScreenReturnTests.swift	swift	7		pending	
-Tests/SearchTests/FullScreenRevealRebindTests.swift	swift	2		pending	
-Tests/SearchTests/FullScreenTitleTests.swift	swift	3		pending	
-Tests/SearchTests/FullScreenTransitionTests.swift	swift	4		pending	
-Tests/SearchTests/GeckoTabsTests.swift	swift	5		pending	
-Tests/SearchTests/GlassColumnEdgeTests.swift	swift	5		pending	
-Tests/SearchTests/GlassPanesTests.swift	swift	1		pending	
-Tests/SearchTests/GroundedMenuTests.swift	swift	7		pending	
-Tests/SearchTests/GroupCommandLinksTests.swift	swift	5		pending	
-Tests/SearchTests/GroupCrossClosesTests.swift	swift	1		pending	
-Tests/SearchTests/GroupPeekTests.swift	swift	5		pending	
-Tests/SearchTests/HTTPAuthPageHostTests.swift	swift	1		pending	
-Tests/SearchTests/HTTPAuthenticationTests.swift	swift	15		pending	
-Tests/SearchTests/HTTPSFirstLocalTests.swift	swift	3		pending	
-Tests/SearchTests/HandoffTests.swift	swift	6		pending	
-Tests/SearchTests/HelmAlignTests.swift	swift	1		pending	
-Tests/SearchTests/HiddenPanelTests.swift	swift	3		pending	
-Tests/SearchTests/HidePatternTests.swift	swift	3		pending	
-Tests/SearchTests/HistoryCapTests.swift	swift	4		pending	
-Tests/SearchTests/HistoryClickTests.swift	swift	3		pending	
-Tests/SearchTests/HistoryExportTests.swift	swift	7		pending	
-Tests/SearchTests/HistoryLoadingTests.swift	swift	6		pending	
-Tests/SearchTests/HistoryMenuKeysTests.swift	swift	3		pending	
-Tests/SearchTests/HistoryQuitTests.swift	swift	1		pending	
-Tests/SearchTests/HomeBackgroundSidebarTests.swift	swift	3		pending	
-Tests/SearchTests/HomeFieldTuningTests.swift	swift	6		pending	
-Tests/SearchTests/HomeGridTests.swift	swift	5		pending	
-Tests/SearchTests/HomeTilesTests.swift	swift	17		pending	
-Tests/SearchTests/HostPipeTests.swift	swift	25		pending	
-Tests/SearchTests/HungPageReloadTests.swift	swift	3		pending	
-Tests/SearchTests/ICloudSyncTests.swift	swift	94		pending	
-Tests/SearchTests/IPhoneAskTests.swift	swift	4		pending	
-Tests/SearchTests/IconBackdropTests.swift	swift	6		pending	
-Tests/SearchTests/IconColumnTests.swift	swift	9		pending	
-Tests/SearchTests/ImageBackdropTests.swift	swift	2		pending	
-Tests/SearchTests/ImportFileTests.swift	swift	13		pending	
-Tests/SearchTests/ImportSidebarsTests.swift	swift	5		pending	
-Tests/SearchTests/IncreasedContrastTests.swift	swift	6		pending	
-Tests/SearchTests/InspectorDockTests.swift	swift	3		pending	
-Tests/SearchTests/InspectorKeysTests.swift	swift	2		pending	
-Tests/SearchTests/InstalledListGuardTests.swift	swift	4		pending	
-Tests/SearchTests/KeepAwakeTests.swift	swift	5		pending	
-Tests/SearchTests/KeptPictureTests.swift	swift	4		pending	
-Tests/SearchTests/KeyLayoutTests.swift	swift	5		pending	
-Tests/SearchTests/KeywordAddressTests.swift	swift	3		pending	
-Tests/SearchTests/LastTabNewTabTests.swift	swift	5		pending	
-Tests/SearchTests/LaunchFocusTests.swift	swift	2		pending	
-Tests/SearchTests/LauncherTests.swift	swift	11		pending	
-Tests/SearchTests/LightsTests.swift	swift	5		pending	
-Tests/SearchTests/LikeArcTests.swift	swift	3		pending	
-Tests/SearchTests/LinkChooserTests.swift	swift	12		pending	
-Tests/SearchTests/LiquidLensTests.swift	swift	3		pending	
-Tests/SearchTests/LiquidPinTests.swift	swift	2		pending	
-Tests/SearchTests/ListedPinsTilesTests.swift	swift	5		pending	
-Tests/SearchTests/LittleKeepTests.swift	swift	1		pending	
-Tests/SearchTests/LittleLinksDefaultTests.swift	swift	4		pending	
-Tests/SearchTests/LittleTitleBarTests.swift	swift	2		pending	
-Tests/SearchTests/LittleWindowCommandsTests.swift	swift	4		pending	
-Tests/SearchTests/LittleWindowFrameTests.swift	swift	12		pending	
-Tests/SearchTests/LiveFoldersTests.swift	swift	19		pending	
-Tests/SearchTests/LiveIconTests.swift	swift	3		pending	
-Tests/SearchTests/LocalDownloadServer.swift	swift	0		pending	
-Tests/SearchTests/LocalMarkdownPreviewTests.swift	swift	9		pending	
-Tests/SearchTests/LocalPageServer.swift	swift	0		pending	
-Tests/SearchTests/LooseRowTests.swift	swift	1		pending	
-Tests/SearchTests/ManualBookmarkTests.swift	swift	3		pending	
-Tests/SearchTests/MarkDownloadedTests.swift	swift	3		pending	
-Tests/SearchTests/MarkdownDocumentTests.swift	swift	18		pending	
-Tests/SearchTests/MarkdownRoutingTests.swift	swift	9		pending	
-Tests/SearchTests/MarkdownTests.swift	swift	34		pending	
-Tests/SearchTests/MediaKeysKeeperTests.swift	swift	9		pending	
-Tests/SearchTests/MeetPiPTests.swift	swift	2		pending	
-Tests/SearchTests/MenuBarOverPageTests.swift	swift	2		pending	
-Tests/SearchTests/MenuImagesTests.swift	swift	4		pending	
-Tests/SearchTests/MessageCodeTargetTests.swift	swift	2		pending	
-Tests/SearchTests/MovePickedTests.swift	swift	9		pending	
-Tests/SearchTests/MutedTabRestoreTests.swift	swift	6		pending	
-Tests/SearchTests/NamedTabReopenTests.swift	swift	2		pending	
-Tests/SearchTests/NarrowColumnTests.swift	swift	16		pending	
-Tests/SearchTests/NarrowStripTests.swift	swift	6		pending	
-Tests/SearchTests/NativePiPTests.swift	swift	9		pending	
-Tests/SearchTests/NewTabAfterCurrentTests.swift	swift	9		pending	
-Tests/SearchTests/NewTabAndEscapeTests.swift	swift	5		pending	
-Tests/SearchTests/NewTabFieldFocusTests.swift	swift	8		pending	
-Tests/SearchTests/NewTabsPrivateTests.swift	swift	9		pending	
-Tests/SearchTests/NoWindowsTests.swift	swift	1		pending	
-Tests/SearchTests/NoisyRehomeTests.swift	swift	3		pending	
-Tests/SearchTests/NotificationTabTests.swift	swift	12		pending	
-Tests/SearchTests/OmniboxTransitionTests.swift	swift	2		pending	
-Tests/SearchTests/OneWindowFitTests.swift	swift	7		pending	
-Tests/SearchTests/OneWindowFullScreenTests.swift	swift	7		pending	
-Tests/SearchTests/OneWindowGlideTests.swift	swift	3		pending	
-Tests/SearchTests/OneWindowRehostTests.swift	swift	14		pending	
-Tests/SearchTests/OneWindowSwipeTests.swift	swift	4		pending	
-Tests/SearchTests/OneWindowTests.swift	swift	6		pending	
-Tests/SearchTests/OpenMenusTests.swift	swift	2		pending	
-Tests/SearchTests/OpenedBehindNoticeTests.swift	swift	5		pending	
-Tests/SearchTests/OptInTests.swift	swift	19		pending	
-Tests/SearchTests/OptionClickTests.swift	swift	8		pending	
-Tests/SearchTests/OtherBrowsersTests.swift	swift	4		pending	
-Tests/SearchTests/OwnPageMouseButtonsTests.swift	swift	2		pending	
-Tests/SearchTests/PDFBehindFitTests.swift	swift	2		pending	
-Tests/SearchTests/PDFExportTests.swift	swift	4		pending	
-Tests/SearchTests/PageDraftTests.swift	swift	4		pending	
-Tests/SearchTests/PageRoomSeenTests.swift	swift	1		pending	
-Tests/SearchTests/PageSaveTests.swift	swift	2		pending	
-Tests/SearchTests/PairSeparateTests.swift	swift	5		pending	
-Tests/SearchTests/PaneLayersGeometryTests.swift	swift	1		pending	
-Tests/SearchTests/PanelFrameFallbackTests.swift	swift	3		pending	
-Tests/SearchTests/PasskeyAssertionTests.swift	swift	3		pending	
-Tests/SearchTests/PasskeyAttestationTests.swift	swift	2		pending	
-Tests/SearchTests/PasskeyDelegationTests.swift	swift	3		pending	
-Tests/SearchTests/PasskeyPageOriginTests.swift	swift	5		pending	
-Tests/SearchTests/PasskeysOfferedTests.swift	swift	1		pending	
-Tests/SearchTests/PasswordOfferShapesTests.swift	swift	20		pending	
-Tests/SearchTests/PasteAndGoTests.swift	swift	6		pending	
-Tests/SearchTests/PeekAddressTests.swift	swift	12		pending	
-Tests/SearchTests/PeekBeyondTests.swift	swift	2		pending	
-Tests/SearchTests/PeekMissionTests.swift	swift	13		pending	
-Tests/SearchTests/PeekReloadTests.swift	swift	1		pending	
-Tests/SearchTests/PeekSkeletonTests.swift	swift	2		pending	
-Tests/SearchTests/PeekStackTests.swift	swift	5		pending	
-Tests/SearchTests/PictureMenuTests.swift	swift	6		pending	
-Tests/SearchTests/PinAwakeRingTests.swift	swift	3		pending	
-Tests/SearchTests/PinCarriedTests.swift	swift	3		pending	
-Tests/SearchTests/PinCommandClickTests.swift	swift	5		pending	
-Tests/SearchTests/PinCrossTests.swift	swift	3		pending	
-Tests/SearchTests/PinDoubleTests.swift	swift	5		pending	
-Tests/SearchTests/PinDragTests.swift	swift	17		pending	
-Tests/SearchTests/PinFolderColumnTests.swift	swift	12		pending	
-Tests/SearchTests/PinFoldersTests.swift	swift	42		pending	
-Tests/SearchTests/PinKeyTests.swift	swift	3		pending	
-Tests/SearchTests/PinLinkWayTests.swift	swift	5		pending	
-Tests/SearchTests/PinLoadingCloseTests.swift	swift	3		pending	
-Tests/SearchTests/PinLookTests.swift	swift	4		pending	
-Tests/SearchTests/PinLooksAwakeTests.swift	swift	6		pending	
-Tests/SearchTests/PinNumberBackTests.swift	swift	3		pending	
-Tests/SearchTests/PinPreviewTests.swift	swift	5		pending	
-Tests/SearchTests/PinRowCrossTests.swift	swift	5		pending	
-Tests/SearchTests/PinSlashTests.swift	swift	4		pending	
-Tests/SearchTests/PinSleepTests.swift	swift	7		pending	
-Tests/SearchTests/PinSpeakerClickTests.swift	swift	2		pending	
-Tests/SearchTests/PinSpeakerTests.swift	swift	2		pending	
-Tests/SearchTests/PinSplitTests.swift	swift	11		pending	
-Tests/SearchTests/PinStuckTests.swift	swift	4		pending	
-Tests/SearchTests/PinToSiteTests.swift	swift	5		pending	
-Tests/SearchTests/PlayerTests.swift	swift	7		pending	
-Tests/SearchTests/PointerLockTests.swift	swift	2		pending	
-Tests/SearchTests/PopoverSideTests.swift	swift	16		pending	
-Tests/SearchTests/PopupGestureRelayTests.swift	swift	3		pending	
-Tests/SearchTests/PopupGestureTests.swift	swift	25		pending	
-Tests/SearchTests/PrintJobTests.swift	swift	1		pending	
-Tests/SearchTests/PrintOriginTests.swift	swift	1		pending	
-Tests/SearchTests/PrivacyPermissionListTests.swift	swift	1		pending	
-Tests/SearchTests/PrivateVeilTests.swift	swift	1		pending	
-Tests/SearchTests/PrivateWindowTests.swift	swift	5		pending	
-Tests/SearchTests/ProfileSwapFrameTests.swift	swift	2		pending	
-Tests/SearchTests/ProfilesTests.swift	swift	12		pending	
-Tests/SearchTests/ProxyTests.swift	swift	13		pending	
-Tests/SearchTests/PullRequestStatusTests.swift	swift	6		pending	
-Tests/SearchTests/PuzzleListTests.swift	swift	3		pending	
-Tests/SearchTests/QuitConfirmationTests.swift	swift	8		pending	
-Tests/SearchTests/ReaderGuessTests.swift	swift	5		pending	
-Tests/SearchTests/ReaderTwinTests.swift	swift	12		pending	
-Tests/SearchTests/RedirectGroupsTests.swift	swift	6		pending	
-Tests/SearchTests/ReduceAnimationsTests.swift	swift	5		pending	
-Tests/SearchTests/RelaunchTests.swift	swift	5		pending	
-Tests/SearchTests/ReloadSelectedTests.swift	swift	3		pending	
-Tests/SearchTests/ReopenHistoryTests.swift	swift	1		pending	
-Tests/SearchTests/ResizeEdgeLetGoTests.swift	swift	6		pending	
-Tests/SearchTests/RestingInkTests.swift	swift	2		pending	
-Tests/SearchTests/RestingLightsTests.swift	swift	3		pending	
-Tests/SearchTests/ReturnTakesTopTests.swift	swift	6		pending	
-Tests/SearchTests/RoomySquaresTests.swift	swift	3		pending	
-Tests/SearchTests/RowCarryTests.swift	swift	17		pending	
-Tests/SearchTests/SafariAppTwinTests.swift	swift	5		pending	
-Tests/SearchTests/SameSiteFrameSignInTests.swift	swift	4		pending	
-Tests/SearchTests/SavedCardsTests.swift	swift	16		pending	
-Tests/SearchTests/SceneSlotSizingTests.swift	swift	2		pending	
-Tests/SearchTests/ScreenPermissionTests.swift	swift	27		pending	
-Tests/SearchTests/ScreenshotsTests.swift	swift	4		pending	
-Tests/SearchTests/ScriptLittleWindowTests.swift	swift	1		pending	
-Tests/SearchTests/ScriptProfilesTests.swift	swift	3		pending	
-Tests/SearchTests/ScrollRelayTests.swift	swift	1		pending	
-Tests/SearchTests/ScrollbarsTests.swift	swift	3		pending	
-Tests/SearchTests/SecureInputReleaseTests.swift	swift	5		pending	
-Tests/SearchTests/SelectedAddressTests.swift	swift	7		pending	
-Tests/SearchTests/SessionCookiesTests.swift	swift	19		pending	
-Tests/SearchTests/SessionImportTests.swift	swift	11		pending	
-Tests/SearchTests/SettingsFindTimingTests.swift	swift	3		pending	
-Tests/SearchTests/SettingsIndexTests.swift	swift	45		pending	
-Tests/SearchTests/SettingsScrollKeptTests.swift	swift	3		pending	
-Tests/SearchTests/SettingsTransferTests.swift	swift	6		pending	
-Tests/SearchTests/SharedPinReuseTests.swift	swift	3		pending	
-Tests/SearchTests/SharedPinsTests.swift	swift	28		pending	
-Tests/SearchTests/SharedSignInsTests.swift	swift	13		pending	
-Tests/SearchTests/ShieldTests.swift	swift	6		pending	
-Tests/SearchTests/ShortcutHuntTests.swift	swift	2		pending	
-Tests/SearchTests/ShortcutTests.swift	swift	20		pending	
-Tests/SearchTests/ShutHushTests.swift	swift	2		pending	
-Tests/SearchTests/SideBookmarksTests.swift	swift	6		pending	
-Tests/SearchTests/SideDividerTests.swift	swift	1		pending	
-Tests/SearchTests/SidePanelKeysTests.swift	swift	2		pending	
-Tests/SearchTests/SidePanelPrivacyTests.swift	swift	8		pending	
-Tests/SearchTests/SidePanelRetirementTests.swift	swift	2		pending	
-Tests/SearchTests/SidebarDefaultTests.swift	swift	8		pending	
-Tests/SearchTests/SidebarMergeTests.swift	swift	10		pending	
-Tests/SearchTests/SidebarPressTests.swift	swift	16		pending	
-Tests/SearchTests/SidebarSplitDragTests.swift	swift	7		pending	
-Tests/SearchTests/SignedScrollTests.swift	swift	1		pending	
-Tests/SearchTests/SiteCardPlacementTests.swift	swift	4		pending	
-Tests/SearchTests/SiteDataReloadTests.swift	swift	4		pending	
-Tests/SearchTests/SiteInteractionTests.swift	swift	1		pending	
-Tests/SearchTests/SiteSearchTests.swift	swift	4		pending	
-Tests/SearchTests/SiteSearchVisitTests.swift	swift	2		pending	
-Tests/SearchTests/SiteStylesTests.swift	swift	7		pending	
-Tests/SearchTests/SleepFrontTests.swift	swift	3		pending	
-Tests/SearchTests/SleepPaceTests.swift	swift	2		pending	
-Tests/SearchTests/SleepPausedPlayerTests.swift	swift	5		pending	
-Tests/SearchTests/SleepPowerTests.swift	swift	5		pending	
-Tests/SearchTests/SleepShutOrderTests.swift	swift	2		pending	
-Tests/SearchTests/SleepTypedTests.swift	swift	5		pending	
-Tests/SearchTests/SleepingWindowTests.swift	swift	2		pending	
-Tests/SearchTests/SmartZoomTests.swift	swift	3		pending	
-Tests/SearchTests/SnapGeometryTests.swift	swift	18		pending	
-Tests/SearchTests/SnappySpacesTests.swift	swift	3		pending	
-Tests/SearchTests/SoundCloudAdsTests.swift	swift	3		pending	
-Tests/SearchTests/SpaceButtonsDragTests.swift	swift	5		pending	
-Tests/SearchTests/SpaceCardTests.swift	swift	1		pending	
-Tests/SearchTests/SpaceFloatTests.swift	swift	3		pending	
-Tests/SearchTests/SpaceGradientTests.swift	swift	25		pending	
-Tests/SearchTests/SpaceHeadingTests.swift	swift	1		pending	
-Tests/SearchTests/SpaceLookPreviewTests.swift	swift	1		pending	
-Tests/SearchTests/SpaceRoutesTests.swift	swift	8		pending	
-Tests/SearchTests/SpaceShortcutHintTests.swift	swift	4		pending	
-Tests/SearchTests/SpaceWashTests.swift	swift	3		pending	
-Tests/SearchTests/SpaceWheelTests.swift	swift	15		pending	
-Tests/SearchTests/SpacesExportTests.swift	swift	12		pending	
-Tests/SearchTests/SpacesWrapTests.swift	swift	4		pending	
-Tests/SearchTests/SpeechUsageSentenceTests.swift	swift	1		pending	
-Tests/SearchTests/SpeedBenchTests.swift	swift	13		pending	
-Tests/SearchTests/SplitKeyTests.swift	swift	4		pending	
-Tests/SearchTests/SplitLayoutTests.swift	swift	33		pending	
-Tests/SearchTests/SplitManyTests.swift	swift	19		pending	
-Tests/SearchTests/SplitStageFrameTests.swift	swift	1		pending	
-Tests/SearchTests/SplitTabCrossTests.swift	swift	3		pending	
-Tests/SearchTests/SplitZonesTests.swift	swift	6		pending	
-Tests/SearchTests/SpotifyTests.swift	swift	19		pending	
-Tests/SearchTests/StageCoverTests.swift	swift	1		pending	
-Tests/SearchTests/StageFullScreenTests.swift	swift	14		pending	
-Tests/SearchTests/StartupModeTests.swift	swift	3		pending	
-Tests/SearchTests/StayInSearchTests.swift	swift	2		pending	
-Tests/SearchTests/SuggestionRowWordsTests.swift	swift	5		pending	
-Tests/SearchTests/SummonHeldTests.swift	swift	2		pending	
-Tests/SearchTests/SwipeBackClosesTests.swift	swift	7		pending	
-Tests/SearchTests/SyncDefaultTests.swift	swift	14		pending	
-Tests/SearchTests/SyncTests.swift	swift	37		pending	
-Tests/SearchTests/TabBarCrossTests.swift	swift	2		pending	
-Tests/SearchTests/TabCaptureTests.swift	swift	11		pending	
-Tests/SearchTests/TabCloseTests.swift	swift	14		pending	
-Tests/SearchTests/TabEditAsideTests.swift	swift	3		pending	
-Tests/SearchTests/TabGroupDragOutTests.swift	swift	11		pending	
-Tests/SearchTests/TabGroupDropTests.swift	swift	3		pending	
-Tests/SearchTests/TabGroupWindowShimTests.swift	swift	5		pending	
-Tests/SearchTests/TabJumpsTests.swift	swift	7		pending	
-Tests/SearchTests/TabKeysPinsTests.swift	swift	2		pending	
-Tests/SearchTests/TabLinksTests.swift	swift	3		pending	
-Tests/SearchTests/TabListeningTests.swift	swift	2		pending	
-Tests/SearchTests/TabNavigationTests.swift	swift	4		pending	
-Tests/SearchTests/TabRenameTests.swift	swift	1		pending	
-Tests/SearchTests/TabRunWheelTests.swift	swift	4		pending	
-Tests/SearchTests/TabSelectionTests.swift	swift	8		pending	
-Tests/SearchTests/TabShareTests.swift	swift	2		pending	
-Tests/SearchTests/TabShortcutHintTests.swift	swift	4		pending	
-Tests/SearchTests/TabSpeakerClickTests.swift	swift	2		pending	
-Tests/SearchTests/TabSwitchFocusTests.swift	swift	1		pending	
-Tests/SearchTests/TabSwitcherTests.swift	swift	8		pending	
-Tests/SearchTests/TabTearOffTests.swift	swift	5		pending	
-Tests/SearchTests/TestWorld.swift	swift	1		pending	
-Tests/SearchTests/TidyTitlesSearchTests.swift	swift	2		pending	
-Tests/SearchTests/TidyTitlesTests.swift	swift	8		pending	
-Tests/SearchTests/TilePinTests.swift	swift	1		pending	
-Tests/SearchTests/ToolbarTests.swift	swift	4		pending	
-Tests/SearchTests/TopEdgeTests.swift	swift	16		pending	
-Tests/SearchTests/TopRowStillTests.swift	swift	2		pending	
-Tests/SearchTests/TranslateTests.swift	swift	9		pending	
-Tests/SearchTests/TrustAnswersTests.swift	swift	5		pending	
-Tests/SearchTests/TwinsTests.swift	swift	18		pending	
-Tests/SearchTests/TypedAddressHistoryTests.swift	swift	1		pending	
-Tests/SearchTests/TypedPasswordTests.swift	swift	5		pending	
-Tests/SearchTests/UnpackedIDTests.swift	swift	6		pending	
-Tests/SearchTests/UnreadTests.swift	swift	3		pending	
-Tests/SearchTests/UpdateNoticeTests.swift	swift	4		pending	
-Tests/SearchTests/UpdateQuitTabsTests.swift	swift	4		pending	
-Tests/SearchTests/UpdaterPostQuantumTests.swift	swift	10		pending	
-Tests/SearchTests/UserScriptsTests.swift	swift	11		pending	
-Tests/SearchTests/VaultAndUpdaterTests.swift	swift	19		pending	
-Tests/SearchTests/VaultMatchingTests.swift	swift	1		pending	
-Tests/SearchTests/VeilingTabSwitchTests.swift	swift	2		pending	
-Tests/SearchTests/WakeLatencyTests.swift	swift	3		pending	
-Tests/SearchTests/WebKitImportTests.swift	swift	6		pending	
-Tests/SearchTests/WebmailTests.swift	swift	14		pending	
-Tests/SearchTests/WebsitePopupTests.swift	swift	4		pending	
-Tests/SearchTests/WhatsNewTests.swift	swift	14		pending	
-Tests/SearchTests/WheelZoomTests.swift	swift	2		pending	
-Tests/SearchTests/WindowCarryTests.swift	swift	5		pending	
-Tests/SearchTests/WindowCornersTests.swift	swift	4		pending	
-Tests/SearchTests/WindowFieldColumnTests.swift	swift	4		pending	
-Tests/SearchTests/WindowMoveDraftTests.swift	swift	5		pending	
-Tests/SearchTests/WindowTitleTests.swift	swift	4		pending	
-Tests/SearchTests/YouTubeAdsTests.swift	swift	23		pending	
-Tests/SearchTests/YouTubeAmbientTests.swift	swift	11		pending	
-Tests/SearchTests/YouTubePiPSkipTests.swift	swift	3		pending	
-Tests/SearchTests/ZenImportTests.swift	swift	10		pending	
-Tests/account_list_split.py	python	1		pending	
-Tests/accounts_beyond_five.py	python	1		pending	
-Tests/accounts_narrow_typing.py	python	1		pending	
-Tests/actual_size_title.py	python	1		pending	
-Tests/address_at_rest.py	python	1		pending	
-Tests/address_list_over_bar.py	python	1		pending	
-Tests/address_placeholder.py	python	1		pending	
-Tests/agent_click_redrawn_label.py	python	1		pending	
-Tests/agent_control.py	python	1		pending	
-Tests/agent_lean.py	python	1		pending	
-Tests/agent_oracle.py	python	1		pending	
-Tests/agent_pages.py	python	1		pending	
-Tests/agent_tasks.py	python	1		pending	
-Tests/agent_tokens.py	python	1		pending	
-Tests/apple_open_passwords.py	python	1		pending	
-Tests/arc_extras.py	python	1		pending	
-Tests/arc_folders.py	python	1		pending	
-Tests/arc_icons.py	python	1		pending	
-Tests/arc_pins.py	python	1		pending	
-Tests/arc_rows.py	python	1		pending	
-Tests/arc_spaces_show.py	python	1		pending	
-Tests/autocorrect.py	python	1		pending	
-Tests/autoplay_setting.py	python	1		pending	
-Tests/back_keeps_page.py	python	1		pending	
-Tests/background_alert_call.py	python	1		pending	
-Tests/background_audio_timers.py	python	1		pending	
-Tests/backspace_back.py	python	1		pending	
-Tests/bench_mcp.py	python	1		pending	
-Tests/blocker_bench.py	python	1		pending	
-Tests/bookmark_from_menu.py	python	1		pending	
-Tests/bookmark_hidden_door.py	python	1		pending	
-Tests/bookmark_menu_title.py	python	1		pending	
-Tests/bookmark_names.py	python	1		pending	
-Tests/bookmark_new_tab.py	python	1		pending	
-Tests/bookmark_offers.py	python	1		pending	
-Tests/bookmark_redraws.py	python	1		pending	
-Tests/bookmarks_bar_icons.py	python	1		pending	
-Tests/bookmarks_bar_new_tab.py	python	1		pending	
-Tests/bookmarks_bar_overflow.py	python	1		pending	
-Tests/bookmarks_bar_under_tabs.py	python	1		pending	
-Tests/bookmarks_dropdown.py	python	1		pending	
-Tests/bookmarks_import_schemes.py	python	1		pending	
-Tests/bookmarks_large.py	python	1		pending	
-Tests/bookmarks_menu.py	python	1		pending	
-Tests/call_background.py	python	1		pending	
-Tests/capture.py	python	1		pending	
-Tests/capture_marks.py	python	1		pending	
-Tests/capture_permission_state.py	python	1		pending	
-Tests/card_hidden_column.py	python	1		pending	
-Tests/claude_panel_frame.py	python	1		pending	
-Tests/clear_cache_workers.py	python	1		pending	
-Tests/clear_everything_space.py	python	1		pending	
-Tests/clear_recently_closed.py	python	1		pending	
-Tests/client_certificate.py	python	1		pending	
-Tests/close_beside_groups.py	python	1		pending	
-Tests/close_blank_beside_pins.py	python	1		pending	
-Tests/close_blank_beside_sleeping.py	python	1		pending	
-Tests/close_group.py	python	1		pending	
-Tests/close_grouped_tabs_setting.py	python	1		pending	
-Tests/close_in_group.py	python	1		pending	
-Tests/close_in_group_again.py	python	1		pending	
-Tests/close_last_tab.py	python	1		pending	
-Tests/close_opened_link.py	python	1		pending	
-Tests/close_panel.py	python	1		pending	
-Tests/close_picked.py	python	1		pending	
-Tests/close_pin_back.py	python	1		pending	
-Tests/close_window.py	python	1		pending	
-Tests/close_window_pins.py	python	1		pending	
-Tests/closed_process.py	python	1		pending	
-Tests/closed_window_new_tab.py	python	1		pending	
-Tests/closed_windows.py	python	1		pending	
-Tests/closing_tabs.py	python	1		pending	
-Tests/column_edge_held.py	python	1		pending	
-Tests/column_lazy.py	python	1		pending	
-Tests/column_menu.py	python	1	linux/tests/ui_sidebar_context_menu_xvfb.sh	ported	
-Tests/column_scroll.py	python	1		pending	
-Tests/command_bar.py	python	1		pending	
-Tests/command_window.py	python	1		pending	
-Tests/completion_keys.py	python	1		pending	
-Tests/cookies_survive_quit.py	python	1		pending	
-Tests/copy_image.py	python	1		pending	
-Tests/cross_site_cookies.py	python	1		pending	
-Tests/dark_filter_pictures.py	python	1		pending	
-Tests/dark_pages.py	python	1		pending	
-Tests/dark_pages_peek.py	python	1		pending	
-Tests/dark_svg_icons.py	python	1		pending	
-Tests/data_loss_1458.py	python	1		pending	
-Tests/defaults_write.py	python	1		pending	
-Tests/dialog_keys.py	python	1		pending	
-Tests/dnr_redirect_groups.py	python	1		pending	
-Tests/dnr_redirect_optional.py	python	1		pending	
-Tests/dns_retry.py	python	1		pending	
-Tests/dock_reopen.py	python	1		pending	
-Tests/download_keeps_tab.py	python	1		pending	
-Tests/download_quarantine.py	python	1		pending	
-Tests/download_retry.py	python	1		pending	
-Tests/download_twice.py	python	1		pending	
-Tests/edge_band_press.py	python	1		pending	
-Tests/edge_to_edge.py	python	1		pending	
-Tests/embedded_windows.py	python	1		pending	
-Tests/engine_suggestions.py	python	1		pending	
-Tests/escape_stops.py	python	1		pending	
-Tests/extension_background_page.py	python	1		pending	
-Tests/extension_chrome_version.py	python	1		pending	
-Tests/extension_clipboard_copy.py	python	1		pending	
-Tests/extension_command_keys.py	python	1		pending	
-Tests/extension_connect_empty_id.py	python	1		pending	
-Tests/extension_copies.py	python	1		pending	
-Tests/extension_dnr_shapes.py	python	1		pending	
-Tests/extension_encoding.py	python	1		pending	
-Tests/extension_folded_popup.py	python	1		pending	
-Tests/extension_frame_focus.py	python	1		pending	
-Tests/extension_framed_ports.py	python	1		pending	
-Tests/extension_group_events.py	python	1		pending	
-Tests/extension_header_rules.py	python	1		pending	
-Tests/extension_hls_media.py	python	1		pending	
-Tests/extension_i18n_empty.py	python	1		pending	
-Tests/extension_i18n_loose.py	python	1		pending	
-Tests/extension_initiator_frames.py	python	1		pending	
-Tests/extension_install_event.py	python	1		pending	
-Tests/extension_installed_reason.py	python	1		pending	
-Tests/extension_load_failure.py	python	1		pending	
-Tests/extension_localhost.py	python	1		pending	
-Tests/extension_management.py	python	1		pending	
-Tests/extension_module_await.py	python	1		pending	
-Tests/extension_nested_frame.py	python	1		pending	
-Tests/extension_new_window.py	python	1		pending	
-Tests/extension_offscreen_awake.py	python	1		pending	
-Tests/extension_open_popup.py	python	1		pending	
-Tests/extension_own_requests.py	python	1		pending	
-Tests/extension_page_doctype.py	python	1		pending	
-Tests/extension_page_icon.py	python	1		pending	
-Tests/extension_page_idle.py	python	1		pending	
-Tests/extension_page_policy.py	python	1		pending	
-Tests/extension_page_rate.py	python	1		pending	
-Tests/extension_page_script.py	python	1		pending	
-Tests/extension_panel_migration.py	python	1		pending	
-Tests/extension_panel_redirects.py	python	1		pending	
-Tests/extension_panel_sign_in.py	python	1		pending	
-Tests/extension_path_grants.py	python	1		pending	
-Tests/extension_peek_active.py	python	1		pending	
-Tests/extension_permission_rerun.py	python	1		pending	
-Tests/extension_polyfill_click.py	python	1		pending	
-Tests/extension_popup_follow.py	python	1		pending	
-Tests/extension_popup_link.py	python	1		pending	
-Tests/extension_popup_slow.py	python	1		pending	
-Tests/extension_popup_window_cookies.py	python	1		pending	
-Tests/extension_redirect_completed.py	python	1		pending	
-Tests/extension_regex_supported.py	python	1		pending	
-Tests/extension_rule_redirect.py	python	1		pending	
-Tests/extension_sandbox_pages.py	python	1		pending	
-Tests/extension_session_restart.py	python	1		pending	
-Tests/extension_signed_upgrade_fixture.py	python	1		pending	
-Tests/extension_site_access.py	python	1		pending	
-Tests/extension_state_survives.py	python	1		pending	
-Tests/extension_static_header_rules.py	python	1		pending	
-Tests/extension_storage_define.py	python	1		pending	
-Tests/extension_store_update.py	python	1		pending	
-Tests/extension_stylus.py	python	1		pending	
-Tests/extension_ubol.py	python	1		pending	
-Tests/extension_unmasked_address.py	python	1		pending	
-Tests/extension_update_held.py	python	1		pending	
-Tests/extension_worker_cookies.py	python	1		pending	
-Tests/extension_worker_cryptokey.py	python	1		pending	
-Tests/extension_worker_fetch.py	python	1		pending	
-Tests/extension_worker_ports.py	python	1		pending	
-Tests/extension_worker_vendor.py	python	1		pending	
-Tests/external_messaging.py	python	1		pending	
-Tests/failed_url_field.py	python	1		pending	
-Tests/field_caret.py	python	1		pending	
-Tests/field_close.py	python	1		pending	
-Tests/field_corpus.py	python	1		pending	
-Tests/field_cover_card.py	python	1		pending	
-Tests/field_keeps_keys.py	python	1		pending	
-Tests/field_keys.py	python	1		pending	
-Tests/field_modes.py	python	1		pending	
-Tests/field_page_keys.py	python	1		pending	
-Tests/field_scroll.py	python	1		pending	
-Tests/field_window_keys.py	python	1		pending	
-Tests/file_chooser.py	python	1		pending	
-Tests/fill_touch_id.py	python	1		pending	
-Tests/float_away_sight.py	python	1		pending	
-Tests/float_close_other.py	python	1		pending	
-Tests/float_iframe.py	python	1		pending	
-Tests/float_minimize.py	python	1		pending	
-Tests/float_players.py	python	1		pending	
-Tests/float_preview.py	python	1		pending	
-Tests/float_return.py	python	1		pending	
-Tests/float_settle.py	python	1		pending	
-Tests/float_song.py	python	1		pending	
-Tests/float_video.py	python	1		pending	
-Tests/float_video_size.py	python	1		pending	
-Tests/fold_all_groups.py	python	1		pending	
-Tests/fold_card.py	python	1		pending	
-Tests/fold_cover.py	python	1		pending	
-Tests/fold_flash.py	python	1		pending	
-Tests/fold_keep.py	python	1		pending	
-Tests/fold_pacing.py	python	1		pending	
-Tests/fold_to_icons.py	python	1		pending	
-Tests/fold_to_icons_pace.py	python	1		pending	
-Tests/forms_frames_attack.py	python	1		pending	
-Tests/frame_zoom.py	python	1		pending	
-Tests/framed_messages.py	python	1		pending	
-Tests/framed_storage.py	python	1		pending	
-Tests/fresh_window.py	python	1		pending	
-Tests/fresh_window_matrix.py	python	1		pending	
-Tests/front_link_group.py	python	1		pending	
-Tests/front_links_beside.py	python	1		pending	
-Tests/full_screen_chrome.py	python	1		pending	
-Tests/full_screen_key.py	python	1		pending	
-Tests/full_screen_reveal.py	python	1		pending	
-Tests/fullscreen_card.py	python	1		pending	
-Tests/fullscreen_escape.py	python	1		pending	
-Tests/fullscreen_exit.py	python	1		pending	
-Tests/fullscreen_lights.py	python	1		pending	
-Tests/gecko_tabs.py	python	1		pending	
-Tests/glyph_default.py	python	1		pending	
-Tests/go_to_selection.py	python	1		pending	
-Tests/group_band.py	python	1		pending	
-Tests/group_to_space.py	python	1		pending	
-Tests/handoff_scene.py	python	1		pending	
-Tests/hide_elements.py	python	1		pending	
-Tests/hide_elements_csp.py	python	1		pending	
-Tests/hide_elements_dynamic.py	python	1		pending	
-Tests/hide_elements_popup.py	python	1		pending	
-Tests/home_bookmark_names.py	python	1		pending	
-Tests/home_tiles.py	python	1		pending	
-Tests/icloud_groups.py	python	1		pending	
-Tests/icloud_groups_two_macs.py	python	1		pending	
-Tests/icloud_sync_off.py	python	1		pending	
-Tests/icloud_two_macs.py	python	1		pending	
-Tests/icon_column.py	python	1		pending	
-Tests/icons_open.py	python	1		pending	
-Tests/identifier_first.py	python	1		pending	
-Tests/idle_animations.py	python	1		pending	
-Tests/idle_energy.py	python	1		pending	
-Tests/imported_autofill.py	python	1		pending	
-Tests/internal_pages.py	python	1		pending	
-Tests/international_address_field.py	python	1		pending	
-Tests/iphone_ask.py	python	1		pending	
-Tests/itp_interaction.py	python	1		pending	
-Tests/keep_window_last_tab.py	python	1		pending	
-Tests/kept_icons.py	python	1		pending	
-Tests/keyboard.py	python	1		pending	
-Tests/launch_hang_pins.py	python	1		pending	
-Tests/launcher.py	python	1		pending	
-Tests/link_chooser.py	python	1		pending	
-Tests/link_menu.py	python	1		pending	
-Tests/link_place.py	python	1		pending	
-Tests/little_alone.py	python	1		pending	
-Tests/little_blank_link.py	python	1		pending	
-Tests/little_close_media.py	python	1		pending	
-Tests/little_scripting.py	python	1		pending	
-Tests/little_switcher.py	python	1		pending	
-Tests/little_window.py	python	1		pending	
-Tests/little_window_close.py	python	1		pending	
-Tests/little_window_commands.py	python	1		pending	
-Tests/live_folder_post_place.py	python	1		pending	
-Tests/live_folders.py	python	1		pending	
-Tests/live_icon_own_tab.py	python	1		pending	
-Tests/live_peek.py	python	1		pending	
-Tests/live_pins.py	python	1		pending	
-Tests/live_rate.py	python	1		pending	
-Tests/live_tabs.py	python	1		pending	
-Tests/live_tabs_call.py	python	1		pending	
-Tests/live_tabs_picks.py	python	1		pending	
-Tests/loading_line_document.py	python	1		pending	
-Tests/loading_line_shown.py	python	1		pending	
-Tests/loading_look_icons.py	python	1		pending	
-Tests/local_markdown.py	python	1		pending	
-Tests/local_names.py	python	1		pending	
-Tests/local_parent_folder.py	python	1		pending	
-Tests/local_paths.py	python	1		pending	
-Tests/local_text.py	python	1		pending	
-Tests/login_email_shapes.py	python	1		pending	
-Tests/login_shapes.py	python	1		pending	
-Tests/media_document.py	python	1		pending	
-Tests/media_keys.py	python	1		pending	
-Tests/media_player.py	python	1		pending	
-Tests/meet_capture.py	python	1		pending	
-Tests/meet_effects.py	python	1		pending	
-Tests/meet_pip.py	python	1		pending	
-Tests/mem_at_rest.py	python	1		pending	
-Tests/mem_many_tabs.py	python	1		pending	
-Tests/memory_close.py	python	1		pending	
-Tests/middle_window.py	python	1		pending	
-Tests/mirror_tabs.py	python	1		pending	
-Tests/modern_keys.py	python	1		pending	
-Tests/more_browsers.py	python	1		pending	
-Tests/move_picked.py	python	1		pending	
-Tests/msal_popup.py	python	1		pending	
-Tests/native_host_reap.py	python	1		pending	
-Tests/native_port_idle.py	python	1		pending	
-Tests/native_port_page_crash.py	python	1		pending	
-Tests/nav_click.py	python	1		pending	
-Tests/new_tab_end.py	python	1		pending	
-Tests/new_tab_escape.py	python	1		pending	
-Tests/new_tab_focus.py	python	1		pending	
-Tests/new_tab_grouped_blank.py	python	1		pending	
-Tests/new_tab_in_group.py	python	1		pending	
-Tests/new_tab_keys_later.py	python	1		pending	
-Tests/new_tab_minimised.py	python	1		pending	
-Tests/new_tab_row_top.py	python	1		pending	
-Tests/new_tabs_private.py	python	1		pending	
-Tests/new_window_front.py	python	1		pending	
-Tests/newtab_arc.py	python	1		pending	
-Tests/newtab_choice.py	python	1		pending	
-Tests/newtab_extension_focus.py	python	1		pending	
-Tests/newtab_extension_ownbox.py	python	1		pending	
-Tests/newtab_extension_title.py	python	1		pending	
-Tests/newtab_floating_extension.py	python	1		pending	
-Tests/newtab_floating_group.py	python	1		pending	
-Tests/newtab_recent.py	python	1		pending	
-Tests/office_desktop_app.py	python	1		pending	
-Tests/one_click_one_tab.py	python	1		pending	
-Tests/onepassword_inline.py	python	1		pending	
-Tests/open_app_always.py	python	1		pending	
-Tests/open_html_file.py	python	1		pending	
-Tests/option_click_split.py	python	1		pending	
-Tests/overlay_pointer.py	python	1		pending	
-Tests/page_activity.py	python	1		pending	
-Tests/page_seen.py	python	1		pending	
-Tests/panel_cookies.py	python	1		pending	
-Tests/panel_lax.py	python	1		pending	
-Tests/panel_private.py	python	1		pending	
-Tests/passkey_extension.py	python	1		pending	
-Tests/passkey_frames.py	python	1		pending	
-Tests/passkey_large_blob.py	python	1		pending	
-Tests/passkey_overlays.py	python	1		pending	
-Tests/passkeys_off_signin.py	python	1		pending	
-Tests/password_false_offer.py	python	1		pending	
-Tests/password_only.py	python	1		pending	
-Tests/password_only_mixed.py	python	1		pending	
-Tests/passwords_list.py	python	1		pending	
-Tests/pdf_zoom.py	python	1		pending	
-Tests/peek_caret_keys.py	python	1		pending	
-Tests/peek_cmd_l.py	python	1		pending	
-Tests/peek_crisp.py	python	1		pending	
-Tests/peek_keep_keys.py	python	1		pending	
-Tests/peek_pinch.py	python	1		pending	
-Tests/peek_stays.py	python	1		pending	
-Tests/peek_zoom.py	python	1		pending	
-Tests/perf_many_tabs.py	python	1		pending	
-Tests/perf_profile.py	python	1		pending	
-Tests/perf_profile_sum.py	python	1		pending	
-Tests/perf_tools.py	python	1		pending	
-Tests/picture_link_menu.py	python	1		pending	
-Tests/pin_drag.py	python	1		pending	
-Tests/pin_folder_scroll.py	python	1		pending	
-Tests/pin_folder_to_space.py	python	1		pending	
-Tests/pin_folders.py	python	1		pending	
-Tests/pin_icon_home.py	python	1		pending	
-Tests/pin_line.py	python	1		pending	
-Tests/pin_links_tabs.py	python	1		pending	
-Tests/pin_names.py	python	1		pending	
-Tests/pin_peek.py	python	1		pending	
-Tests/pin_rehome.py	python	1		pending	
-Tests/pin_same_tab.py	python	1		pending	
-Tests/pin_site_card.py	python	1		pending	
-Tests/pin_split.py	python	1		pending	
-Tests/pin_swap.py	python	1		pending	
-Tests/pin_tiers.py	python	1		pending	
-Tests/pin_to_space.py	python	1		pending	
-Tests/pins_home.py	python	1		pending	
-Tests/pointer_lock.py	python	1		pending	
-Tests/popunders.py	python	1		pending	
-Tests/popup_blocked.py	python	1		pending	
-Tests/popup_signin_accounts.py	python	1		pending	
-Tests/popups.py	python	1		pending	
-Tests/private_extensions.py	python	1		pending	
-Tests/private_tab_window.py	python	1		pending	
-Tests/private_window_lone_blank.py	python	1		pending	
-Tests/profile_extensions.py	python	1		pending	
-Tests/profile_growth.py	python	1		pending	
-Tests/profile_order.py	python	1		pending	
-Tests/profile_shortcuts.py	python	1		pending	
-Tests/profile_switch_name.py	python	1		pending	
-Tests/profiles.py	python	1		pending	
-Tests/profiles_one_window.py	python	1		pending	
-Tests/proxy_live.py	python	1		pending	
-Tests/put_down_back.py	python	1		pending	
-Tests/rebound_arrow_keys.py	python	1		pending	
-Tests/recording_pill.py	python	1		pending	
-Tests/reddit_ads.py	python	1		pending	
-Tests/reload_selected.py	python	1		pending	
-Tests/reload_shortcut.py	python	1		pending	
-Tests/remote_markdown.py	python	1		pending	
-Tests/remove_passwords.py	python	1		pending	
-Tests/reopen_history.py	python	1		pending	
-Tests/reopen_own_pages.py	python	1		pending	
-Tests/restored_tab_signin.py	python	1		pending	
-Tests/return_takes_top.py	python	1		pending	
-Tests/run-ci-tests.py	python	1		pending	
-Tests/safari_apps.py	python	1		pending	
-Tests/safari_direct.py	python	1		pending	
-Tests/saved_cards.py	python	1		pending	
-Tests/scroll_chain_menu.py	python	1		pending	
-Tests/scroll_perf.py	python	1		pending	
-Tests/security_key_passkeys_off.py	python	1		pending	
-Tests/select_time.py	python	1		pending	
-Tests/self_close_tab.py	python	1		pending	
-Tests/service_workers_update.py	python	1		pending	
-Tests/session_cookie_fetch.py	python	1		pending	
-Tests/session_rules_kept.py	python	1		pending	
-Tests/settings_layout.py	python	1		pending	
-Tests/shape_elements.py	python	1		pending	
-Tests/shared_pins.py	python	1		pending	
-Tests/shift_return.py	python	1		pending	
-Tests/shim_cost.py	python	1		pending	
-Tests/shim_order.py	python	1		pending	
-Tests/side_hover.py	python	1		pending	
-Tests/side_panel.py	python	1		pending	
-Tests/site_card_anchor.py	python	1		pending	
-Tests/site_card_click.py	python	1		pending	
-Tests/site_panel.py	python	1		pending	
-Tests/site_search.py	python	1		pending	
-Tests/site_search_ports.py	python	1		pending	
-Tests/site_search_suggestions.py	python	1		pending	
-Tests/site_styles.py	python	1		pending	
-Tests/sleep_inner_scroll.py	python	1		pending	
-Tests/sleep_keeps_signin.py	python	1		pending	
-Tests/sleep_pictures.py	python	1		pending	
-Tests/slide_column.py	python	1		pending	
-Tests/spa_swipe_back.py	python	1		pending	
-Tests/space_arc_replace.py	python	1		pending	
-Tests/space_command_numbers.py	python	1		pending	
-Tests/space_delete.py	python	1		pending	
-Tests/space_delete_first.py	python	1		pending	
-Tests/space_gradient.py	python	1		pending	
-Tests/space_history.py	python	1		pending	
-Tests/space_history_seed.py	python	1		pending	
-Tests/space_landing.py	python	1		pending	
-Tests/space_links.py	python	1		pending	
-Tests/space_name_foot.py	python	1		pending	
-Tests/space_order.py	python	1		pending	
-Tests/space_pace.py	python	1		pending	
-Tests/space_page_ahead.py	python	1		pending	
-Tests/space_roomy.py	python	1		pending	
-Tests/space_shortcuts.py	python	1		pending	
-Tests/space_sign_ins.py	python	1		pending	
-Tests/space_swipe_alone.py	python	1		pending	
-Tests/space_swipe_colour.py	python	1		pending	
-Tests/space_swipe_once.py	python	1		pending	
-Tests/space_swipe_plain.py	python	1		pending	
-Tests/space_switch.py	python	1		pending	
-Tests/space_switch_paint.py	python	1		pending	
-Tests/space_switch_time.py	python	1		pending	
-Tests/space_turn_on.py	python	1		pending	
-Tests/space_wheel_run.py	python	1		pending	
-Tests/spaces_moving_on.py	python	1		pending	
-Tests/spaces_quit_keep.py	python	1		pending	
-Tests/spaces_spread.py	python	1		pending	
-Tests/split_caret_kept.py	python	1		pending	
-Tests/split_controls.py	python	1		pending	
-Tests/split_layout.py	python	1		pending	
-Tests/split_many.py	python	1		pending	
-Tests/split_selected.py	python	1		pending	
-Tests/split_settings_pane.py	python	1		pending	
-Tests/split_view.py	python	1		pending	
-Tests/storage_access.py	python	1		pending	
-Tests/stuck_process.py	python	1		pending	
-Tests/sub_path_icons.py	python	1		pending	
-Tests/svg_icons.py	python	1		pending	
-Tests/swipe_intent.py	python	1		pending	
-Tests/swipe_scrollers.py	python	1		pending	
-Tests/swipe_setting.py	python	1		pending	
-Tests/swipe_sheets.py	python	1		pending	
-Tests/switcher_address.py	python	1		pending	
-Tests/switcher_behind.py	python	1		pending	
-Tests/sync_default.py	python	1		pending	
-Tests/sync_two_macs.py	python	1		pending	
-Tests/tab_click_keeps_name.py	python	1		pending	
-Tests/tab_click_renames.py	python	1		pending	
-Tests/tab_rename_side.py	python	1		pending	
-Tests/tab_switcher.py	python	1		pending	
-Tests/tab_titles.py	python	1		pending	
-Tests/tabs_loading.py	python	1		pending	
-Tests/text_replacement.py	python	1		pending	
-Tests/top_band_field.py	python	1		pending	
-Tests/top_row_fit.py	python	1		pending	
-Tests/top_row_vertical.py	python	1		pending	
-Tests/translate_page.py	python	1		pending	
-Tests/typed_redirect_completes.py	python	1		pending	
-Tests/undo_reopens.py	python	1		pending	
-Tests/uptime_churn.py	python	1		pending	
-Tests/userjs_links.py	python	1		pending	
-Tests/video_keys.py	python	1		pending	
-Tests/wake_layout.py	python	1		pending	
-Tests/wake_picture.py	python	1		pending	
-Tests/web_auth_quiet.py	python	1		pending	
-Tests/webmail.py	python	1		pending	
-Tests/website_popups.py	python	1		pending	
-Tests/wheel_glide.py	python	1		pending	
-Tests/window_frame.py	python	1		pending	
-Tests/window_fullscreen_escape.py	python	1		pending	
-Tests/window_managers.py	python	1		pending	
-Tests/window_zoom_pace.py	python	1		pending	
-Tests/x_login.py	python	1		pending	
-Tests/youtube_ads.py	python	1		pending	
-Tests/youtube_black.py	python	1		pending	
-Tests/youtube_hold.py	python	1		pending	
-Tests/youtube_home.py	python	1		pending	
-Tests/youtube_switch.py	python	1		pending	
-Tests/zen_open_tabs.py	python	1		pending	
-Tests/zen_spaces.py	python	1		pending	
-Tests/zoom_swipe.py	python	1		pending	
-Tests/zoom_swipe_back.py	python	1		pending	
+Tests/SearchTests/AccountListKeysTests.swift	swift	14		pending	sign-in account fill bar is click-only in Linux; keyboard account-list navigation test missing
+Tests/SearchTests/AccountListRoomTests.swift	swift	7		macos-only	Apple Passwords account list under sign-in box (AppKit/SwiftUI layout); Apple Passwords not on Linux
+Tests/SearchTests/ActiveMarkDarkTests.swift	swift	2		pending	Top-tab active-mark grey in dark windows; Linux top strip has no matching colour/rendering test
+Tests/SearchTests/AdWallsTests.swift	swift	5		pending	AdWalls site stand-in ad-blocker script is not in the Linux port
+Tests/SearchTests/AddressCommandTests.swift	swift	9	linux/tests/test_omnibox.c, linux/tests/ui_omnibox_xvfb.sh	ported	Fuzzy/typo/abbreviation, IDN, email typo, clean link, omnibox commands and completion covered
+Tests/SearchTests/AddressDeleteLineTests.swift	swift	3		pending	address-field editing shortcut; no matching Linux test
+Tests/SearchTests/AddressDragOutTests.swift	swift	3		macos-only	AppKit/SwiftUI drag-out to Finder (.webloc); macOS drag-and-drop only
+Tests/SearchTests/AddressLineLaunchTests.swift	swift	9		pending	address field launch/focus behavior exists; no matching Linux test
+Tests/SearchTests/AddressTests.swift	swift	10	linux/tests/test_address.c, linux/tests/test_omnibox.c	ported	address parsing/local hosts/IDN/punycode
+Tests/SearchTests/AgentCardTests.swift	swift	2		pending	agent card UI not ported to Linux
+Tests/SearchTests/AgentControlTests.swift	swift	29		pending	AgentControl/agent.sock not ported to Linux (README AI row)
+Tests/SearchTests/AgentQuestionPlaceTests.swift	swift	2		pending	Agent question/place feature (AgentControl) not ported to Linux
+Tests/SearchTests/AgentTrustTests.swift	swift	19		macos-only	agent trust uses macOS code-signing/Keychain checks; agent control not in Linux port
+Tests/SearchTests/AlertCallTests.swift	swift	4		pending	WebKit JS-alert-during-call suppression not ported/tested
+Tests/SearchTests/AllURLsRemovalTests.swift	swift	1		pending	extensions shim exists; permissions.remove host-permission removal missing in Linux port
+Tests/SearchTests/AppSitesTests.swift	swift	9		pending	always-allow site-to-open-app setting missing in Linux port
+Tests/SearchTests/ApplePasswordsOfferTests.swift	swift	11		macos-only	Apple Passwords integration helper and offer flow (macOS-only service)
+Tests/SearchTests/ApplePasswordsRowTests.swift	swift	5		macos-only	Apple Passwords helper (macOS service)
+Tests/SearchTests/ApplePasswordsTests.swift	swift	81		macos-only	Apple Passwords helper protocol/Keychain integration; macOS-only service
+Tests/SearchTests/ApplePasswordsVectors.swift	swift	0		macos-only	Apple Passwords/iCloud Passwords client vectors; not on Linux
+Tests/SearchTests/ArcIconTests.swift	swift	3		pending	Arc space icon mapping not implemented in Linux spaces import
+Tests/SearchTests/ArcToolbarTests.swift	swift	4		pending	Show Toolbar / per-pane toolbar not implemented in Linux port
+Tests/SearchTests/ArchiveTests.swift	swift	9		pending	recently-closed list exists; month/cap/search closed-tab archive not ported
+Tests/SearchTests/AtRestTests.swift	swift	17		pending	address-at-rest display (registrable domain/punycode lookalike) not in Linux port
+Tests/SearchTests/AutoplayChoiceTests.swift	swift	3		pending	Autoplay choices setting not present in Linux port
+Tests/SearchTests/BackupsWipeStrayTests.swift	swift	1		pending	crash leftover .writing cleanup on Clear History not in Linux history.c
+Tests/SearchTests/BarFolderIconsTests.swift	swift	2		macos-only	AppKit NSMenu macOS 27 image-visibility workaround
+Tests/SearchTests/BenchAuthorizationTests.swift	swift	2		pending	Mac hidden-probe bench token authorization; Linux port has no bench harness
+Tests/SearchTests/BenchOpenStoreTests.swift	swift	1		pending	macOS bench probe harness not present in Linux port
+Tests/SearchTests/BlankAheadTests.swift	swift	4		pending	Space-swipe blank-tab preview not ported
+Tests/SearchTests/BlockedPopupsTests.swift	swift	11		pending	basic popup blocker exists; per-site allow list/private rules missing and untested
+Tests/SearchTests/BookmarkAllTabsTests.swift	swift	2		pending	Bookmark All Tabs action not present in Linux port
+Tests/SearchTests/BookmarkExtensionsDoorTests.swift	swift	3		pending	sidebar buttons exist; right-click/double-click door behaviour untested in Linux
+Tests/SearchTests/BookmarkFolderMemoryTests.swift	swift	4		pending	Bookmarks folders exist in Linux; per-profile last-folder memory missing
+Tests/SearchTests/BookmarkIconArrivalTests.swift	swift	1		pending	Linux has favicon update in tab rows (main.c); no test for bookmark icon cache arrival redraw
+Tests/SearchTests/BookmarkMenuEverywhereTests.swift	swift	2		pending	bookmark context menus exist; menu-parity/Move-to test missing
+Tests/SearchTests/BookmarkOutlineNamesTests.swift	swift	1		pending	SwiftUI bookmarks list name-retention behavior; Linux bookmarks manager untested
+Tests/SearchTests/BookmarksAfterHistoryTests.swift	swift	3		pending	bookmarks-after-history setting not ported (Linux merges history first)
+Tests/SearchTests/BookmarksBarFoldTests.swift	swift	1		pending	bookmarks bar with folded column not covered by Linux sidebar UI tests
+Tests/SearchTests/BookmarksBarMenuTests.swift	swift	3		pending	bookmarks bar context menu actions untested on Linux
+Tests/SearchTests/BookmarksBarUnderStripTests.swift	swift	10		pending	bookmarks bar under top tab strip layout not covered (top layout in ui_sidebar_xvfb.sh)
+Tests/SearchTests/BookmarksExportTests.swift	swift	10		pending	Partial: HTML export/import covered by test_bookmarks.c and test_migration.c; Chrome-shape export, replace-vs-merge, backups and counts not in Linux
+Tests/SearchTests/BrowserDiscoveryTests.swift	swift	9		pending	browser profile discovery not implemented in Linux (manual import only); macOS keychain/permission paths
+Tests/SearchTests/BrowserImportBoundaryTests.swift	swift	6		pending	Browser-profile import path/symlink boundary not implemented (Linux importer parses HTML/JSON only)
+Tests/SearchTests/BrowserViewConstraintsTests.swift	swift	3		macos-only	macOS AppKit/SwiftUI window constraint-update limit
+Tests/SearchTests/CaptivePortalTests.swift	swift	3	linux/tests/test_neterror.c, linux/tests/ui_http_auth_xvfb.sh	ported	Network failure classification plus captive-portal probe/banner covered
+Tests/SearchTests/CaptureChoicesTests.swift	swift	4		pending	per-host media permission covered in test_sites.c; combined camera+mic capture choices not covered
+Tests/SearchTests/CardFullScreenTests.swift	swift	3		macos-only	AppKit full-screen card / ProMotion non-opaque backing are macOS-only
+Tests/SearchTests/CertificateExceptionTests.swift	swift	3		pending	Per-certificate Continue Anyway TLS exception not implemented
+Tests/SearchTests/ChromeThemeTests.swift	swift	1		pending	Chrome theme detection/refusal missing in Linux port
+Tests/SearchTests/CleanLinkTests.swift	swift	5	linux/tests/test_omnibox.c, linux/tests/ui_omnibox_xvfb.sh	ported	clean_link rules (tracking params, signed URLs, share ids, non-web URLs) and copy/open covered
+Tests/SearchTests/ClearBrowsingDataTests.swift	swift	4		pending	clear ranges covered in test_privacy.c; History 'Clear Browsing Data…' menu flow not covered
+Tests/SearchTests/ClearHistorySpanTests.swift	swift	10		pending	Partial: test_privacy.c covers hour/day/all clear spans and persistence; week/month/custom ranges, archived tabs, backups and download aliases untested
+Tests/SearchTests/ClearRecentlyClosedTests.swift	swift	3		pending	Linux clear-history does not clear or preserve recently-closed list as specified
+Tests/SearchTests/CloseBothTests.swift	swift	3		pending	split pair remembered as one on reopen; no Linux test for Close Both/reopen
+Tests/SearchTests/CloseClickTests.swift	swift	4		pending	regular tab cross-click isolation untested; Linux only tests icons-only strip close
+Tests/SearchTests/CloseKeysTests.swift	swift	6		pending	close-key opt-in settings missing in Linux port
+Tests/SearchTests/CloseTabsBelowTests.swift	swift	20		pending	Close-others/below/above/clear-tabs batching and batch undo not ported to Linux
+Tests/SearchTests/ClosedRowKeyTests.swift	swift	1		pending	Closed-tabs row key state not ported/tested
+Tests/SearchTests/ColumnCarryTests.swift	swift	16		macos-only	Core Animation snapshot of the SwiftUI column during a full-screen profile switch; no Linux equivalent
+Tests/SearchTests/ColumnCoverHoverTests.swift	swift	2		pending	Linux sidebar/peek exist but column hover-cover pointer behaviour untested
+Tests/SearchTests/ColumnDragPaceTests.swift	swift	2		pending	Linux GTK drag reorder exists; SwiftUI pacing/no-publish behavior untested
+Tests/SearchTests/ColumnDragTests.swift	swift	2		pending	column edge resize/drag and write-once behaviour missing in Linux port
+Tests/SearchTests/ColumnMenuReopenTests.swift	swift	1	linux/tests/ui_sidebar_context_menu_xvfb.sh	ported	Linux sidebar column-menu UI test covers Reopen Closed Tab in the column context menu
+Tests/SearchTests/CompositionReturnTests.swift	swift	1		pending	IME composition Return filtering not implemented/tested in Linux port
+Tests/SearchTests/ContactFillTests.swift	swift	19		macos-only	Contacts framework card fill (CNContactStore) has no Linux counterpart
+Tests/SearchTests/CopyAddressTabTests.swift	swift	1		pending	copy-address action exists (test_menu.c); peek/tab target behavior untested
+Tests/SearchTests/CrashCountTests.swift	swift	2		pending	crash-loop reload limit missing in Linux port
+Tests/SearchTests/CrashLoopTests.swift	swift	9		pending	Web-process crash-loop guard/reload recovery not ported to Linux
+Tests/SearchTests/CrxLengthTests.swift	swift	4		pending	CRX parse/key-id checked in test_extensions.c; cryptographic signature verification not implemented
+Tests/SearchTests/CustomFiltersTests.swift	swift	4		pending	custom rules covered by test_filters.c/test_adblock.c; subscription refresh/manifest tests missing
+Tests/SearchTests/DNSRetryTests.swift	swift	14		pending	DNS retry basic run covered by ui_http_auth_xvfb.sh; backoff/eligibility rules untested
+Tests/SearchTests/DataLossTests.swift	swift	13		pending	file backup/recovery before replace missing in Linux port
+Tests/SearchTests/DataPagesTests.swift	swift	12		pending	JSON/XML/feed tree viewer missing in Linux docview
+Tests/SearchTests/DefaultsOnTests.swift	swift	7		pending	Linux defaults covered by test_settings.c; retired Mac switches/wheel-glide physics test missing
+Tests/SearchTests/DevModeTests.swift	swift	6	linux/tests/test_devmode.c,linux/tests/test_privacy.c	ported	test_devmode.c covers local hosts, per-site choices/defaults, persistence; test_privacy.c private-tab rules
+Tests/SearchTests/DevToolsStageFocusTests.swift	swift	1		pending	DevTools stage focus behavior not replicated/tested on Linux
+Tests/SearchTests/DockMenuTests.swift	swift	1		macos-only	NSApplication Dock menu (macOS Dock integration)
+Tests/SearchTests/DownloadDragOutTests.swift	swift	5		macos-only	AppKit NSURL pasteboard drag-out from the Downloads row to a page; no Linux drag-out counterpart
+Tests/SearchTests/DownloadFlightTests.swift	swift	7		macos-only	AppKit/SwiftUI download-flight animation geometry and timing test
+Tests/SearchTests/DownloadFoldersTests.swift	swift	2		pending	Linux strips path components in downloads_unique_path; subfolder preservation not ported
+Tests/SearchTests/DownloadLifecycleTests.swift	swift	19		pending	downloads speed/duplicate tests only (test_downloads.c); lifecycle/resume/private untested
+Tests/SearchTests/DownloadReplaceTests.swift	swift	3		pending	Linux downloads tested for unique naming (test_downloads.c) but not replace-over-existing-file
+Tests/SearchTests/DownloadTwiceTests.swift	swift	12		pending	test_downloads.c covers URL duplicate active/finished/failed; file-identity/profile/address/blob cases missing
+Tests/SearchTests/DownloadsAnchorTests.swift	swift	2		pending	Linux downloads panel exists (test_downloads.c, ui_integration_xvfb.sh); SwiftUI downloads card anchor next to sidebar buttons not tested
+Tests/SearchTests/DownloadsOpeningTests.swift	swift	12		pending	downloads panel/settings exist; open-destination choices and floating-card layout not ported
+Tests/SearchTests/DragStripDoubleClickTests.swift	swift	8		macos-only	AppKit NSThemeFrame title-bar double-click recognizer
+Tests/SearchTests/DropTextTests.swift	swift	3		pending	text dropped on tabs searches/opens behaviour not covered by Linux tests
+Tests/SearchTests/DuplicateTabHistoryTests.swift	swift	3		pending	Linux duplicate tab reopens the URL in a new tab without copying back/forward history
+Tests/SearchTests/DuskApartTests.swift	swift	1		pending	darken-light-pages exists in Linux, but peek-page handling differs and is untested
+Tests/SearchTests/DuskGoogleEditorsTests.swift	swift	2		pending	Google Docs/Sheets darken exemption not implemented
+Tests/SearchTests/DuskSwitchTests.swift	swift	1		pending	darken-light-pages setting exists; hidden-in-light visibility rule untested
+Tests/SearchTests/EmailTypoTests.swift	swift	4	linux/tests/test_omnibox.c, linux/tests/ui_omnibox_xvfb.sh	ported	email-typo completion and UI flow covered
+Tests/SearchTests/EmptyHalfOpenTabsTests.swift	swift	4		pending	empty split pane open-tab completion untested on Linux
+Tests/SearchTests/EngineSuggestTests.swift	swift	15	linux/tests/test_suggest.c	ported	Linux test_suggest.c covers engine endpoints/HTTPS, privacy filter, OpenSearch parse/limit, merge and debounce/cancel
+Tests/SearchTests/EscapeBlankBackTests.swift	swift	2		pending	Escape-on-blank-tab back-target behavior not ported/tested
+Tests/SearchTests/ExtensionClipboardTests.swift	swift	7		pending	extension clipboard fallback untested/not ported on Linux
+Tests/SearchTests/ExtensionDownloadNameTests.swift	swift	3		pending	downloads.download API filename handling not in Linux extension loader
+Tests/SearchTests/ExtensionDownloadPageTests.swift	swift	1		pending	chrome.downloads API not in Linux extension shim; private-tab download routing untested
+Tests/SearchTests/ExtensionErrorsTests.swift	swift	2		pending	extension runtime.lastError/WebKit error bridging not in Linux extension shim
+Tests/SearchTests/ExtensionExternalTests.swift	swift	6		pending	externally_connectable matching not ported
+Tests/SearchTests/ExtensionFetchTests.swift	swift	39		pending	extension credentialed fetch/cookie rules missing in Linux port
+Tests/SearchTests/ExtensionFileAccessTests.swift	swift	2		pending	Linux extension loader does not enforce file:// denial rules; no test
+Tests/SearchTests/ExtensionFolderLinkTests.swift	swift	1		pending	Extension folder symlink containment not implemented/tested in Linux loader (no realpath containment)
+Tests/SearchTests/ExtensionIdentityShimTests.swift	swift	4		pending	chrome.identity shim not ported
+Tests/SearchTests/ExtensionKeyWebKitTakesTests.swift	swift	4		pending	extension command key validation for WebKit not in Linux loader/tests
+Tests/SearchTests/ExtensionLimitsTests.swift	swift	2		macos-only	macOS 15 WebKit WebAssembly extension limitation (Extensions.cantDo)
+Tests/SearchTests/ExtensionLoadRaceTests.swift	swift	1		pending	extension enable/disable-during-load race not covered (manifest/store in test_extensions.c)
+Tests/SearchTests/ExtensionNativePermissionTests.swift	swift	4		pending	Partial: test_extensions.c covers one-shot native messaging framing/host checks; manifest nativeMessaging permission gating not enforced in Linux loader
+Tests/SearchTests/ExtensionOptionalGrantsTests.swift	swift	5		pending	optional permissions grants persistence not implemented in Linux
+Tests/SearchTests/ExtensionPagePolicyTests.swift	swift	4		pending	MV3 extension CSP minimum policy not ported
+Tests/SearchTests/ExtensionPageScriptTests.swift	swift	5		pending	web_accessible_resources page-script policy missing in Linux port
+Tests/SearchTests/ExtensionPeekPrivacyTests.swift	swift	2		pending	Extension visibility of peek/private tabs not implemented in Linux
+Tests/SearchTests/ExtensionPermissionQueryTests.swift	swift	1		pending	navigator.permissions.query for extension origins not implemented/tested in Linux loader
+Tests/SearchTests/ExtensionPinOrderTests.swift	swift	9		pending	extension action pin ordering not implemented in Linux sidebar
+Tests/SearchTests/ExtensionPinnedTabTests.swift	swift	1		pending	chrome.tabs.create pinned handling not ported
+Tests/SearchTests/ExtensionPopupMultiwindowTests.swift	swift	2		pending	multiwindow extension popup anchoring untested on Linux
+Tests/SearchTests/ExtensionPopupSizingTests.swift	swift	5		pending	action popup covered by ui_extensions_xvfb.sh; popup sizing bounds not covered
+Tests/SearchTests/ExtensionPopupWindowTests.swift	swift	3		pending	Partial: ui_extensions_xvfb.sh opens an action popup; chrome.windows.create popup model/session persistence not in Linux
+Tests/SearchTests/ExtensionPortTests.swift	swift	1		pending	runtime ports/message routing not implemented in Linux extension shim
+Tests/SearchTests/ExtensionProxyTests.swift	swift	29		pending	chrome.proxy.settings/proxy relay not ported
+Tests/SearchTests/ExtensionRuleRedirectTests.swift	swift	13		pending	declarativeNetRequest redirect/ruleset translation missing in Linux port
+Tests/SearchTests/ExtensionSandboxTests.swift	swift	5		pending	Extension sandbox page serving/CSP not implemented in Linux shim
+Tests/SearchTests/ExtensionScriptingTests.swift	swift	1		pending	extension scripting/forwarding API not ported
+Tests/SearchTests/ExtensionShimGateTests.swift	swift	1		pending	chrome.* shim permission-family gating not tested by test_extensions.c
+Tests/SearchTests/ExtensionSiteAccessTests.swift	swift	14		pending	per-extension Runs on site access settings not covered by Linux tests
+Tests/SearchTests/ExtensionSiteGrantTests.swift	swift	6		pending	optional host permissions/site access grants not in Linux extension loader
+Tests/SearchTests/ExtensionSitePatternsTests.swift	swift	15		pending	Partial: match patterns tested in test_extensions.c; Some-sites minimal-pattern grants are not in the Linux loader
+Tests/SearchTests/ExtensionStaticHeaderRulesTests.swift	swift	3		pending	static declarativeNetRequest header rules not implemented in Linux
+Tests/SearchTests/ExtensionUpdateTests.swift	swift	4		pending	Extension update scheduling/retry not ported
+Tests/SearchTests/ExtensionWakeInjectTests.swift	swift	2		pending	extension worker wake injection dedupe missing in Linux port
+Tests/SearchTests/ExtensionWatchShimTests.swift	swift	8		pending	Shim tabGroups/idle event ports not implemented in Linux shim
+Tests/SearchTests/ExtensionWatchTests.swift	swift	13		pending	Extension tab-group/idle event watching not implemented in Linux lightweight extension loader
+Tests/SearchTests/ExtensionWorkerLinkTests.swift	swift	3		pending	extension workers not supported in Linux loader
+Tests/SearchTests/ExtensionWorkerPortTests.swift	swift	14		pending	extension worker port/observer behavior not in Linux lightweight loader
+Tests/SearchTests/ExtensionsAtAddressTests.swift	swift	7		pending	Extension icons beside address field layout feature missing in Linux UI (only sidebar extension button row)
+Tests/SearchTests/FaviconMemoryTests.swift	swift	3		pending	Linux uses WebKit favicon directly; no favicon cache memory cap/clear on history test
+Tests/SearchTests/FetchEntryTests.swift	swift	14		pending	Linux has download speed/duplicate tests; resume, stall, retry, cancel, copy-fetch states missing
+Tests/SearchTests/FieldFinishTests.swift	swift	6		pending	test_address.c covers canonicalization; completion-row/Shift-Return behavior untested
+Tests/SearchTests/FileReadRootTests.swift	swift	8		pending	file:// read-root restriction not implemented/tested in Linux
+Tests/SearchTests/FilterResponsesTests.swift	swift	5		pending	ABP compile covered by test_filters.c; response/redirect-rule conversion and WebKit injection not ported
+Tests/SearchTests/FilterRulesTests.swift	swift	13	linux/tests/test_adblock.c,linux/tests/test_filters.c	ported	test_adblock.c/test_filters.c cover ABP anchors, options, exception ordering, cosmetics, caps and compile JSON
+Tests/SearchTests/FilterRulesWebKitMatchTests.swift	swift	3		pending	WebKit content-blocker matching of domain rules untested; unit compilation covered by test_filters.c
+Tests/SearchTests/FindReturnTests.swift	swift	0		pending	find next/prev wrap covered in test_reading.c; Shift+Return in Find not covered
+Tests/SearchTests/FindStageTests.swift	swift	4		pending	Partial: FindState label/wrap covered by test_reading.c; find-bar focus and split-pane stage behaviour untested
+Tests/SearchTests/FloatDisplaysTests.swift	swift	3		pending	PiP float window exists; multi-display edge clamping untested
+Tests/SearchTests/FloatResizeTests.swift	swift	8		pending	Linux PiP float window exists (ui_pip_xvfb.sh); resize handles, aspect ratio and screen-edge snapping not implemented/tested
+Tests/SearchTests/FloatUnseenTests.swift	swift	7		pending	PiP commands/media covered by test_pip.c/test_pip_js.js/ui_pip_xvfb.sh; unseen/muted auto-float isolation rules not ported/tested
+Tests/SearchTests/FloatingAddressCommandTests.swift	swift	2		pending	floating address option missing in Linux port
+Tests/SearchTests/FloatingSidebarShortcutTests.swift	swift	2		pending	Floating hidden sidebar gesture not in Linux sidebar implementation
+Tests/SearchTests/FoldDwellTests.swift	swift	8		pending	Hover-reveal sidebar/top-strip fold dwell behaviour not implemented/tested in Linux port
+Tests/SearchTests/FoldFlingTests.swift	swift	5		pending	folded column edge-fling gesture to reveal sidebar not implemented in Linux
+Tests/SearchTests/FoldGlassTests.swift	swift	1		pending	fold glass transition untested on Linux
+Tests/SearchTests/FoldIconsEdgeTests.swift	swift	8		pending	icons-only strip covered by ui_sidebar_xvfb.sh; edge hover titles/folded column edge not covered
+Tests/SearchTests/FoldIconsSwitchTests.swift	swift	5		pending	Partial: ui_sidebar_xvfb.sh covers fold/layout persistence; interaction of temporary icons fold with the Settings switch untested
+Tests/SearchTests/FoldStaysPutTests.swift	swift	6		pending	Linux sidebar fold exists; hover/edge fold-stays-put behaviour and tests missing
+Tests/SearchTests/FoldTitleTests.swift	swift	3		pending	Dynamic column-fold menu title not tested (test_menu.c covers action state only)
+Tests/SearchTests/FoldedColumnDragTests.swift	swift	2		pending	tab drag reorder exists; folded-column drag split guard test missing
+Tests/SearchTests/FollowFileTests.swift	swift	5		pending	settings file hot-reload/reread missing in Linux port
+Tests/SearchTests/FormFieldCorpusTests.swift	swift	17		pending	One-time-code/message-code field handling not ported to Linux
+Tests/SearchTests/FormFrameTests.swift	swift	1		pending	Linux injects login/autofill scripts; same-origin frame restriction for forms script not tested
+Tests/SearchTests/FormRelayOriginTests.swift	swift	2		pending	password fill injected top-frame only; cross-origin frame relay guard not implemented/tested
+Tests/SearchTests/FrameZoomTests.swift	swift	8		pending	hidden-iframe zoom correction script not implemented in Linux
+Tests/SearchTests/FreshAgainTests.swift	swift	1		pending	Fresh-restored-window policy not implemented/tested in Linux
+Tests/SearchTests/FullScreenLightsTests.swift	swift	4		macos-only	Full-screen traffic-light window buttons are AppKit/macOS-only
+Tests/SearchTests/FullScreenReturnTests.swift	swift	7		macos-only	AppKit/WebKit full-screen NSWindow return handling (WKWebView fullscreen window)
+Tests/SearchTests/FullScreenRevealRebindTests.swift	swift	2		pending	one-window profile exchange/full-screen reveal rebinding not ported
+Tests/SearchTests/FullScreenTitleTests.swift	swift	3		macos-only	macOS window server (kCGWindowName) full-screen window title
+Tests/SearchTests/FullScreenTransitionTests.swift	swift	4		macos-only	NSWindow full-screen delegate forwarding
+Tests/SearchTests/GeckoTabsTests.swift	swift	5		pending	Firefox/Zen open-tab and tab-group import is not ported to Linux
+Tests/SearchTests/GlassColumnEdgeTests.swift	swift	5		pending	glass sidebar hairline edge styling not implemented/tested in Linux
+Tests/SearchTests/GlassPanesTests.swift	swift	1		macos-only	AppKit NSVisualEffectView glass blur; Linux uses CSS glass only
+Tests/SearchTests/GroundedMenuTests.swift	swift	7		pending	Per-site PiP grounding / Meet PiP auto-open feature missing in Linux port
+Tests/SearchTests/GroupCommandLinksTests.swift	swift	5		pending	command-click group link behavior untested on Linux
+Tests/SearchTests/GroupCrossClosesTests.swift	swift	1		pending	tab groups covered by test_session.c/ui_tabs_xvfb.sh; group cross/middle-click close not covered
+Tests/SearchTests/GroupPeekTests.swift	swift	5		pending	Peek into folded tab groups not in Linux (groups collapse; Linux has single tab hover peek only)
+Tests/SearchTests/HTTPAuthPageHostTests.swift	swift	1	linux/tests/test_http_auth.c	ported	Linux http_auth test covers origin/host keyed fill/remember policy
+Tests/SearchTests/HTTPAuthenticationTests.swift	swift	15		pending	HTTP auth dialog/remember covered by ui_http_auth_xvfb.sh; vault matching/update rules partial
+Tests/SearchTests/HTTPSFirstLocalTests.swift	swift	3	linux/tests/test_address.c	ported	Local names/IPs stay http while public hosts upgrade to https, covered by address tests
+Tests/SearchTests/HandoffTests.swift	swift	6		macos-only	Apple Handoff service, not available on Linux (README parity row)
+Tests/SearchTests/HelmAlignTests.swift	swift	1		macos-only	macOS traffic-light strip icon alignment (NSHostingView)
+Tests/SearchTests/HiddenPanelTests.swift	swift	3		pending	Linux hides list/remove covered by test_hides.c; panel placement/drag UI untested
+Tests/SearchTests/HidePatternTests.swift	swift	3		pending	hide selector store covered in test_hides.c; JS class-pattern generation not covered
+Tests/SearchTests/HistoryCapTests.swift	swift	4		pending	History cap exists in Linux (HISTORY_MOST 5000) but in-memory cap/ranking behaviour has no matching test
+Tests/SearchTests/HistoryClickTests.swift	swift	3		pending	history modifier-click open-in-tab behaviour missing/untested in Linux
+Tests/SearchTests/HistoryExportTests.swift	swift	7		pending	Linux exports HTML/JSON (test_history.c); Safari plist export/import shape not ported
+Tests/SearchTests/HistoryLoadingTests.swift	swift	6		pending	async history load/quarantine missing in Linux port
+Tests/SearchTests/HistoryMenuKeysTests.swift	swift	3		pending	Linux has shortcut editor (test_shortcuts.c) but history-button menu entries/keys behaviour untested
+Tests/SearchTests/HistoryQuitTests.swift	swift	1		pending	History add/persist covered in test_history.c; debounced write flushed on quit not applicable/tested (Linux writes immediately)
+Tests/SearchTests/HomeBackgroundSidebarTests.swift	swift	3		pending	home background behind sidebar setting not covered/tested on Linux
+Tests/SearchTests/HomeFieldTuningTests.swift	swift	6		pending	home field tuning (position/size/clarity) not in Linux port
+Tests/SearchTests/HomeGridTests.swift	swift	5		pending	Home bookmark-folder grid on blank tabs is not in Linux (newtab shows background only)
+Tests/SearchTests/HomeTilesTests.swift	swift	17		pending	home/new-tab tiles not implemented in Linux
+Tests/SearchTests/HostPipeTests.swift	swift	25		pending	Native messaging round trip tested in test_extensions.c; host-pipe lifecycle not ported/tested
+Tests/SearchTests/HungPageReloadTests.swift	swift	3		pending	hung-process reload handling not ported
+Tests/SearchTests/ICloudSyncTests.swift	swift	94		macos-only	iCloud sync has no Linux counterpart
+Tests/SearchTests/IPhoneAskTests.swift	swift	4		pending	iPhone beta opt-in prompt flow is not in Linux port (no e-mail opt-in)
+Tests/SearchTests/IconBackdropTests.swift	swift	6		pending	pinned icon contrast plate missing in Linux port
+Tests/SearchTests/IconColumnTests.swift	swift	9		pending	Icons-only strip fold and corner close covered by ui_sidebar_xvfb.sh/ui_icons_only_close_xvfb.sh; drag/split gestures untested
+Tests/SearchTests/ImageBackdropTests.swift	swift	2		pending	standalone picture neutral-grey backdrop not tested in Linux
+Tests/SearchTests/ImportFileTests.swift	swift	13		pending	test_migration.c/ui_import_export cover core formats; encrypted Chromium, folder scan/progress/merge, Arc, Safari ZIP missing
+Tests/SearchTests/ImportSidebarsTests.swift	swift	5		pending	Arc/Dia/Yab sidebar import not ported (Linux importer handles Netscape/JSON/XML)
+Tests/SearchTests/IncreasedContrastTests.swift	swift	6		pending	increased-contrast setting exists; tab-edge contrast rendering untested/missing
+Tests/SearchTests/InspectorDockTests.swift	swift	3		macos-only	WKInspector docking classes are part of macOS WKWebView engine
+Tests/SearchTests/InspectorKeysTests.swift	swift	2		macos-only	WKInspector NSView keyboard routing (AppKit/WebKit inspector view classes)
+Tests/SearchTests/InstalledListGuardTests.swift	swift	4		pending	installed extension registry tested in test_extensions.c; corrupt-list guard test missing
+Tests/SearchTests/KeepAwakeTests.swift	swift	5		pending	keep-awake covered by test_tabsleep.c/ui_tabs_xvfb.sh; site opt-in exceptions/private scoping untested
+Tests/SearchTests/KeptPictureTests.swift	swift	4		pending	Sleeping-tab kept picture file (KeptPicture) feature missing in Linux port
+Tests/SearchTests/KeyLayoutTests.swift	swift	5		macos-only	macOS keyboard layout lookup/AppKit key codes (Dvorak/Azerty/Cyrillic)
+Tests/SearchTests/KeywordAddressTests.swift	swift	3	linux/tests/test_omnibox.c	ported	keyword template scheme normalization and validation covered by test_keywords
+Tests/SearchTests/LastTabNewTabTests.swift	swift	5		pending	leave-a-new-tab-when-last-tab-closes setting not in Linux port
+Tests/SearchTests/LaunchFocusTests.swift	swift	2		pending	page/address focus-on-open rules untested in Linux
+Tests/SearchTests/LauncherTests.swift	swift	11		macos-only	Carbon.HIToolbox global-hotkey launcher; no Linux counterpart
+Tests/SearchTests/LightsTests.swift	swift	5		macos-only	Traffic-light button placement uses AppKit NSWindow buttons
+Tests/SearchTests/LikeArcTests.swift	swift	3		pending	Set Up Like Arc presets/undo feature missing in Linux port
+Tests/SearchTests/LinkChooserTests.swift	swift	12		pending	link space chooser panel not in Linux port
+Tests/SearchTests/LiquidLensTests.swift	swift	3		pending	Liquid Glass/lens animation model not in Linux (backdrop blur/liquid glass not ported)
+Tests/SearchTests/LiquidPinTests.swift	swift	2		macos-only	Liquid Glass pin styling logic is macOS-only design
+Tests/SearchTests/ListedPinsTilesTests.swift	swift	5		pending	Listed pins as tiles setting not ported
+Tests/SearchTests/LittleKeepTests.swift	swift	1		pending	kept small-window page handoff has no Linux counterpart/implementation
+Tests/SearchTests/LittleLinksDefaultTests.swift	swift	4		pending	Small-windows-for-links preference default/migration not ported
+Tests/SearchTests/LittleTitleBarTests.swift	swift	2		macos-only	macOS small-window title-bar double-click/full-screen (NSWindow)
+Tests/SearchTests/LittleWindowCommandsTests.swift	swift	4		pending	Small window page commands not ported to Linux
+Tests/SearchTests/LittleWindowFrameTests.swift	swift	12		pending	Little/peek window frame positioning feature missing in Linux port
+Tests/SearchTests/LiveFoldersTests.swift	swift	19		pending	Live folders (RSS/Atom feeds) feature missing in Linux port
+Tests/SearchTests/LiveIconTests.swift	swift	3		pending	per-tab favicon updates exist; live-icon isolation test missing
+Tests/SearchTests/LocalDownloadServer.swift	swift	0		pending	Test helper only (0 tests); Linux download_server.py/range_server.py serve the same role
+Tests/SearchTests/LocalMarkdownPreviewTests.swift	swift	9		pending	renderer/editor covered by test_markdown.c/test_docview.c/ui_documents_xvfb.sh; anchors/budgets/asset-isolation tests missing
+Tests/SearchTests/LocalPageServer.swift	swift	0		pending	Swift test helper loopback page server; Linux tests use Python HTTP servers
+Tests/SearchTests/LooseRowTests.swift	swift	1		pending	Partial: test_session.c covers group/split persistence; loose-row visibility model untested in Linux
+Tests/SearchTests/ManualBookmarkTests.swift	swift	3		pending	bookmark storage covered by test_bookmarks.c; manual add-dialog validation/unnamed/place rules untested
+Tests/SearchTests/MarkDownloadedTests.swift	swift	3		macos-only	macOS Finder Where-from extended attributes
+Tests/SearchTests/MarkdownDocumentTests.swift	swift	18		pending	Markdown render/edit/Ctrl+S covered by test_markdown.c/ui_documents_xvfb.sh; conflict/CRLF/BOM/atomic-save untested
+Tests/SearchTests/MarkdownRoutingTests.swift	swift	9		pending	Markdown rendering/remote fetch covered by test_markdown.c/test_docview.c/ui_documents_xvfb.sh; draft/save-as routing untested
+Tests/SearchTests/MarkdownTests.swift	swift	34	linux/tests/test_markdown.c, linux/tests/ui_documents_xvfb.sh	ported	Markdown rendering, escaping, safe/unsafe links and docs UI covered
+Tests/SearchTests/MediaKeysKeeperTests.swift	swift	9		pending	MPRIS keys covered by ui_pip_xvfb.sh; paused-tab media-key keeper not covered
+Tests/SearchTests/MeetPiPTests.swift	swift	2		pending	Meet PiP auto-float panel missing in Linux port
+Tests/SearchTests/MenuBarOverPageTests.swift	swift	2		macos-only	macOS full-screen menu-bar reveal over page (system menu bar)
+Tests/SearchTests/MenuImagesTests.swift	swift	4		macos-only	AppKit NSMenu macOS 27 image-visibility workaround
+Tests/SearchTests/MessageCodeTargetTests.swift	swift	2		macos-only	Apple Messages verification codes (README: no Messages integration on Linux)
+Tests/SearchTests/MovePickedTests.swift	swift	9		pending	Multi-select tab move into groups/pin folders/other windows not implemented/tested in Linux port
+Tests/SearchTests/MutedTabRestoreTests.swift	swift	6		pending	mute toggle exists; Linux session does not persist muted tab state
+Tests/SearchTests/NamedTabReopenTests.swift	swift	2		pending	reopened closed tabs keeping names untested on Linux
+Tests/SearchTests/NarrowColumnTests.swift	swift	16		pending	narrow/icons-only column covered by ui_sidebar_xvfb.sh; insets and door spacing layout not covered
+Tests/SearchTests/NarrowStripTests.swift	swift	6		pending	Partial: ui_sidebar_xvfb.sh and ui_icons_only_close_xvfb.sh cover icons-only strip; narrow-strip thresholds/back-forward model untested
+Tests/SearchTests/NativePiPTests.swift	swift	9		pending	Linux PiP float window covered by test_pip.c/ui_pip_xvfb.sh; native PiP delegate/other-space handling is Mac-specific and untested
+Tests/SearchTests/NewTabAfterCurrentTests.swift	swift	9		pending	New-tab-position setting not implemented in Linux
+Tests/SearchTests/NewTabAndEscapeTests.swift	swift	5		pending	Linux has Ctrl+T new tab and Escape handling; keep-typed-words in new tab and Escape-stops-loading settings/behaviour not implemented/tested
+Tests/SearchTests/NewTabFieldFocusTests.swift	swift	8		pending	new-tab entry focus exists; focus-reclaim/yield matrix test missing
+Tests/SearchTests/NewTabsPrivateTests.swift	swift	9		pending	new tabs open private setting not implemented in Linux
+Tests/SearchTests/NoWindowsTests.swift	swift	1		macos-only	AppKit NSWindow/NSPanel and CGWindowList transparency for the test harness; no Linux equivalent
+Tests/SearchTests/NoisyRehomeTests.swift	swift	3		pending	sleeping tab audio-state reset untested on Linux
+Tests/SearchTests/NotificationTabTests.swift	swift	12		pending	page notification tab targeting/focusing not covered in Linux
+Tests/SearchTests/OmniboxTransitionTests.swift	swift	2		pending	Floating address-field transition not ported
+Tests/SearchTests/OneWindowFitTests.swift	swift	7		pending	One-window merged-profiles full-screen fit feature missing in Linux port (profiles use separate windows)
+Tests/SearchTests/OneWindowFullScreenTests.swift	swift	7		macos-only	AppKit NSWindow full-screen profile exchange
+Tests/SearchTests/OneWindowGlideTests.swift	swift	3		pending	one-window profile switch/glide animation not in Linux tests
+Tests/SearchTests/OneWindowRehostTests.swift	swift	14		macos-only	AppKit full-screen NSWindow profile rehosting; Linux uses separate windows
+Tests/SearchTests/OneWindowSwipeTests.swift	swift	4		pending	profiles in one window swipe transition not in Linux port
+Tests/SearchTests/OneWindowTests.swift	swift	6		pending	Profiles-in-one-window records/switch and NSWindow floating level are not in Linux
+Tests/SearchTests/OpenMenusTests.swift	swift	2		pending	Folded-column menu open/close sequencing is Mac NSMenu behaviour; no Linux test
+Tests/SearchTests/OpenedBehindNoticeTests.swift	swift	5		pending	opened-behind notice line missing in Linux port
+Tests/SearchTests/OptInTests.swift	swift	19		pending	News-by-email opt-in card/request logic feature missing in Linux port
+Tests/SearchTests/OptionClickTests.swift	swift	8		pending	Option/Alt-click tab opens in Split View not implemented/tested Linux
+Tests/SearchTests/OtherBrowsersTests.swift	swift	4		macos-only	NSWorkspace/LaunchServices other-app lookup
+Tests/SearchTests/OwnPageMouseButtonsTests.swift	swift	2		pending	Mouse back/forward button navigation on internal pages not in Linux
+Tests/SearchTests/PDFBehindFitTests.swift	swift	2		pending	PDF viewer covered by ui_documents_xvfb.sh; background-tab PDF fit sizing not covered
+Tests/SearchTests/PDFExportTests.swift	swift	4		macos-only	WKWebView.createPDF/PDFKit export; Linux has no PDF export (WebKit PDF viewer only)
+Tests/SearchTests/PageDraftTests.swift	swift	4		pending	page draft protection across shadow DOM/detach missing in Linux port
+Tests/SearchTests/PageRoomSeenTests.swift	swift	1		pending	Agent PageRoom not ported to Linux
+Tests/SearchTests/PageSaveTests.swift	swift	2		pending	Save Page As / web archive feature missing in Linux port
+Tests/SearchTests/PairSeparateTests.swift	swift	5		pending	tab drag reorder exists; pair-separation drag test missing
+Tests/SearchTests/PaneLayersGeometryTests.swift	swift	1		macos-only	AppKit NSView/constraint geometry for pane layers (negative-size crash); no Linux equivalent
+Tests/SearchTests/PanelFrameFallbackTests.swift	swift	3		pending	Claude extension panel frame fallback script not implemented in Linux
+Tests/SearchTests/PasskeyAssertionTests.swift	swift	3		macos-only	Apple AuthenticationServices passkeys/WebAuthn (WebKitGTK lacks WebAuthn)
+Tests/SearchTests/PasskeyAttestationTests.swift	swift	2		macos-only	Apple Passwords passkey attestation policy; WebAuthn unavailable on Linux
+Tests/SearchTests/PasskeyDelegationTests.swift	swift	3		pending	passkeys/WebAuthn not supported in Linux port
+Tests/SearchTests/PasskeyPageOriginTests.swift	swift	5		macos-only	Apple Passwords/passkeys; WebKitGTK has no WebAuthn (README)
+Tests/SearchTests/PasskeysOfferedTests.swift	swift	1		macos-only	passkeys/Apple Passwords unavailable (WebAuthn off in WebKitGTK)
+Tests/SearchTests/PasswordOfferShapesTests.swift	swift	20		pending	Basic login.js submit/focus hardening tested (test_login_js.js); sign-in offer shapes, click-then-swap forms and accents preservation not covered
+Tests/SearchTests/PasteAndGoTests.swift	swift	6		pending	Paste and Go menu item exists/tested in test_menu.c; native field-editor/clipboard behavior untested
+Tests/SearchTests/PeekAddressTests.swift	swift	12		pending	address field over peek preview untested on Linux
+Tests/SearchTests/PeekBeyondTests.swift	swift	2		pending	cross-profile swipe peek pictures not in Linux port
+Tests/SearchTests/PeekMissionTests.swift	swift	13		pending	Peek Mission Control grid/stacks not in Linux (single hover peek only)
+Tests/SearchTests/PeekReloadTests.swift	swift	1		pending	peek full-page reload commands not implemented in Linux (link badge only)
+Tests/SearchTests/PeekSkeletonTests.swift	swift	2		pending	SwiftUI peek skeleton animation not ported; Linux peek thumbnail exists
+Tests/SearchTests/PeekStackTests.swift	swift	5		pending	peek previews exist; stacked peeks for target=_blank missing in Linux
+Tests/SearchTests/PictureMenuTests.swift	swift	6		pending	WebKit picture context-menu items not covered by Linux tests
+Tests/SearchTests/PinAwakeRingTests.swift	swift	3		pending	keep-awake pins tested in ui_tabs_xvfb.sh; ring drawing test missing
+Tests/SearchTests/PinCarriedTests.swift	swift	3		pending	pinned-square drag grid geometry not implemented in Linux pin rows
+Tests/SearchTests/PinCommandClickTests.swift	swift	5		pending	command-click pin move/open behavior untested on Linux
+Tests/SearchTests/PinCrossTests.swift	swift	3		pending	pin identity across extension/page tab replacement not covered
+Tests/SearchTests/PinDoubleTests.swift	swift	5		pending	Pin double-click behaviour (AppKit clickCount) not in Linux pin implementation
+Tests/SearchTests/PinDragTests.swift	swift	17		pending	pin drag/reorder slots/grid logic not implemented/tested in Linux
+Tests/SearchTests/PinFolderColumnTests.swift	swift	12		pending	Pin folders covered by ui_tabs_xvfb.sh/test_session.c; order/colours/nested-delete details untested
+Tests/SearchTests/PinFoldersTests.swift	swift	42		pending	pin folder persistence tested (test_session.c); folder model/drag/nesting/Arc rules untested
+Tests/SearchTests/PinKeyTests.swift	swift	3		pending	Pin Tab / Pin Tab as Row keyboard commands not in Linux menu/shortcuts
+Tests/SearchTests/PinLinkWayTests.swift	swift	5		pending	Setting for pinned-tab links opening in new tabs (target=_blank/window.open/redirect) missing in Linux port
+Tests/SearchTests/PinLoadingCloseTests.swift	swift	3		pending	pin close/sleep exists; loading-spinner regression test missing
+Tests/SearchTests/PinLookTests.swift	swift	4		pending	pin square size/corner settings untested on Linux
+Tests/SearchTests/PinLooksAwakeTests.swift	swift	6		pending	dim pins not opened since launch setting/behavior not implemented on Linux
+Tests/SearchTests/PinNumberBackTests.swift	swift	3		pending	pin number shortcut toggle-back behaviour not covered
+Tests/SearchTests/PinPreviewTests.swift	swift	5		pending	Pin hover glance card not in Linux (pins show tooltip/folder only; unread badges covered by test_tabsleep.c)
+Tests/SearchTests/PinRowCrossTests.swift	swift	5		pending	pin row cross-menu/delete-reopen/close-tab rules untested in Linux
+Tests/SearchTests/PinSlashTests.swift	swift	4		pending	pin slash setting/indicator missing in Linux port
+Tests/SearchTests/PinSleepTests.swift	swift	7		pending	Linux tab sleep covered by test_tabsleep.c; pin-in-other-space and notification-permission sleep rules untested
+Tests/SearchTests/PinSpeakerClickTests.swift	swift	2		pending	Speaker mute button on pinned squares feature missing/untested in Linux port
+Tests/SearchTests/PinSpeakerTests.swift	swift	2		pending	pinned-square speaker badge not tested/ported
+Tests/SearchTests/PinSplitTests.swift	swift	11		pending	pinned split pairs not implemented in Linux
+Tests/SearchTests/PinStuckTests.swift	swift	4		macos-only	SwiftUI drag carry/onEnded behavior
+Tests/SearchTests/PinToSiteTests.swift	swift	5		pending	Tampermonkey pinToSite redirect-shim rule handling not in Linux extension loader
+Tests/SearchTests/PlayerTests.swift	swift	7		pending	Partial: ui_sidebar_xvfb.sh tests What is playing mute for one tab; multi-tab player row selection logic untested
+Tests/SearchTests/PointerLockTests.swift	swift	2		pending	ui_polish_xvfb.sh covers grant/Esc; front-tab/input-window refusal gating untested
+Tests/SearchTests/PopoverSideTests.swift	swift	16		macos-only	macOS SwiftUI/NSWindow popover placement vs screen edges
+Tests/SearchTests/PopupGestureRelayTests.swift	swift	3		pending	WKWebExtension popup relay/shared-view handling not in Linux extension loader
+Tests/SearchTests/PopupGestureTests.swift	swift	25		pending	popup gesture/activation model not implemented/tested in Linux port
+Tests/SearchTests/PrintJobTests.swift	swift	1		macos-only	NSPrintInfo/WKWebView print-job settings; Linux uses WebKitPrintOperation default dialog with no shared print-info equivalent
+Tests/SearchTests/PrintOriginTests.swift	swift	1		pending	print exists via WebKitGTK dialog; per-origin print block/reset behaviour missing
+Tests/SearchTests/PrivacyPermissionListTests.swift	swift	1		pending	Per-host permission reset covered by test_sites.c; origin/port spelling boundaries untested
+Tests/SearchTests/PrivateVeilTests.swift	swift	1		pending	private-tab hide rules exist; end-with-document test missing
+Tests/SearchTests/PrivateWindowTests.swift	swift	5		pending	private tabs exist; separate private window setting not implemented
+Tests/SearchTests/ProfileSwapFrameTests.swift	swift	2		pending	one-window profile swap/frame preservation not ported
+Tests/SearchTests/ProfilesTests.swift	swift	12		pending	Profile dirs/add/rename/delete/keyring and separate window covered (test_profiles.c, ui_windows_profiles_xvfb.sh); per-profile spaces/pins/history separation and home-space ordering not covered
+Tests/SearchTests/ProxyTests.swift	swift	13		pending	proxy setting exists in Linux; validation/keyring/stores tests missing
+Tests/SearchTests/PullRequestStatusTests.swift	swift	6		pending	GitHub PR status badge/tab glyphs not in Linux port
+Tests/SearchTests/PuzzleListTests.swift	swift	3		pending	extension/doors popover open-state logic not tested in Linux UI
+Tests/SearchTests/QuitConfirmationTests.swift	swift	8		pending	Confirm-before-quit setting/dialog not ported
+Tests/SearchTests/ReaderGuessTests.swift	swift	5		pending	reader mode options tested (test_reading.c); article extraction rules untested
+Tests/SearchTests/ReaderTwinTests.swift	swift	12		pending	Markdown twin discovery (index.html.md etc.) not implemented/tested in Linux
+Tests/SearchTests/RedirectGroupsTests.swift	swift	6		pending	extension redirect regex rewriting not implemented/tested in Linux port
+Tests/SearchTests/ReduceAnimationsTests.swift	swift	5		pending	reduced-motion setting covered by test_settings.c/ui_accessibility_xvfb.sh; transition immediacy not covered
+Tests/SearchTests/RelaunchTests.swift	swift	5		macos-only	LaunchServices /usr/bin/open relaunch script with lsappinfo; Linux relaunches by execing the binary (ui_updater_xvfb.sh)
+Tests/SearchTests/ReloadSelectedTests.swift	swift	3		pending	multi-picked tab reload missing in Linux port
+Tests/SearchTests/ReopenHistoryTests.swift	swift	1		pending	sequential reopen/stop-when-empty untested; UI reopen covered in ui_sidebar_context_menu_xvfb.sh
+Tests/SearchTests/ResizeEdgeLetGoTests.swift	swift	6		pending	sidebar edge-resize hover pill/cursor behaviour not covered
+Tests/SearchTests/RestingInkTests.swift	swift	2		macos-only	NSHostingView/SwiftUI offscreen rendering of resting icon ink on glass; Linux GTK CSS has no equivalent
+Tests/SearchTests/RestingLightsTests.swift	swift	3		macos-only	AppKit traffic-light hover/tracking-area behaviour
+Tests/SearchTests/ReturnTakesTopTests.swift	swift	6		pending	'Return takes the top suggestion' setting not implemented in Linux
+Tests/SearchTests/RoomySquaresTests.swift	swift	3		pending	Linux roomy-tabs setting exists (test_settings.c); Bigger pinned squares sub-setting missing
+Tests/SearchTests/RowCarryTests.swift	swift	17		pending	tab drag reorder exists; row-carry/lift-to-new-window not ported/tested
+Tests/SearchTests/SafariAppTwinTests.swift	swift	5		macos-only	Safari apps extension integration (SafariApps.twin) is macOS-only; not in Linux loader
+Tests/SearchTests/SameSiteFrameSignInTests.swift	swift	4		macos-only	Apple ID same-site sign-in frame form relay script, Apple-specific
+Tests/SearchTests/SavedCardsTests.swift	swift	16		pending	autofill address/card tests exist; Luhn/shelf/context/one-minute rules partial/untested
+Tests/SearchTests/SceneSlotSizingTests.swift	swift	2		macos-only	SwiftUI window slot sizing is macOS-only
+Tests/SearchTests/ScreenPermissionTests.swift	swift	27		pending	Linux site permission storage covered (test_sites.c); WebKit permission-request card lifecycle (screen/camera/notifications) not covered
+Tests/SearchTests/ScreenshotsTests.swift	swift	4		macos-only	macOS screenshot naming/location detection
+Tests/SearchTests/ScriptLittleWindowTests.swift	swift	1		macos-only	macOS Scripting/AppleScript API and little windows not ported
+Tests/SearchTests/ScriptProfilesTests.swift	swift	3		macos-only	AppleScript scripting profiles
+Tests/SearchTests/ScrollRelayTests.swift	swift	1		pending	Reading-progress scroll relay setting not ported
+Tests/SearchTests/ScrollbarsTests.swift	swift	3	linux/tests/test_settings.c,linux/tests/ui_polish_xvfb.sh	ported	overlay scrollbar setting/default/CSS and UI covered by test_settings.c and ui_polish_xvfb.sh
+Tests/SearchTests/SecureInputReleaseTests.swift	swift	5		macos-only	macOS Secure Event Input/Carbon first-responder refcounting
+Tests/SearchTests/SelectedAddressTests.swift	swift	7		pending	Go to Selection absent in Linux port
+Tests/SearchTests/SessionCookiesTests.swift	swift	19		pending	session cookie persistence/restore/backoff not implemented or untested in Linux
+Tests/SearchTests/SessionImportTests.swift	swift	11		pending	Chromium session-file tab/group import not ported
+Tests/SearchTests/SettingsFindTimingTests.swift	swift	3		pending	Settings index search covered by test_settings_index.c; per-key timing assertion missing
+Tests/SearchTests/SettingsIndexTests.swift	swift	45	linux/tests/test_settings_index.c, linux/tests/test_settings.c	ported	Settings index rows/pages/keyword search and defaults/partial-file behaviour covered
+Tests/SearchTests/SettingsScrollKeptTests.swift	swift	3		pending	Linux Settings is a dialog; settings-tab scroll memory not ported
+Tests/SearchTests/SettingsTransferTests.swift	swift	6		pending	test_settings_transfer.c covers INI round-trip/rejection; JSON/size/version/subscription/protection cases missing
+Tests/SearchTests/SharedPinReuseTests.swift	swift	3		pending	Same-tab-across-spaces shared pin with playing video is not in Linux
+Tests/SearchTests/SharedPinsTests.swift	swift	28		pending	shared pins across spaces not implemented in Linux
+Tests/SearchTests/SharedSignInsTests.swift	swift	13		pending	Shared sign-ins across spaces not ported
+Tests/SearchTests/ShieldTests.swift	swift	6		pending	Shield allowlist/network-filter compilation missing in Linux port
+Tests/SearchTests/ShortcutHuntTests.swift	swift	2		pending	shortcuts search by menu name not tested in Linux (settings index only covers page entry)
+Tests/SearchTests/ShortcutTests.swift	swift	20		pending	shortcut table/rebinding covered by test_shortcuts.c; single-key nav, caret/paste and middle-click peek untested
+Tests/SearchTests/ShutHushTests.swift	swift	2		pending	closing last window stops audio behaviour not covered by Linux tests
+Tests/SearchTests/SideBookmarksTests.swift	swift	6		pending	sidebar bookmarks button exists; bookmarks bar inside sidebar not ported
+Tests/SearchTests/SideDividerTests.swift	swift	1		macos-only	AppKit NSHostingView bitmap drawing of SwiftUI column dividers
+Tests/SearchTests/SidePanelKeysTests.swift	swift	2		pending	side-panel key focus isolation untested/not ported on Linux
+Tests/SearchTests/SidePanelPrivacyTests.swift	swift	8		pending	extension side panel private-tab model not in Linux extension loader
+Tests/SearchTests/SidePanelRetirementTests.swift	swift	2		macos-only	AppKit NSWindow/SwiftUI side-panel retirement and binding lifecycle; no Linux equivalent
+Tests/SearchTests/SidebarDefaultTests.swift	swift	8		pending	Linux defaults to sidebar (test_settings.c); existing-install migration untested
+Tests/SearchTests/SidebarMergeTests.swift	swift	10		pending	split view exists; drag-tab merge/side-by-side settings untested in Linux
+Tests/SearchTests/SidebarPressTests.swift	swift	16		pending	GTK sidebar press/drag/edit gesture parity untested in Linux UI tests
+Tests/SearchTests/SidebarSplitDragTests.swift	swift	7		pending	Drag tab from column onto page to split (AppKit drag gesture) not implemented/tested in Linux port (row drag only reorders)
+Tests/SearchTests/SignedScrollTests.swift	swift	1		pending	scroll restore exists in Linux; signed/negative-offset restores untested
+Tests/SearchTests/SiteCardPlacementTests.swift	swift	4		pending	site card exists in Linux; placement aligned under address bar not covered
+Tests/SearchTests/SiteDataReloadTests.swift	swift	4		pending	Linux site-card Clear Site Data exists but cancel/reload and cookie-only isolation untested (privacy clearing covered by test_privacy.c)
+Tests/SearchTests/SiteInteractionTests.swift	swift	1		pending	Linux uses WebKitGTK ITP; Search-control site-interaction accounting untested
+Tests/SearchTests/SiteSearchTests.swift	swift	4		pending	Keyword expansion covered by test_omnibox.c; site path search not ported/tested
+Tests/SearchTests/SiteSearchVisitTests.swift	swift	2		pending	omnibox keywords tested (test_omnibox.c); site-search visit dedupe untested
+Tests/SearchTests/SiteStylesTests.swift	swift	7		pending	Per-site custom CSS (Site Styles) not implemented in Linux (only hide rules in hides.c)
+Tests/SearchTests/SleepFrontTests.swift	swift	3		pending	sleep/keep-awake covered by test_tabsleep.c/ui_tabs_xvfb.sh; Put Tab to Sleep command key untested
+Tests/SearchTests/SleepPaceTests.swift	swift	2		pending	Linux uses a minutes spinner (1-240); Mac Sooner/Normal sleep-pace presets and mapping not present
+Tests/SearchTests/SleepPausedPlayerTests.swift	swift	5		pending	tab sleep exists/tested; paused-player/memory-pressure rules missing from Linux tabstate
+Tests/SearchTests/SleepPowerTests.swift	swift	5		pending	Tab sleep covered by test_tabsleep.c; Low Power Mode cap is macOS-only/untested
+Tests/SearchTests/SleepShutOrderTests.swift	swift	2		pending	tab sleep exists; close-window sleep ordering untested in Linux
+Tests/SearchTests/SleepTypedTests.swift	swift	5		pending	Linux tab sleep covered by test_tabsleep.c; typed-page/Google Docs auto-sleep rule not ported
+Tests/SearchTests/SleepingWindowTests.swift	swift	2		pending	tab sleep/scroll restore covered by test_tabsleep.c/ui_tabs_xvfb.sh; cross-window sleep and storage preservation not covered
+Tests/SearchTests/SmartZoomTests.swift	swift	3		macos-only	AppKit/CoreAnimation smart-zoom gesture
+Tests/SearchTests/SnapGeometryTests.swift	swift	18		pending	take-screenshot covered by ui_polish_xvfb.sh; full-page/copy geometry and pasteboard untested
+Tests/SearchTests/SnappySpacesTests.swift	swift	3		macos-only	SwiftUI spring animation parameters
+Tests/SearchTests/SoundCloudAdsTests.swift	swift	3		pending	SoundCloud rules present in data/adblock-media.txt but not covered by test_adblock.c
+Tests/SearchTests/SpaceButtonsDragTests.swift	swift	5		pending	space buttons exist; drag-reorder model test missing
+Tests/SearchTests/SpaceCardTests.swift	swift	1		pending	new-space card dismissal/swipe behavior not in Linux
+Tests/SearchTests/SpaceFloatTests.swift	swift	3		pending	floating video across spaces untested on Linux
+Tests/SearchTests/SpaceGradientTests.swift	swift	25		pending	gradient storage roundtrip covered by test_session.c/test_spaces_export.c; OKLab mixing/strength/wash band not in Linux port
+Tests/SearchTests/SpaceHeadingTests.swift	swift	1		pending	Space name above tabs setting not in Linux (space chips only)
+Tests/SearchTests/SpaceLookPreviewTests.swift	swift	1		pending	space colour/gradient exists; look preview colour untested
+Tests/SearchTests/SpaceRoutesTests.swift	swift	8		pending	Send-links-to-space routing not ported
+Tests/SearchTests/SpaceShortcutHintTests.swift	swift	4		pending	space shortcut number hint overlay not implemented/tested Linux
+Tests/SearchTests/SpaceWashTests.swift	swift	3		pending	space colour chip wash exists in Linux; wash behaviour not covered by tests
+Tests/SearchTests/SpaceWheelTests.swift	swift	15		pending	Space wheel/swipe gestures are explicitly not ported to Linux
+Tests/SearchTests/SpacesExportTests.swift	swift	12		pending	JSON export/import covered by test_spaces_export.c; bookmarks HTML export, multi-profile shared pins and nested-folder cases missing
+Tests/SearchTests/SpacesWrapTests.swift	swift	4		pending	wrap spaces setting not implemented/tested in Linux port
+Tests/SearchTests/SpeechUsageSentenceTests.swift	swift	1		macos-only	checks macOS Info.plist speech-recognition usage string
+Tests/SearchTests/SpeedBenchTests.swift	swift	13		pending	Mac-only SPEED_OUT/SwiftUI measurement harness; no Linux benchmark
+Tests/SearchTests/SplitKeyTests.swift	swift	4		pending	Partial: test_session.c covers split persistence; Ctrl+Alt+N pair-toggle keyboard behaviour untested in Linux
+Tests/SearchTests/SplitLayoutTests.swift	swift	33		pending	Linux split session serialization tested; stacked-lane layout algorithm and undo untested
+Tests/SearchTests/SplitManyTests.swift	swift	19		pending	Split view up to 4 panes implemented; test_session.c/test_menu.c cover serialization/enable only
+Tests/SearchTests/SplitStageFrameTests.swift	swift	1		pending	space swipe stage-frame reuse missing/untested in Linux
+Tests/SearchTests/SplitTabCrossTests.swift	swift	3		pending	Split pane close-cross placement UI not tested in Linux
+Tests/SearchTests/SplitZonesTests.swift	swift	6		pending	Drag-tab-over-page split drop zones feature missing/tested in Linux port
+Tests/SearchTests/SpotifyTests.swift	swift	19		macos-only	Spotify macOS app integration (AppleScript/NSWorkspace)
+Tests/SearchTests/StageCoverTests.swift	swift	1		macos-only	SwiftUI/NSHostingView stage cover fade animation
+Tests/SearchTests/StageFullScreenTests.swift	swift	14		macos-only	WKWebView FullscreenState/macOS full-screen Space stage
+Tests/SearchTests/StartupModeTests.swift	swift	3		pending	When Search opens startup-mode picker not in Linux port (restore-session only)
+Tests/SearchTests/StayInSearchTests.swift	swift	2		macos-only	WebKit private allow-without-app-link policy (Safari Dock web apps); Apple-specific and not in Linux
+Tests/SearchTests/SuggestionRowWordsTests.swift	swift	5		pending	Suggestion row title/address formatting in Linux UI untested (test_suggest.c covers parsing/merge)
+Tests/SearchTests/SummonHeldTests.swift	swift	2		pending	Linux Ctrl+K tab switcher exists (main.c); held-Ctrl+K walking vs fresh press behaviour not tested
+Tests/SearchTests/SwipeBackClosesTests.swift	swift	7		pending	swipe-back gesture/link-tab disarming not implemented in Linux
+Tests/SearchTests/SyncDefaultTests.swift	swift	14		macos-only	iCloud/Handoff (no Linux counterpart)
+Tests/SearchTests/SyncTests.swift	swift	37		pending	shared-folder sync merge not implemented in Linux port
+Tests/SearchTests/TabBarCrossTests.swift	swift	2		pending	top tabs exist; narrow-tab hover cross behaviour missing/untested in Linux
+Tests/SearchTests/TabCaptureTests.swift	swift	11		pending	Linux site permissions covered by test_sites.c; per-tab capture lifetime/Meet grant rules not ported
+Tests/SearchTests/TabCloseTests.swift	swift	14		pending	Tab close-neighbour/close-goes-back setting and sleeping-tab wake selection not implemented/tested in Linux port
+Tests/SearchTests/TabEditAsideTests.swift	swift	3		pending	inline tab address edit not ported
+Tests/SearchTests/TabGroupDragOutTests.swift	swift	11		pending	tab drag out of group/reorder geometry; Linux tab groups exist but drag behavior untested
+Tests/SearchTests/TabGroupDropTests.swift	swift	3		pending	tab group drag/drop geometry untested on Linux
+Tests/SearchTests/TabGroupWindowShimTests.swift	swift	5		pending	chrome.tabGroups windowId shim not in Linux extension loader
+Tests/SearchTests/TabJumpsTests.swift	swift	7		pending	Previous/Next Visited Tab trail not in Linux (only previous/next tab shortcuts)
+Tests/SearchTests/TabKeysPinsTests.swift	swift	2		pending	pin-aware Next/Previous/1-9 tab keys not implemented in Linux
+Tests/SearchTests/TabLinksTests.swift	swift	3		pending	Tab-highlights-page-items setting not ported/tested
+Tests/SearchTests/TabListeningTests.swift	swift	2		macos-only	Mac Combine tab-observer bookkeeping (no Linux equivalent)
+Tests/SearchTests/TabNavigationTests.swift	swift	4		pending	Tab navigation publishing/back-forward history behaviour untested in Linux
+Tests/SearchTests/TabRenameTests.swift	swift	1		pending	User tab rename feature (inline vs sheet) missing in Linux port
+Tests/SearchTests/TabRunWheelTests.swift	swift	4		pending	top tab strip covered by ui_sidebar_xvfb.sh; wheel-scroll model test missing
+Tests/SearchTests/TabSelectionTests.swift	swift	8		pending	multi-tab selection/Cmd-Shift/drag selection not implemented/tested in Linux port
+Tests/SearchTests/TabShareTests.swift	swift	2		macos-only	macOS native Share sheet (NSSharingService)
+Tests/SearchTests/TabShortcutHintTests.swift	swift	4		pending	Tab shortcut-hint overlay not in Linux (test_shortcuts.c covers the key table only)
+Tests/SearchTests/TabSpeakerClickTests.swift	swift	2		pending	tab-row speaker mute-without-switch not implemented in Linux (media panel mute exists)
+Tests/SearchTests/TabSwitchFocusTests.swift	swift	1		macos-only	macOS Secure Event Input/first-responder focus on tab switch
+Tests/SearchTests/TabSwitcherTests.swift	swift	8		pending	Ctrl+K text switcher exists; card previews/back-and-behind not ported/tested
+Tests/SearchTests/TabTearOffTests.swift	swift	5		pending	Tab tear-off to new window not implemented in Linux
+Tests/SearchTests/TestWorld.swift	swift	1		macos-only	XCTest test-world/NoWindows harness scaffolding; Linux has its own test harness
+Tests/SearchTests/TidyTitlesSearchTests.swift	swift	2		pending	TidyTitles tested (test_titles.c, ui_accessibility_xvfb.sh); search/copy own-title cases untested
+Tests/SearchTests/TidyTitlesTests.swift	swift	8		pending	rule-based tidying covered by test_titles.c/ui_accessibility_xvfb.sh; AI/model title behavior untested
+Tests/SearchTests/TilePinTests.swift	swift	1		pending	new-tab site tiles / pin reuse not in Linux port
+Tests/SearchTests/ToolbarTests.swift	swift	4		pending	Address-above-page toolbar layout is not in Linux (field overlays the page); glass hairline is AppKit rendering
+Tests/SearchTests/TopEdgeTests.swift	swift	16		macos-only	Full-screen menu bar/title bar top-edge reveal and traffic-light geometry are AppKit/macOS-only
+Tests/SearchTests/TopRowStillTests.swift	swift	2		pending	Trackpad space-swipe blocked-give behaviour for top tab strip not implemented/tested in Linux port
+Tests/SearchTests/TranslateTests.swift	swift	9		pending	translation tested (test_translate.c, ui_translate_xvfb.sh); Mac sentence-mark/block-language protocol not in Linux
+Tests/SearchTests/TrustAnswersTests.swift	swift	5		pending	TLS trust answer aggregation not implemented/tested in Linux port
+Tests/SearchTests/TwinsTests.swift	swift	18		pending	Same tabs in every window (Twins) not in Linux port
+Tests/SearchTests/TypedAddressHistoryTests.swift	swift	1		pending	Linux history storage tested; typed-navigation source credit and redirect handling untested
+Tests/SearchTests/TypedPasswordTests.swift	swift	5		pending	Password mask/reveal covered by ui_passwords_test.sh; Touch ID/input-rewrite behavior untested
+Tests/SearchTests/UnpackedIDTests.swift	swift	6	linux/tests/test_extensions.c	ported	Linux test_extensions.c covers path-derived extension ids (extension_id_for_path)
+Tests/SearchTests/UnreadTests.swift	swift	3		pending	Linux unread badge counts title changes (test_tabsleep.c); parsing bracketed counts from page title for pin badges not implemented/tested
+Tests/SearchTests/UpdateNoticeTests.swift	swift	4		pending	update banner/toggle covered by ui_updater_xvfb.sh/test_updater.c; column/strip notice rendering test missing
+Tests/SearchTests/UpdateQuitTabsTests.swift	swift	4		pending	session persistence covered by test_session.c; multi-space quit/parked-row restore untested
+Tests/SearchTests/UpdaterPostQuantumTests.swift	swift	10		pending	ML-DSA update feed signature not implemented in Linux port (SHA-256 only)
+Tests/SearchTests/UserScriptsTests.swift	swift	11		pending	User Scripts feature not implemented in Linux port
+Tests/SearchTests/VaultAndUpdaterTests.swift	swift	19		pending	test_password_tools.c/test_updater.c cover parts; CSV export, min-OS and unsigned-feed checks not ported
+Tests/SearchTests/VaultMatchingTests.swift	swift	1		macos-only	macOS Keychain Vault account matching
+Tests/SearchTests/VeilingTabSwitchTests.swift	swift	2		pending	Tab picker/veil dismissal behaviour not ported/tested in Linux
+Tests/SearchTests/WakeLatencyTests.swift	swift	3		pending	tab wake latency/draw handoff untested on Linux
+Tests/SearchTests/WebKitImportTests.swift	swift	6		pending	Partial: Safari plist parsing covered by test_migration.c; Orion import and direct ~/Library/Safari file access not in Linux
+Tests/SearchTests/WebmailTests.swift	swift	14		pending	mailto/webmail compose handlers only documented, not implemented
+Tests/SearchTests/WebsitePopupTests.swift	swift	4		pending	Website popup window sizing/capture/notification rules not implemented/tested in Linux
+Tests/SearchTests/WhatsNewTests.swift	swift	14		pending	Linux What's New dialog exists (main.c); changelog counts, settings-row checks and update dot tests missing
+Tests/SearchTests/WheelZoomTests.swift	swift	2		pending	Ctrl+wheel zoom tested ui_reader_xvfb.sh/test_zoom.c; setting-gated modifier zoom absent
+Tests/SearchTests/WindowCarryTests.swift	swift	5		pending	windows.json launch recovery not ported
+Tests/SearchTests/WindowCornersTests.swift	swift	4		macos-only	macOS NSWindow corner shaping with folded column
+Tests/SearchTests/WindowFieldColumnTests.swift	swift	4		pending	Address field centering beside column layout untested in Linux (no layout test)
+Tests/SearchTests/WindowMoveDraftTests.swift	swift	5		pending	Moving tabs between windows with WebKit editable drafts/prompts not implemented/tested in Linux port
+Tests/SearchTests/WindowTitleTests.swift	swift	4		pending	private/window-title rules partly in test_privacy.c; title-debounce test missing
+Tests/SearchTests/YouTubeAdsTests.swift	swift	23		pending	YouTube anti-ad JS script/rules missing in Linux port
+Tests/SearchTests/YouTubeAmbientTests.swift	swift	11		pending	YouTube ambient-mode cookie preference rewriting not implemented/tested in Linux
+Tests/SearchTests/YouTubePiPSkipTests.swift	swift	3		pending	Linux PiP skip-ad via floating window covered (test_pip_js.js); in-page access-key arming of skip button not implemented
+Tests/SearchTests/ZenImportTests.swift	swift	10		pending	Zen session/MozLz4 import not implemented in Linux port
+Tests/account_list_split.py	python	1		pending	Linux has saved-account fill bar and split view; account-list popover with split view hit-testing not tested in Linux port
+Tests/accounts_beyond_five.py	python	1		pending	multi-account sign-in chooser beyond five accounts not implemented in Linux port
+Tests/accounts_narrow_typing.py	python	1		pending	saved-account picker narrowing in sign-in boxes not implemented/tested on Linux
+Tests/actual_size_title.py	python	1		pending	no global page-zoom setting in Linux; Actual Size menu label is static and untested
+Tests/address_at_rest.py	python	1		pending	Tab-row address-at-rest display not ported; no Linux test
+Tests/address_list_over_bar.py	python	1		pending	omnibox and bookmarks bar exist in Linux; dropdown-over-bar layering untested
+Tests/address_placeholder.py	python	1		pending	Placeholder exists in Linux address bar; layout/'Show only the site' placeholder test missing
+Tests/agent_click_redrawn_label.py	python	1		pending	coding-agent browser control (search-mcp control tools) not ported to Linux
+Tests/agent_control.py	python	1		pending	AgentControl/agent.sock coding-agent API not ported (Linux has search-mcp only)
+Tests/agent_lean.py	python	1		pending	Linux search-mcp only exposes AI tools (test_search_mcp.py); page agent tools missing
+Tests/agent_oracle.py	python	1		pending	AgentControl/agent-tokens scripting API not ported to Linux
+Tests/agent_pages.py	python	1		pending	Fixture server for Mac agent token tests; agent/scripting API not ported to Linux
+Tests/agent_tasks.py	python	1		pending	Mac agent/control API not ported; Linux test_search_mcp.py only tests the local MCP server
+Tests/agent_tokens.py	python	1		pending	search-mcp exists (test_search_mcp.py); agent token/round-trip measurement probe not ported
+Tests/apple_open_passwords.py	python	1		macos-only	Apple Passwords app / Apple helper pairing is macOS-only
+Tests/arc_extras.py	python	1		pending	Partially covered: test_devmode.c and ui_polish_xvfb.sh cover Dev Mode and screenshot to Downloads; pin hover glance is not ported
+Tests/arc_folders.py	python	1		pending	Arc spaces/folders import not implemented in Linux importer
+Tests/arc_icons.py	python	1		pending	Arc sidebar/icon import not ported
+Tests/arc_pins.py	python	1		pending	Arc profile import/pin dedupe missing in Linux port
+Tests/arc_rows.py	python	1		pending	Arc import into pinned rows/tab groups not implemented in Linux; importer only covers bookmark formats
+Tests/arc_spaces_show.py	python	1		pending	Arc spaces/pins import and Set Up Like Arc not in Linux port; Linux importer covers other formats only
+Tests/autocorrect.py	python	1		pending	Correct Spelling Automatically / inline predictions setting not in Linux port (only password-field spellcheck hardening tested)
+Tests/autoplay_setting.py	python	1		pending	autoplay media policy setting missing in Linux port
+Tests/back_keeps_page.py	python	1		pending	back navigation exists; no-reload/bfcache behaviour untested in Linux
+Tests/background_alert_call.py	python	1		pending	Mac StageView call-in-background/WebKit same-process behaviour not implemented in Linux
+Tests/background_audio_timers.py	python	1		pending	Hidden-tab timer throttling while audio plays; Linux port has no test for this WebKit behaviour
+Tests/backspace_back.py	python	1		pending	Backspace-goes-back setting not ported
+Tests/bench_mcp.py	python	1		pending	Mac ./bench-mcp controller harness not ported (Linux search-mcp covered by test_search_mcp.py)
+Tests/blocker_bench.py	python	1		pending	Ad-block benchmark with Mac extension shims (uBOL); Linux adblock behaviour covered by test_adblock.c/test_filters.c but no benchmark test
+Tests/bookmark_from_menu.py	python	1		pending	Bookmark This Page entry in page right-click menu (setting) missing in Linux port; only main menu bookmark exists
+Tests/bookmark_hidden_door.py	python	1		pending	sidebar bookmarks button/dropdown exists; hidden-button regression test missing
+Tests/bookmark_menu_title.py	python	1		pending	Bookmarks menu Add This Page/Edit Bookmark dynamic label not in Linux menu
+Tests/bookmark_names.py	python	1		pending	unnamed bookmark bar icon and folder menu icon behavior untested on Linux
+Tests/bookmark_new_tab.py	python	1		pending	opening a bookmark in its own tab instead of a pin not covered by Linux tests
+Tests/bookmark_offers.py	python	1		pending	Partially covered: test_suggest.c and test_bookmarks.c cover suggestion merge/dedupe and bookmark matching; bookmark-first ordering, top-3 limit and 5000-bookmark performance untested
+Tests/bookmark_redraws.py	python	1		pending	macOS bench bookmark-sweep harness not present in Linux port
+Tests/bookmarks_bar_icons.py	python	1		pending	bookmarks bar icons-only mode not covered by Linux tests
+Tests/bookmarks_bar_new_tab.py	python	1		pending	show bookmarks bar only on new tabs setting not in Linux port
+Tests/bookmarks_bar_overflow.py	python	1		pending	Linux has a bookmarks bar but no test for its overflow menu or middle-click on folders
+Tests/bookmarks_bar_under_tabs.py	python	1		pending	top-tabs layout and bookmarks bar exist in Linux; bar placement under strip untested
+Tests/bookmarks_dropdown.py	python	1		pending	Bookmark button popover sizing not ported/tested
+Tests/bookmarks_import_schemes.py	python	1		pending	Netscape import tested (test_importer.c); mixed-case scheme case handling untested
+Tests/bookmarks_large.py	python	1		pending	Lazy bookmark popover list benchmark; performance/lazy-row behaviour not tested in Linux
+Tests/bookmarks_menu.py	python	1		macos-only	SwiftUI/AppKit NSMenu live-update of dynamic bookmark items; Linux Bookmarks menu is a static GMenu opening the panel
+Tests/call_background.py	python	1		pending	Keeping background tab on a call is a Mac-only stage feature; not in Linux
+Tests/capture.py	python	1		pending	whole-page screenshot exists; area/element/clipboard capture not ported
+Tests/capture_marks.py	python	1		pending	camera/mic tab marks and pause not implemented/tested in Linux port
+Tests/capture_permission_state.py	python	1		pending	navigator.permissions camera/mic state not bridged/tested in Linux port
+Tests/card_hidden_column.py	python	1		pending	Page-as-card / hide-column-until-edge (Glass Frosted) layout is not in Linux (glass is CSS alpha only)
+Tests/claude_panel_frame.py	python	1		pending	Extension panel-frame fallback not implemented in Linux lightweight extension shim
+Tests/clear_cache_workers.py	python	1		pending	cache clear exists; Cache Storage/service-worker cache clearing not implemented/tested
+Tests/clear_everything_space.py	python	1		pending	clear browsing data covered by test_privacy.c; website-store disk reclaim test missing
+Tests/clear_recently_closed.py	python	1		pending	clearing history does not clear recently closed in Linux port; test missing
+Tests/client_certificate.py	python	1		pending	Client certificate picker implemented in Linux main.c; no Linux test
+Tests/close_beside_groups.py	python	1		pending	tab groups exist in Linux; close-beside-groups rule untested
+Tests/close_blank_beside_pins.py	python	1		pending	Linux has pins and tab close but not the new-tab-after-pin close-edge rule; no test
+Tests/close_blank_beside_sleeping.py	python	1		pending	Linux tab close/sleep state exists; closing blank tab beside sleeping tab behaviour untested and close-goes-back setting absent
+Tests/close_group.py	python	1		pending	Close Group action not ported
+Tests/close_grouped_tabs_setting.py	python	1		pending	grouped-tab close/reopen with Close Tab setting not tested in Linux
+Tests/close_in_group.py	python	1		pending	closing a tab inside a group behavior not covered by Linux tests
+Tests/close_in_group_again.py	python	1		pending	tab groups exist in Linux; Cmd+W close-within-group behaviour not covered
+Tests/close_last_tab.py	python	1		pending	Linux always opens a new tab when a space empties; the Leave-a-new-tab setting and pin-pick behaviour untested
+Tests/close_opened_link.py	python	1		pending	close-tab-returns-to-opener setting/behaviour missing in Linux port
+Tests/close_panel.py	python	1		pending	Ctrl+W closing foreground panel instead of tab not tested
+Tests/close_picked.py	python	1		pending	multi-picked tab close/restore missing in Linux port
+Tests/close_pin_back.py	python	1		pending	Closing-pin focus return nuance not implemented/tested in Linux
+Tests/close_window.py	python	1	linux/tests/ui_windows_profiles_xvfb.sh	ported	Ctrl+Shift+W closes the focused window while Ctrl+W keeps closing only the tab
+Tests/close_window_pins.py	python	1		pending	multiple windows and pins exist; close-window pin regression test missing
+Tests/closed_process.py	python	1		pending	WebContent process teardown on tab close/sleep not covered by Linux tests
+Tests/closed_window_new_tab.py	python	1		pending	Bringing a window back from New Tab/New Private Tab with all windows closed is not tested in Linux
+Tests/closed_windows.py	python	1		macos-only	checks NSApp.windows and AppKit traffic lights of closed windows
+Tests/closing_tabs.py	python	1		pending	Settings › Tabs auto-close of inactive tabs (close.after) missing in Linux port; only tab sleep exists
+Tests/column_edge_held.py	python	1		pending	sidebar resize exists; held-edge page-layout test missing
+Tests/column_lazy.py	python	1		pending	lazy sidebar column row creation not covered in Linux port
+Tests/column_menu.py	python	1	linux/tests/ui_sidebar_context_menu_xvfb.sh	ported	column vs tab-row context menu covered by Xvfb UI test
+Tests/column_scroll.py	python	1		pending	sidebar column scrolling exists in Linux; scroll/reveal behaviour not covered
+Tests/command_bar.py	python	1		pending	Linux omnibox command matching tested (test_omnibox.c); menu commands/Settings pages offered in address-field completion popup not tested
+Tests/command_window.py	python	1		pending	modifier-click new-tab ordering; no matching Linux test
+Tests/completion_keys.py	python	1		pending	omnibox completion tested in ui_omnibox_xvfb.sh; split/key-focus behavior untested
+Tests/cookies_survive_quit.py	python	1		pending	Cookie/localStorage persistence uses WebKit default session; no Linux test across quit/relaunch (privacy clearing covered by test_privacy.c)
+Tests/copy_image.py	python	1		pending	Copy Image context action and imageData fetch not implemented in Linux
+Tests/cross_site_cookies.py	python	1		pending	Prevent cross-site tracking setting/cookie behaviour missing in Linux port (ITP only enabled in private sessions)
+Tests/dark_filter_pictures.py	python	1		pending	SVG picture preservation under darken filter untested on Linux
+Tests/dark_pages.py	python	1	linux/tests/ui_themes_xvfb.sh	ported	darken light pages switch and darkened page pixel check
+Tests/dark_pages_peek.py	python	1		pending	Darken-light-pages setting covered by ui_themes_xvfb.sh; first-page handling in peek/small window not in Linux
+Tests/dark_svg_icons.py	python	1		pending	dark-aware SVG favicon handling/cache not implemented in Linux
+Tests/data_loss_1458.py	python	1		pending	Session round-trip tested in test_session.c; crash/corrupt-backup recovery not ported
+Tests/defaults_write.py	python	1		macos-only	macOS defaults write/UserDefaults live-follow mechanism (Preferences.followFile) has no Linux counterpart
+Tests/dialog_keys.py	python	1		macos-only	AppKit NSAlert/sheet key handling (Esc/Return routing)
+Tests/dnr_redirect_groups.py	python	1		pending	declarativeNetRequest regex alternatives/substitution groups are not supported by the Linux lightweight extension loader
+Tests/dnr_redirect_optional.py	python	1		pending	declarativeNetRequest redirect rules not implemented in Linux extension engine
+Tests/dns_retry.py	python	1	linux/tests/test_neterror.c,linux/tests/ui_http_auth_xvfb.sh	ported	
+Tests/dock_reopen.py	python	1		macos-only	Dock icon reopen, AppKit window bring-forward and Window menu are macOS-only
+Tests/download_keeps_tab.py	python	1		pending	download data handling covered by test_downloads.c; tab-closing regression test missing
+Tests/download_quarantine.py	python	1		macos-only	macOS quarantine xattr and Finder Where from metadata
+Tests/download_retry.py	python	1		pending	download retry/resume exists in Linux; test missing
+Tests/download_twice.py	python	1		pending	duplicate detection covered in test_downloads.c; warning dialog answers/setting flow not covered
+Tests/edge_band_press.py	python	1		pending	Hidden edge-reveal column (edge band) not implemented in Linux sidebar
+Tests/edge_to_edge.py	python	1		pending	Page-as-a-card / edge-to-edge chrome layout feature missing in Linux port
+Tests/embedded_windows.py	python	1		pending	extension embedded panel/popup sign-in flow not in Linux lightweight extension loader
+Tests/engine_suggestions.py	python	1	linux/tests/test_suggest.c	ported	engine suggestion endpoints/privacy/parse/merge/HTTP
+Tests/escape_stops.py	python	1		pending	Escape-stops-loading setting and key layering missing in Linux port
+Tests/extension_background_page.py	python	1		pending	extension background page engine missing in Linux port
+Tests/extension_chrome_version.py	python	1		pending	Linux extension shim does not report a Chrome version override; no test
+Tests/extension_clipboard_copy.py	python	1		pending	clipboardWrite extension API not implemented in Linux lightweight extension loader
+Tests/extension_command_keys.py	python	1		pending	extension manifest commands not ported
+Tests/extension_connect_empty_id.py	python	1		pending	runtime.connect("") empty-id behavior not implemented in Linux extension shim
+Tests/extension_copies.py	python	1		pending	content script once-per-page and chrome.identity AccountStatus missing in Linux shim
+Tests/extension_dnr_shapes.py	python	1		pending	declarativeNetRequest rule shapes not implemented in Linux extension loader
+Tests/extension_encoding.py	python	1		pending	Linux injects content scripts but preserving packaged-script Unicode in legacy pages is untested
+Tests/extension_folded_popup.py	python	1		pending	folded sidebar + extension popup placement not implemented/tested in Linux
+Tests/extension_frame_focus.py	python	1		pending	Extension-frame keyboard focus behavior not tested
+Tests/extension_framed_ports.py	python	1		pending	extension framed ports/worker engine missing in Linux port
+Tests/extension_group_events.py	python	1		pending	ExtensionWatch shim tabGroups/idle events not implemented in Linux shim
+Tests/extension_header_rules.py	python	1		pending	declarativeNetRequest header rules for extension fetches not implemented in Linux extension loader
+Tests/extension_hls_media.py	python	1		pending	extension HLS media-rule workaround not ported
+Tests/extension_i18n_empty.py	python	1		pending	chrome.i18n.getMessage("") not implemented in Linux extension shim
+Tests/extension_i18n_loose.py	python	1		pending	chrome.i18n.getMessage shim not implemented/tested in Linux port
+Tests/extension_initiator_frames.py	python	1		pending	DNR initiatorDomains frame handling not implemented in Linux extension loader
+Tests/extension_install_event.py	python	1		pending	runtime.onInstalled not in Linux loader (no background service worker)
+Tests/extension_installed_reason.py	python	1		pending	runtime.onInstalled reasons not implemented in Linux extension shim
+Tests/extension_load_failure.py	python	1		pending	Extension parse errors covered by test_extensions.c; runtime load-failure reporting untested
+Tests/extension_localhost.py	python	1		pending	extension worker fetch/localhost handling missing in Linux port
+Tests/extension_management.py	python	1		pending	chrome.management API not implemented in Linux extension shim
+Tests/extension_module_await.py	python	1		pending	WebKit extension module-script top-level-await handling; Linux lightweight extension loader has no equivalent test
+Tests/extension_nested_frame.py	python	1		pending	web_accessible_resources nested-frame handling not ported/tested
+Tests/extension_new_window.py	python	1		pending	chrome.windows.create/grouping not supported by Linux extension loader
+Tests/extension_offscreen_awake.py	python	1		pending	service workers/offscreen documents not implemented in Linux extension loader
+Tests/extension_open_popup.py	python	1		pending	action.openPopup/onClicked flow not in Linux extension loader (basic popup covered by ui_extensions_xvfb.sh)
+Tests/extension_own_requests.py	python	1		pending	webRequest API and extension own-request visibility not in Linux loader
+Tests/extension_page_doctype.py	python	1		pending	extension page shim/doctype injection not implemented in Linux (content-script injection only)
+Tests/extension_page_icon.py	python	1		pending	Extension page tab icon behavior not ported/tested
+Tests/extension_page_idle.py	python	1		pending	requestIdleCallback page-world polyfill missing in Linux port
+Tests/extension_page_policy.py	python	1		pending	MV3 extension page CSP policy not implemented in Linux extension shim
+Tests/extension_page_rate.py	python	1		pending	requestAnimationFrame rate on extension new tab; no Linux test
+Tests/extension_page_script.py	python	1		pending	CSP-exempt extension page-script injection not ported
+Tests/extension_panel_migration.py	python	1		macos-only	macOS Keychain identity/app-bundle extension panel migration
+Tests/extension_panel_redirects.py	python	1		pending	extension panel redirect/HTTP challenge handling untested in Linux port
+Tests/extension_panel_sign_in.py	python	1		pending	extension OAuth sign-in/session restore not in Linux extension loader
+Tests/extension_path_grants.py	python	1		pending	Partial: match patterns/allow lists covered by test_extensions.c; running a script once across narrower path grants untested
+Tests/extension_peek_active.py	python	1		pending	extension tabs.query active peek not supported (Linux peek is link badge)
+Tests/extension_permission_rerun.py	python	1		pending	WebKit content-script permission re-run handling not ported
+Tests/extension_polyfill_click.py	python	1		pending	extension worker polyfill/action events missing in Linux port
+Tests/extension_popup_follow.py	python	1		pending	Extension popup auto-size/follow not implemented in Linux extension shim
+Tests/extension_popup_link.py	python	1		pending	target=_blank link from extension popup opening a tab not tested in Linux extension loader
+Tests/extension_popup_slow.py	python	1		pending	extension popup UI covered by ui_extensions_xvfb.sh; slow-worker sizing fix/test missing
+Tests/extension_popup_window_cookies.py	python	1		pending	extension popup cookie scope by window not implemented/tested in Linux
+Tests/extension_redirect_completed.py	python	1		pending	chrome.webRequest.onCompleted not implemented in Linux port
+Tests/extension_regex_supported.py	python	1		pending	isRegexSupported/DNR splitting not implemented in Linux extension loader
+Tests/extension_rule_redirect.py	python	1		pending	declarativeNetRequest redirect rules not in Linux lightweight extension loader
+Tests/extension_sandbox_pages.py	python	1		pending	MV3 sandbox pages/eval not implemented in Linux extension engine
+Tests/extension_session_restart.py	python	1		pending	chrome.storage.session survive-revive behavior not ported
+Tests/extension_signed_upgrade_fixture.py	python	1		macos-only	Mac release-signed upgrade fixture; no Linux code-signing/upgrade counterpart
+Tests/extension_site_access.py	python	1		pending	Per-extension site access ('Runs on') not implemented in Linux extension shim
+Tests/extension_state_survives.py	python	1		pending	Extension worker/storage persistence across restarts not implemented/tested in Linux lightweight loader
+Tests/extension_static_header_rules.py	python	1		pending	static declarative header rules/extension fetch rules not ported
+Tests/extension_storage_define.py	python	1		pending	WebKit localStorage defineProperty extension crash path not covered on Linux
+Tests/extension_store_update.py	python	1		pending	Chrome Web Store update check not tested in Linux port
+Tests/extension_stylus.py	python	1		pending	extension service-worker/port messaging not in Linux extension loader
+Tests/extension_ubol.py	python	1		pending	declarativeNetRequest regexFilter/requestDomains session-rule handling not in Linux loader
+Tests/extension_unmasked_address.py	python	1		pending	unmasked web-accessible extension URLs in page world not implemented in Linux
+Tests/extension_update_held.py	python	1		pending	Extension store updates not ported
+Tests/extension_worker_cookies.py	python	1		pending	extension worker cookie fetch engine missing in Linux port
+Tests/extension_worker_cryptokey.py	python	1		pending	MV3 service-worker IndexedDB crypto keys unsupported in Linux extension shim
+Tests/extension_worker_fetch.py	python	1		pending	Extension page/worker fetch handler shim behaviour not implemented/tested in Linux loader
+Tests/extension_worker_ports.py	python	1		pending	extension service workers/MessagePort not run in Linux loader
+Tests/extension_worker_vendor.py	python	1		pending	extension module worker navigator.vendor shim not implemented on Linux
+Tests/external_messaging.py	python	1		pending	runtime.onMessageExternal not implemented/tested in Linux extension loader
+Tests/failed_url_field.py	python	1		pending	error page/retries covered in test_neterror.c; failed URL kept in address field not covered
+Tests/field_caret.py	python	1		pending	GTK entry caret scroll-margin behavior not tested
+Tests/field_close.py	python	1		pending	floating address field mode missing in Linux port
+Tests/field_corpus.py	python	1		pending	Password/saved-account field-detection corpus not ported; Linux autofill is address/card only
+Tests/field_cover_card.py	python	1		pending	Rounded page-card overlay for new-tab field missing in Linux port (flat page layout)
+Tests/field_keeps_keys.py	python	1		macos-only	macOS SwiftUI/AppKit field-animation focus bug
+Tests/field_keys.py	python	1		pending	address field key-mixing behavior; Linux omnibox key tests missing
+Tests/field_modes.py	python	1		pending	address field placeholder/VoiceOver mode labels untested on Linux
+Tests/field_page_keys.py	python	1		pending	field vs page key routing after shortcuts not covered by Linux tests
+Tests/field_scroll.py	python	1		pending	Scrolling the address field being edited vs switching spaces is not in Linux (space swipe not ported)
+Tests/field_window_keys.py	python	1		pending	centered floating field setting (field.window) missing in Linux port
+Tests/file_chooser.py	python	1		pending	page file-input chooser handling untested in Linux
+Tests/fill_touch_id.py	python	1		macos-only	Touch ID confirmation before filling passwords (macOS Touch ID)
+Tests/float_away_sight.py	python	1		pending	PiP auto-float on app switch/occlusion not implemented in Linux
+Tests/float_close_other.py	python	1		pending	PiP float exists (ui_pip_xvfb.sh); tab-cross guard behavior untested
+Tests/float_iframe.py	python	1		pending	PiP tested (ui_pip_xvfb.sh); cross-origin iframe float/return untested
+Tests/float_minimize.py	python	1		pending	Minimize button on floating PiP is Mac window chrome; Linux PiP float window has no minimize
+Tests/float_players.py	python	1		pending	Linux PiP media picking tested (test_pip_js.js, ui_pip_xvfb.sh); site-list float-leave and muted-background float rules not implemented/tested
+Tests/float_preview.py	python	1		pending	PiP manual float tested; hover-preview and muted/background auto-float isolation test missing
+Tests/float_return.py	python	1		pending	PiP Back to Tab covered by ui_pip_xvfb.sh; cross-window/space/closed-tab cases untested
+Tests/float_settle.py	python	1		pending	floating video settle transition untested on Linux
+Tests/float_song.py	python	1		pending	YouTube Music float isolation script not covered (PiP covered in test_pip.c/ui_pip_xvfb.sh)
+Tests/float_video.py	python	1		pending	Float video isolation CSS script is not in Linux; PiP uses snapshot/canvas and test_pip.c/test_pip_js.js cover that
+Tests/float_video_size.py	python	1		pending	PiP video layout follows window size not implemented in Linux (canvas capture only)
+Tests/fold_all_groups.py	python	1		pending	Fold All/Unfold All Groups not implemented in Linux menus
+Tests/fold_card.py	python	1		pending	column fold animation/card motion untested on Linux
+Tests/fold_cover.py	python	1		pending	sidebar fold covered by ui_sidebar_xvfb.sh; slow-page fold cover transition not covered
+Tests/fold_flash.py	python	1		pending	Sidebar fold resize ordering without white flash untested in Linux (ui_sidebar_xvfb.sh tests fold persistence only)
+Tests/fold_keep.py	python	1	linux/tests/ui_sidebar_xvfb.sh	ported	sidebar fold-to-strip persistence across restart covered by ui_sidebar_xvfb.sh
+Tests/fold_pacing.py	python	1		pending	Mac hidden-probe frame pacing measurement; no Linux equivalent test
+Tests/fold_to_icons.py	python	1		pending	icons-only layout exists; Cmd+S fold-to-icons setting/behaviour untested
+Tests/fold_to_icons_pace.py	python	1		pending	Icons-only fold exists in Linux (ui_sidebar_xvfb.sh) but animation pace/performance untested
+Tests/forms_frames_attack.py	python	1		pending	password fill tests exist; cross-origin frame/hidden-field attack cases missing on Linux
+Tests/frame_zoom.py	python	1		pending	hidden iframe page zoom behavior untested on Linux
+Tests/framed_messages.py	python	1		pending	extension frame-targeted messaging not in Linux extension loader
+Tests/framed_storage.py	python	1		pending	Shared localStorage for framed extension pages is not implemented/tested in Linux loader
+Tests/fresh_window.py	python	1		pending	Start-with-a-fresh-window setting not ported
+Tests/fresh_window_matrix.py	python	1		pending	multi-window exists; fresh-window restart matrix untested in Linux
+Tests/front_link_group.py	python	1		pending	Linux tab groups tested (ui_tabs_xvfb.sh); target=_blank/window.open from grouped tab joining group not tested
+Tests/front_links_beside.py	python	1		pending	links-opened-in-front-beside setting not ported
+Tests/full_screen_chrome.py	python	1	linux/tests/ui_polish_xvfb.sh	ported	ui_polish_xvfb.sh tests fullscreen hides sidebar/column and Esc restores it
+Tests/full_screen_key.py	python	1		pending	fullscreen tested via F11 in ui_polish_xvfb.sh; View menu item/shortcut untested
+Tests/full_screen_reveal.py	python	1		macos-only	macOS full-screen menu-bar reveal; no GTK equivalent
+Tests/fullscreen_card.py	python	1		pending	Partial: ui_polish_xvfb.sh covers fullscreen; page-as-card layout restoration with Split View is not in Linux
+Tests/fullscreen_escape.py	python	1		pending	Linux fullscreen Esc covered for F11/video only; page fullscreen Esc/double-Esc policy missing
+Tests/fullscreen_exit.py	python	1		pending	F11 fullscreen covered by ui_polish_xvfb.sh; page fullscreen transition untested
+Tests/fullscreen_lights.py	python	1		macos-only	macOS full-screen traffic-light window buttons
+Tests/gecko_tabs.py	python	1		pending	Firefox/Zen open-tab sessionstore import not ported to Linux
+Tests/glyph_default.py	python	1		pending	site-icon vs letter glyph preference missing in Linux port
+Tests/go_to_selection.py	python	1		pending	Go to selected address in page context menu not ported (README notes Go-to-Selection absent)
+Tests/group_band.py	python	1		pending	tab groups tested in ui_tabs_xvfb.sh; top-strip group band geometry test missing
+Tests/group_to_space.py	python	1		pending	Move Group to Space not implemented in Linux; switcher shortcut rebinding not tested
+Tests/handoff_scene.py	python	1		macos-only	Handoff/NSUserActivity routed through SwiftUI scene, macOS-only
+Tests/hide_elements.py	python	1		pending	Hide storage/CSS covered in test_hides.c; hide picker and CSP/!important page application not tested in Linux
+Tests/hide_elements_csp.py	python	1		pending	hide rules model tested in test_hides.c; CSP-safe adopted-sheet injection not ported/tested
+Tests/hide_elements_dynamic.py	python	1		pending	hide rules store tested (test_hides.c); dynamic script-built DOM revisit behavior untested
+Tests/hide_elements_popup.py	python	1		pending	hide rules propagation to open popups untested on Linux
+Tests/home_bookmark_names.py	python	1		pending	home bookmark tiles/naming not ported
+Tests/home_tiles.py	python	1		pending	new-tab site tiles (HomeTiles) not implemented in Linux
+Tests/icloud_groups.py	python	1		macos-only	iCloud Sync device record; iCloud sync is macOS-only
+Tests/icloud_groups_two_macs.py	python	1		macos-only	iCloud/CloudKit sync between Macs
+Tests/icloud_sync_off.py	python	1		macos-only	iCloud/CloudKit sync is macOS-only (README)
+Tests/icloud_two_macs.py	python	1		macos-only	iCloud/CloudKit sync between two Macs; no Linux counterpart
+Tests/icon_column.py	python	1	linux/tests/ui_sidebar_xvfb.sh,linux/tests/ui_icons_only_close_xvfb.sh	ported	
+Tests/icons_open.py	python	1		pending	Icons-only strip fold/close tested (ui_sidebar_xvfb.sh, ui_icons_only_close_xvfb.sh); hover title labels beside tiles not implemented/tested
+Tests/identifier_first.py	python	1		pending	password fill bar exists; identifier-first sign-in flow test missing
+Tests/idle_animations.py	python	1		macos-only	Core Animation layer animation inspection; macOS-only
+Tests/idle_energy.py	python	1		macos-only	Darwin proc_pid_rusage energy measurement
+Tests/imported_autofill.py	python	1		pending	Partial: CSV password import and autofill covered by test_password_tools.c/test_autofill.c; Chromium macOS Safe Storage/keychain encrypted import not in Linux
+Tests/internal_pages.py	python	1		pending	internal page HTML covered by test_internal.c; each internal page as its own persistent tab not tested
+Tests/international_address_field.py	python	1		pending	IDN parsing/omnibox covered by test_address.c/ui_omnibox_xvfb.sh; floating field display/copy untested
+Tests/iphone_ask.py	python	1		pending	What's New covered by ui_import_export_xvfb.sh; iPhone beta opt-in flow is macOS-only
+Tests/itp_interaction.py	python	1		pending	ITP enabled in Linux; user-interaction recording/observations.db untested
+Tests/keep_window_last_tab.py	python	1		pending	Keep-window-when-last-tab-closes setting not ported
+Tests/kept_icons.py	python	1		pending	Persistent icon index (path-only key, history deletion cleanup) not implemented in Linux
+Tests/keyboard.py	python	1		macos-only	macOS Carbon TIS keyboard-layout helper
+Tests/launch_hang_pins.py	python	1		pending	macOS PerfLog/sample launch-hang probe on a 300-tab profile; no Linux performance test
+Tests/launcher.py	python	1		pending	global launcher panel/hotkey not implemented in Linux port
+Tests/link_chooser.py	python	1		pending	single-instance URL forwarding tested in ui_integration_xvfb.sh; space chooser for external links not ported
+Tests/link_menu.py	python	1		pending	link context menu implemented; ui_omnibox_xvfb.sh covers Copy Clean Link only, other items untested
+Tests/link_place.py	python	1		pending	link opening order/group placement behavior untested on Linux
+Tests/little_alone.py	python	1		pending	small link-opened window (Apple Event launch) missing in Linux port
+Tests/little_blank_link.py	python	1		pending	Small windows (Little.swift) not ported to Linux
+Tests/little_close_media.py	python	1		pending	Little/peek window feature missing in Linux port (hover peek popover only); closing stops media untested
+Tests/little_scripting.py	python	1		macos-only	AppleScript scripting dictionary
+Tests/little_switcher.py	python	1		pending	little/small windows and Ctrl+Tab switcher not in Linux port
+Tests/little_window.py	python	1		pending	small link popup windows not implemented in Linux port
+Tests/little_window_close.py	python	1		pending	window.close() of small/popup windows not covered by Linux tests
+Tests/little_window_commands.py	python	1		pending	Small-window page commands (pasteboard/menu actions) not in Linux; PiP window has controls only
+Tests/live_folder_post_place.py	python	1		pending	live-folder post placement not implemented/tested
+Tests/live_folders.py	python	1		pending	live folders in pinned rows not implemented in Linux
+Tests/live_icon_own_tab.py	python	1		pending	per-tab changing favicon isolation untested on Linux
+Tests/live_peek.py	python	1		pending	peek covered by ui_tabs_xvfb.sh; Twins peek handover between windows not in Linux port
+Tests/live_pins.py	python	1		pending	Same-tabs-in-every-window / live page moving between windows is not in Linux
+Tests/live_rate.py	python	1		pending	LiveRate playbackRate patch not ported to Linux; test harness also macOS-only
+Tests/live_tabs.py	python	1		pending	Same-tabs live page transfer between windows not ported
+Tests/live_tabs_call.py	python	1		pending	moving live page between windows keeping call media missing in Linux port
+Tests/live_tabs_picks.py	python	1		pending	'Same tabs in every window' live-tab move not implemented in Linux
+Tests/loading_line_document.py	python	1		pending	loading line tied to document load not implemented/tested on Linux
+Tests/loading_line_shown.py	python	1		pending	loading line feature not implemented in Linux port
+Tests/loading_look_icons.py	python	1		pending	icon refresh on look/theme change while loading not covered
+Tests/local_markdown.py	python	1	linux/tests/ui_documents_xvfb.sh,linux/tests/test_markdown.c	ported	Local Markdown preview/edit/Ctrl+S save covered by ui_documents_xvfb.sh and test_markdown.c
+Tests/local_names.py	python	1		pending	local .local name loading likely via libsoup but untested; test uses macOS dns-sd
+Tests/local_parent_folder.py	python	1		pending	Local file parent-folder CSS access rule untested
+Tests/local_paths.py	python	1		pending	local file open exists; typed-path load and session restore untested
+Tests/local_text.py	python	1	linux/tests/test_textfile.c,linux/tests/ui_documents_xvfb.sh	ported	Linux text viewer encoding detection tested in test_textfile.c and ui_documents_xvfb.sh
+Tests/login_email_shapes.py	python	1		pending	saved-login-on-focus across sign-in field shapes untested on Linux
+Tests/login_shapes.py	python	1		pending	field hardening covered by test_login_js.js; saved-login offer on unusual sign-in shapes not covered
+Tests/media_document.py	python	1		pending	video file document playback handling not tested
+Tests/media_keys.py	python	1		pending	MPRIS controls tested ui_pip_xvfb.sh; paused tab releasing media keys/Now Playing not covered
+Tests/media_player.py	python	1		pending	media panel mute covered by ui_sidebar_xvfb.sh; full Whats playing player untested
+Tests/meet_capture.py	python	1		pending	Partial: test_sites.c covers per-site permission storage; Meet always-allow camera/mic flow and simultaneous requests untested
+Tests/meet_effects.py	python	1		pending	Meet mini-window Chrome UA shim/camera effects not implemented in Linux
+Tests/meet_pip.py	python	1		pending	documentPictureInPicture/Meet PiP window not ported
+Tests/mem_at_rest.py	python	1		pending	Memory/process startup benchmark not ported to Linux
+Tests/mem_many_tabs.py	python	1		macos-only	macOS-only memory measurement tooling (phys_footprint, vmmap, heap, MallocStackLogging)
+Tests/memory_close.py	python	1		pending	tab close/sleep implemented; memory-release test missing
+Tests/middle_window.py	python	1		pending	Middle-click window.open popup ordering not tested in Linux (popups open as tabs)
+Tests/mirror_tabs.py	python	1		pending	mirrored tabs across windows setting (twins) not implemented in Linux
+Tests/modern_keys.py	python	1		pending	Single-key (j/k/...) shortcuts not ported
+Tests/more_browsers.py	python	1		pending	Chrome/Firefox/Safari import tested; Whale/Orion/Gecko discovery missing/untested
+Tests/move_picked.py	python	1		pending	Multi-pick move (CMD-click) and undo not implemented in Linux
+Tests/msal_popup.py	python	1		pending	popup flows exist; MSAL sign-in popup regression test missing
+Tests/native_host_reap.py	python	1		pending	Linux native messaging exists but process-group reaping on port close not implemented/tested
+Tests/native_port_idle.py	python	1		pending	Extension worker native-port idle behavior not ported
+Tests/native_port_page_crash.py	python	1		pending	extension page crash/native port handling missing in Linux port
+Tests/nav_click.py	python	1		pending	Navigation timing benchmark using Mac bench harness; no Linux equivalent perf probe
+Tests/new_tab_end.py	python	1		pending	new-tab placement setting not ported
+Tests/new_tab_escape.py	python	1		pending	Escape on new tab clears text then closes tab; no Linux test
+Tests/new_tab_focus.py	python	1		pending	new-tab address-field focus race untested on Linux
+Tests/new_tab_grouped_blank.py	python	1		pending	Cmd+T empty-tab reuse vs grouped empty tab not covered
+Tests/new_tab_in_group.py	python	1		pending	New Tab in Group from group menu not in Linux (group menu has Rename/Delete only)
+Tests/new_tab_keys_later.py	python	1		pending	new-tab field focus exists in Linux; delayed typing/focus retention untested
+Tests/new_tab_minimised.py	python	1		pending	Ctrl+T unminimise-window behavior not ported/tested
+Tests/new_tab_row_top.py	python	1		pending	New tab position setting/row placement missing in Linux port
+Tests/new_tabs_private.py	python	1		pending	'New tabs are private' setting not present in Linux
+Tests/new_window_front.py	python	1	linux/tests/ui_windows_profiles_xvfb.sh	ported	New window opens in front/on top with Ctrl+N, verified in multi-window UI test
+Tests/newtab_arc.py	python	1		pending	Arc-style open-tab popup in new-tab field not ported
+Tests/newtab_choice.py	python	1		pending	multiple extensions new-tab page choice not implemented in Linux
+Tests/newtab_extension_focus.py	python	1		pending	extension override new-tab focus behavior not implemented/tested in Linux port
+Tests/newtab_extension_ownbox.py	python	1		pending	extension new-tab page replacing new tab and own focus box not in Linux loader
+Tests/newtab_extension_title.py	python	1		pending	Extension new-tab page title handling not in Linux (no extension new-tab override)
+Tests/newtab_floating_extension.py	python	1		pending	floating new-tab field with extension new-tab override not implemented in Linux
+Tests/newtab_floating_group.py	python	1		pending	Floating new-tab field not ported
+Tests/newtab_recent.py	python	1		pending	floating new-tab menu and recent places missing in Linux port
+Tests/office_desktop_app.py	python	1		pending	ms-excel:/ms-word: external app handoff not implemented in Linux
+Tests/one_click_one_tab.py	python	1		pending	target=_blank + window.open single-tab dedupe untested in Linux
+Tests/onepassword_inline.py	python	1		pending	Needs real Chrome extension engine/1Password extension; Linux has lightweight shim only
+Tests/open_app_always.py	python	1		pending	Open app prompt / always-allow site setting not implemented in Linux
+Tests/open_html_file.py	python	1		pending	file: page cross-folder link handling untested
+Tests/option_click_split.py	python	1		pending	split view exists; Option-click open-in-split setting/test missing
+Tests/overlay_pointer.py	python	1		pending	overlay pointer hit-testing over peek/column/field not covered
+Tests/page_activity.py	python	1		pending	page visibility/focus state untested in Linux probe
+Tests/page_seen.py	python	1		pending	document.visibilityState tab-switch behavior untested
+Tests/panel_cookies.py	python	1		pending	extension panel cookie/fetch scope not implemented/tested in Linux
+Tests/panel_lax.py	python	1		pending	extension credentialed SameSite=Lax fetch not implemented/tested in Linux port
+Tests/panel_private.py	python	1		pending	extension side panel beside private tab not in Linux extension loader
+Tests/passkey_extension.py	python	1		pending	WebAuthn/passkeys not available on Linux (WebKitGTK built without WebAuthn)
+Tests/passkey_frames.py	python	1		pending	WebAuthn/Passkeys missing in Linux port (WebKitGTK no API)
+Tests/passkey_large_blob.py	python	1		macos-only	Passkeys/WebAuthn rely on Apple Passwords/Touch ID; WebKitGTK has no WebAuthn API
+Tests/passkey_overlays.py	python	1		macos-only	Passkeys/WebAuthn via Apple Passwords; WebKitGTK has no public WebAuthn API (documented macOS-only)
+Tests/passkeys_off_signin.py	python	1		macos-only	macOS Passkeys/WebAuthn offer toggle and sign-in fallback; Linux WebKitGTK is built without WebAuthn
+Tests/password_false_offer.py	python	1		pending	Save-password prompt exists; false-offer suppression not ported/tested
+Tests/password_only.py	python	1		pending	password-field hardening tested (test_login_js.js); password-only form detection/save offer untested
+Tests/password_only_mixed.py	python	1		pending	Unnamed-login keyring item handling not tested in Linux (password_tools.c covers generator/CSV)
+Tests/passwords_list.py	python	1		pending	Settings Passwords list tested in ui_passwords_test.sh; alternate-route refresh parity not covered
+Tests/pdf_zoom.py	python	1		pending	PDF zoom limits not implemented/tested in Linux port
+Tests/peek_caret_keys.py	python	1		pending	Linux peek is link badge, not editable peek page; caret keys not implemented
+Tests/peek_cmd_l.py	python	1		pending	Peek exists (ui_tabs_xvfb.sh); address-field layering over peek untested
+Tests/peek_crisp.py	python	1		pending	peek previews exist (ui_tabs_xvfb.sh); pixel-crisp rendering untested
+Tests/peek_keep_keys.py	python	1		pending	Keeping peek as tab / small window commands not ported to Linux
+Tests/peek_pinch.py	python	1		pending	Linux hover peek thumbnail tested (ui_tabs_xvfb.sh); two-finger pinch to open peek as tab not implemented/tested
+Tests/peek_stays.py	python	1		pending	hover peek covered by ui_tabs_xvfb.sh; peek-stays setting not ported
+Tests/peek_zoom.py	python	1		pending	tab peek implemented/tested ui_tabs_xvfb.sh; peek at page/site zoom untested
+Tests/perf_many_tabs.py	python	1		pending	Many-tabs performance probe not ported to Linux
+Tests/perf_profile.py	python	1		macos-only	macOS-only xctrace Time Profiler tracing
+Tests/perf_profile_sum.py	python	1		macos-only	macOS xctrace/atos profiling helper
+Tests/perf_tools.py	python	1		macos-only	macOS proc_pid_rusage/plainweb.app WKWebView/Core Animation perf tools
+Tests/picture_link_menu.py	python	1		pending	picture-in-link context menu behavior untested on Linux
+Tests/pin_drag.py	python	1		pending	Pin/tab drag-and-drop reordering not in Linux (pin/unpin via context menu)
+Tests/pin_folder_scroll.py	python	1		pending	pin folders exist in Linux; scroll-to-folder-top on open untested
+Tests/pin_folder_to_space.py	python	1		pending	Moving pin folders between spaces not ported
+Tests/pin_folders.py	python	1		pending	pin folders shown/persisted tested (ui_tabs_xvfb.sh, test_session.c); drag/fold/peek layout untested
+Tests/pin_icon_home.py	python	1		pending	Pinned rows (Arc icon return-to-page) not implemented in Linux
+Tests/pin_line.py	python	1		pending	Pin separator line visual condition not tested in Linux port
+Tests/pin_links_tabs.py	python	1		pending	links-from-pinned-tabs-open-in-new-tab setting not ported
+Tests/pin_names.py	python	1		pending	named pins/folders exist; pin name-at-rest/import rename behavior untested
+Tests/pin_peek.py	python	1		pending	Pins stay on their site setting untested/not implemented in Linux port
+Tests/pin_rehome.py	python	1		pending	Replace Pinned Page with Current URL behaviour not covered by Linux tests
+Tests/pin_same_tab.py	python	1		pending	Use-the-same-tab-across-spaces shared pin setting is not in Linux (pins are shared by URL globally)
+Tests/pin_site_card.py	python	1		pending	Site Information card exists, but pin menu/card and pin states untested
+Tests/pin_split.py	python	1		pending	Pinning a split as a split not ported
+Tests/pin_swap.py	python	1		pending	pin swap between extension page and site missing in Linux port
+Tests/pin_tiers.py	python	1		pending	Pinned rows setting not implemented in Linux
+Tests/pin_to_space.py	python	1		pending	Per-space pins (pins.json layout) missing in Linux port; Linux session has one global pin list
+Tests/pins_home.py	python	1		pending	Pins-go-back-home setting not ported
+Tests/pointer_lock.py	python	1	linux/tests/ui_polish_xvfb.sh	ported	pointer lock granted on click and Escape release covered by ui_polish_xvfb.sh
+Tests/popunders.py	python	1		pending	Linux popup blocker exists but pop-under refusal with adblock is untested
+Tests/popup_blocked.py	python	1		pending	Linux popup blocker implemented and setting tested (test_settings.c); blocked-bar Open/Always Allow UI flow untested
+Tests/popup_signin_accounts.py	python	1		pending	sign-in popup account list/passkey offer not tested/ported
+Tests/popups.py	python	1		pending	popup blocker exists; window.open security/user-activation cases not covered
+Tests/private_extensions.py	python	1		pending	per-extension private consent missing in Linux port
+Tests/private_tab_window.py	python	1		pending	Private tabs in separate window setting not present in Linux
+Tests/private_window_lone_blank.py	python	1		pending	Private tabs exist in Linux (Ctrl+Shift+N, ui_omnibox_xvfb.sh); reopening window with lone blank opens on private tab alone not tested
+Tests/profile_extensions.py	python	1		pending	per-profile extension configuration untested in Linux port
+Tests/profile_growth.py	python	1		pending	large-profile memory/performance growth benchmark has no Linux counterpart
+Tests/profile_order.py	python	1		pending	Profile reordering (Move Left/Right persisted) is not in Linux profiles
+Tests/profile_shortcuts.py	python	1		pending	next/previous/profile 1-9 shortcuts not implemented in Linux
+Tests/profile_switch_name.py	python	1		pending	Profile switching covered by ui_windows_profiles_xvfb.sh; space-dot name suppression untested
+Tests/profiles.py	python	1		pending	profiles storage/switch tested (test_profiles.c, ui_windows_profiles_xvfb.sh); isolation/Arc profiles untested
+Tests/profiles_one_window.py	python	1		pending	One-window profiles (OneWindow) not ported; Linux profiles use separate windows/namespaces
+Tests/proxy_live.py	python	1		pending	proxy setting exists; live traffic-through-proxy test missing on Linux
+Tests/put_down_back.py	python	1		pending	Partial: ui_tabs_xvfb.sh covers back/forward restore after sleep; pin-rest Back/Forward state untested
+Tests/rebound_arrow_keys.py	python	1		pending	Back/forward shortcut override model covered (test_shortcuts.c); runtime key dispatch for rebound keys not tested
+Tests/recording_pill.py	python	1		pending	extension screen-capture recording indicator not ported
+Tests/reddit_ads.py	python	1		pending	Shield Reddit promoted-post cosmetic hiding not covered by Linux adblock tests
+Tests/reload_selected.py	python	1		pending	reload exists; key-event/toolbar reload of selected tab untested in Linux
+Tests/reload_shortcut.py	python	1		pending	Configurable reload shortcut covered by test_shortcuts.c; page-key override behavior untested
+Tests/remote_markdown.py	python	1		pending	Remote Markdown fetch/reload covered by ui_documents_xvfb.sh/test_docview.c; signed-in cookie comparison untested
+Tests/remove_passwords.py	python	1		pending	Single password delete covered (ui_passwords_test.sh); bulk Remove All / Remove N flow not tested
+Tests/reopen_history.py	python	1		pending	reopen closed tab exists; interactionState history/scroll restore not ported
+Tests/reopen_own_pages.py	python	1		pending	internal pages exist; Shift+Cmd+T reopening closed internal pages untested in Linux
+Tests/restored_tab_signin.py	python	1		pending	Restored-tab session cookie on first request untested
+Tests/return_takes_top.py	python	1		pending	Return-takes-top-suggestion setting missing in Linux port
+Tests/run-ci-tests.py	python	1		macos-only	macOS Swift test runner/CI harness; Linux uses make test
+Tests/safari_apps.py	python	1		macos-only	Safari .appex app-extension bundles
+Tests/safari_direct.py	python	1		pending	Safari bookmarks plist covered in test_migration.c; direct Safari History.db import not in Linux port
+Tests/saved_cards.py	python	1		pending	Card storage/fill covered by test_autofill.c/ui_autofill_xvfb.sh; Touch ID/frame/private rules untested
+Tests/scroll_chain_menu.py	python	1		pending	overscroll-behavior menu scroll chaining not covered by Linux tests
+Tests/scroll_perf.py	python	1		macos-only	macOS WKWebView/Core Animation scroll, load and memory benchmark; no Linux counterpart
+Tests/security_key_passkeys_off.py	python	1		macos-only	Passkeys/security keys rely on Apple Passwords/Touch ID; WebAuthn unavailable on Linux
+Tests/select_time.py	python	1		pending	Tab selection perf benchmark using Mac bench harness; no Linux equivalent probe
+Tests/self_close_tab.py	python	1		pending	window.close handling for user-opened tab not implemented/tested Linux
+Tests/service_workers_update.py	python	1		pending	service workers not implemented in Linux extension loader
+Tests/session_cookie_fetch.py	python	1		pending	session cookie persistence across restart not covered by Linux tests
+Tests/session_rules_kept.py	python	1		pending	chrome.declarativeNetRequest session/dynamic rules are absent from Linux extension shim
+Tests/settings_layout.py	python	1		pending	settings index/search tested (test_settings_index.c, ui_settings_xvfb.sh); key merge/Arc preset/migrations untested
+Tests/shape_elements.py	python	1		pending	Hide Elements move/resize not implemented in Linux port
+Tests/shared_pins.py	python	1		pending	pins-in-every-space setting not in Linux port
+Tests/shift_return.py	python	1		pending	Shift-Return second search engine not implemented in Linux
+Tests/shim_cost.py	python	1		pending	Extension shim load-cost benchmark for Mac WebKit engine; Linux lightweight loader has no equivalent measurement
+Tests/shim_order.py	python	1		pending	extension shim/content-script injection order not covered by test_extensions.c
+Tests/side_hover.py	python	1		macos-only	SwiftUI/AppKit sidebar hover-cost probe (Bench hoversweep, Core Animation commits); no Linux equivalent
+Tests/side_panel.py	python	1		pending	chrome.sidePanel API/placement not implemented in Linux extension engine
+Tests/site_card_anchor.py	python	1		pending	Site card exists; anchoring to tab/address field untested
+Tests/site_card_click.py	python	1		pending	clicking active tab edits address only setting missing in Linux port
+Tests/site_panel.py	python	1		pending	Websites in side panel not ported to Linux
+Tests/site_search.py	python	1		pending	@keyword site search covered (test_omnibox.c, ui_omnibox_xvfb.sh); OpenSearch discovery/site-search from field not implemented/tested
+Tests/site_search_ports.py	python	1		pending	keyword search covered by test_omnibox.c; per-port past-search shortcuts not covered
+Tests/site_search_suggestions.py	python	1		pending	site search suggestions under a site (Tab) not implemented/tested in Linux
+Tests/site_styles.py	python	1		pending	per-site custom CSS not implemented in Linux port
+Tests/sleep_inner_scroll.py	python	1		pending	Window scroll/back-forward restore after sleep covered (ui_tabs_xvfb.sh); inner scrolling element restore not tested
+Tests/sleep_keeps_signin.py	python	1		pending	sleep/wake covered by ui_tabs_xvfb.sh; sign-in cookie/storage retention test missing
+Tests/sleep_pictures.py	python	1		pending	sleeping tab memory/picture footprint probe not in Linux tests
+Tests/slide_column.py	python	1		pending	Slide sidebar animation setting not implemented/tested in Linux port
+Tests/spa_swipe_back.py	python	1		pending	SPA pushState/back and swipe-back gesture handling not ported/tested in Linux
+Tests/space_arc_replace.py	python	1		pending	Arc spaces import replacing untouched first space not implemented in Linux
+Tests/space_command_numbers.py	python	1		pending	goto-space/goto-tab shortcuts and option exist (test_shortcuts.c); key-queue switching untested
+Tests/space_delete.py	python	1		pending	Arc spaces import/delete persistence missing in Linux port
+Tests/space_delete_first.py	python	1		pending	Linux can delete spaces but first/last-space guard rules untested
+Tests/space_gradient.py	python	1	linux/tests/test_session.c, linux/tests/ui_windows_profiles_xvfb.sh	ported	Per-space gradient persistence/restore and Space Settings gradient UI covered
+Tests/space_history.py	python	1		pending	signed-out space history not ported
+Tests/space_history_seed.py	python	1		pending	history seed copied into signed-out spaces (#1325) not implemented/tested Linux
+Tests/space_landing.py	python	1		pending	space landing/folded group rendering untested on Linux
+Tests/space_links.py	python	1		pending	send-links-to-a-space routing not in Linux port (single-instance URL forwarding covered by ui_integration_xvfb.sh)
+Tests/space_name_foot.py	python	1		pending	Space dot/name at column foot not in Linux (spaces are chips at the top)
+Tests/space_order.py	python	1		pending	space order/reorder and home deletion behaviour untested/partial in Linux
+Tests/space_pace.py	python	1		pending	Mac hidden-probe frame timing measurement; no Linux equivalent test
+Tests/space_page_ahead.py	python	1		pending	spaces exist; page-ahead rendering for space switch untested
+Tests/space_roomy.py	python	1		pending	Roomier tabs while switching spaces animation not implemented in Linux
+Tests/space_shortcuts.py	python	1		pending	Space shortcut bindings tested (test_shortcuts.c); runtime space switching via key events not tested
+Tests/space_sign_ins.py	python	1		pending	per-space sign-in isolation not ported
+Tests/space_swipe_alone.py	python	1		pending	single-space swipe-new-space card gesture not implemented in Linux
+Tests/space_swipe_colour.py	python	1		pending	space swipe colour mixing untested on Linux
+Tests/space_swipe_once.py	python	1		pending	trackpad swipe-between-spaces gesture not in Linux port
+Tests/space_swipe_plain.py	python	1		pending	Space swipe colour wash and profiles-in-one-window not in Linux (space swipe gestures not ported)
+Tests/space_switch.py	python	1		pending	space switching works in Linux; slide/swipe/quick-stroke behaviour missing
+Tests/space_switch_paint.py	python	1		pending	Mac Core Animation layer capture; Linux space switch rendering untested
+Tests/space_switch_time.py	python	1		pending	spaces exist; switch timing performance untested
+Tests/space_turn_on.py	python	1		pending	Spaces setup/Arc profile import behaviour not ported to Linux
+Tests/space_wheel_run.py	python	1		pending	Sideways mouse wheel switching spaces feature missing/tested in Linux port
+Tests/spaces_moving_on.py	python	1		pending	spaces export/import tested (test_spaces_export.c); Ardia/Yab/Dia space import missing
+Tests/spaces_quit_keep.py	python	1		pending	Arc profile folders across quit/relaunch not ported; session pin persistence covered by test_session.c
+Tests/spaces_spread.py	python	1		pending	Spaces overview/spread panel feature missing in Linux port
+Tests/split_caret_kept.py	python	1		pending	split view exists; caret preservation across panes untested in Linux
+Tests/split_controls.py	python	1		pending	Split View hover controls are Mac UI behaviour; no Linux test
+Tests/split_layout.py	python	1		pending	Arc-style split layout (stacked panes, square, drag onto page, whole-split pin) missing in Linux port; only horizontal paned chain
+Tests/split_many.py	python	1		pending	split view covered by test_session.c/test_menu.c; 3-4 pane split test missing
+Tests/split_selected.py	python	1		pending	Open 2 Tabs in Split View from selection not implemented in Linux
+Tests/split_settings_pane.py	python	1		pending	Settings in Split View pane clipping untested on Linux
+Tests/split_view.py	python	1		pending	split persistence covered by test_session.c; split view model interaction not covered by Linux tests
+Tests/storage_access.py	python	1		pending	Storage Access API prompt handling not implemented/tested in Linux
+Tests/stuck_process.py	python	1		pending	Killing a spinning closed-tab web process not ported/tested
+Tests/sub_path_icons.py	python	1		pending	favicons displayed; sub-path per-app icon isolation untested
+Tests/svg_icons.py	python	1		pending	SVG-only favicon rendering not tested/ported
+Tests/swipe_intent.py	python	1		pending	trackpad swipe-back gesture intent not implemented in Linux
+Tests/swipe_scrollers.py	python	1		pending	horizontal scroll vs swipe-back gesture not implemented/tested in Linux port
+Tests/swipe_setting.py	python	1		macos-only	macOS trackpad 'Swipe between pages' system preference
+Tests/swipe_sheets.py	python	1		pending	Swipe-back over page-owned wheel grids not in Linux (swipe-back gesture not ported)
+Tests/switcher_address.py	python	1		pending	Ctrl+K switcher exists as text filter; unknown-word new-tab row not ported
+Tests/switcher_behind.py	python	1		pending	tab switcher exists; Ctrl+Tab background-opened ordering untested
+Tests/sync_default.py	python	1		macos-only	iCloud sync and Handoff defaults are macOS-only services
+Tests/sync_two_macs.py	python	1		macos-only	iCloud sync (iCloudSync) is macOS-only; no Linux counterpart
+Tests/tab_click_keeps_name.py	python	1		pending	clicking current tab keeps name setting not implemented/tested in Linux port
+Tests/tab_click_renames.py	python	1		pending	double-click tab rename setting not in Linux port
+Tests/tab_rename_side.py	python	1		pending	Linux has no user-facing tab rename across layouts (only space/group rename)
+Tests/tab_switcher.py	python	1		pending	Linux Ctrl+K switcher exists; Ctrl+Tab pointer behaviour untested
+Tests/tab_titles.py	python	1		pending	titles.c covers tidy/limit; top-strip truncation/layout untested
+Tests/tabs_loading.py	python	1		pending	concurrent background tab loading (LoadTurns) not in Linux
+Tests/text_replacement.py	python	1		macos-only	macOS Text Replacements/TextChecker
+Tests/top_band_field.py	python	1		macos-only	AppKit title-bar drag band / NSView hit-testing
+Tests/top_row_fit.py	python	1		pending	Top tab row fit/scroll layout untested
+Tests/top_row_vertical.py	python	1		pending	top tabs exist; vertical scroll lock under trackpad stroke untested in Linux
+Tests/translate_page.py	python	1	linux/tests/test_translate.c, linux/tests/ui_translate_xvfb.sh	ported	translation engine/UI flow covered
+Tests/typed_redirect_completes.py	python	1		pending	Completion from the originally typed URL after a redirect is not in Linux (test_history.c covers normal/fuzzy completion)
+Tests/undo_reopens.py	python	1		pending	Cmd+Z reopen setting missing in Linux port; reopen-closed exists via menu test
+Tests/uptime_churn.py	python	1		pending	memory/uptime churn benchmark (rsample) has no Linux counterpart
+Tests/userjs_links.py	python	1		pending	Tampermonkey-style .user.js declarativeNetRequest redirect rules not in Linux loader
+Tests/video_keys.py	python	1		pending	Linux has video/PiP controls (test_pip_js.js, ui_pip_xvfb.sh); Space/arrow keys controlling clicked video setting/behaviour not tested
+Tests/wake_layout.py	python	1		pending	sleep/wake covered by ui_tabs_xvfb.sh; waking snapshot layout test missing
+Tests/wake_picture.py	python	1		pending	sleeping tab picture sizing/Retina behavior not implemented/tested Linux
+Tests/web_auth_quiet.py	python	1		pending	chrome.identity.launchWebAuthFlow non-interactive flow not in Linux extension loader
+Tests/webmail.py	python	1		pending	mailto/webmail handler not implemented in Linux (documented as unavailable)
+Tests/website_popups.py	python	1		pending	sized website pop-up windows missing/untested in Linux port
+Tests/wheel_glide.py	python	1		pending	smooth wheel scrolling setting not ported
+Tests/window_frame.py	python	1		pending	window.outerWidth/outerHeight frame reporting untested on Linux
+Tests/window_fullscreen_escape.py	python	1		pending	F11/Esc fullscreen covered by ui_polish_xvfb.sh; Press-Esc-twice/page Escape routing not in Linux
+Tests/window_managers.py	python	1		pending	Window-manager title-bar drag/movable-region behaviour not tested in Linux GTK window
+Tests/window_zoom_pace.py	python	1		macos-only	SwiftUI scene slot resize instrumentation/performance, macOS-only
+Tests/x_login.py	python	1		macos-only	live macOS X sign-in probe incl. Sign in with Apple sheet/WKWebView behavior
+Tests/youtube_ads.py	python	1		pending	YouTube player-data ad removal not implemented/tested in Linux port
+Tests/youtube_black.py	python	1		pending	YouTube black-video-on-load regression not covered by Linux tests
+Tests/youtube_hold.py	python	1		pending	YouTube return-visit 0:00 hold request rewrite (YouTubeAds.swift) not in Linux port
+Tests/youtube_home.py	python	1		pending	YouTube sponsored-tile CSS exists in adblock-media.txt; no Linux test for YouTube home layout
+Tests/youtube_switch.py	python	1		pending	Mac bench measurement of YouTube tab switching; no Linux equivalent test
+Tests/zen_open_tabs.py	python	1		pending	Zen profile spaces/open-tabs import not ported/tested
+Tests/zen_spaces.py	python	1		pending	Zen profile/spaces import (zen-sessions.jsonlz4) not implemented in Linux importer
+Tests/zoom_swipe.py	python	1		pending	per-site zoom covered by test_zoom.c; pinch-zoom/trackpad swipe gesture not in Linux port
+Tests/zoom_swipe_back.py	python	1		pending	Pinch-zoom plus swipe-back gesture handling not ported to Linux

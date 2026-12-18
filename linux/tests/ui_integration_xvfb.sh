@@ -23,6 +23,7 @@ fi
 export SEARCH_INTEGRATION_UI_ROOT
 ROOT="$SEARCH_INTEGRATION_UI_ROOT"
 mkdir -p "$ROOT/home/Downloads" "$ROOT/run" "$ROOT/shots" "$ROOT/config/search-linux" "$ROOT/data" "$ROOT/cache"
+printf '[general]\nwelcomed=true\n' >"$ROOT/config/search-linux/settings.ini"
 printf 'XDG_DOWNLOAD_DIR="$HOME/Downloads"\n' >"$ROOT/config/user-dirs.dirs"
 chmod 700 "$ROOT/run"
 export ROOT HOME="$ROOT/home" XDG_RUNTIME_DIR="$ROOT/run"
@@ -109,6 +110,7 @@ APP_PID=$!
 
 ABOUT_WIN="$(wait_win '^About$')" || fail "main window did not appear"
 "$XDO" windowfocus --sync "$ABOUT_WIN" || true
+sleep 1
 "$XDO" key ctrl+comma
 SETTINGS_WIN="$(wait_win '^Settings$')" || fail "Settings dialog did not open"
 sleep 0.7

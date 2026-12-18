@@ -24,6 +24,7 @@ fi
 export SEARCH_EXT_UI_ROOT
 ROOT="$SEARCH_EXT_UI_ROOT"
 mkdir -p "$ROOT/home" "$ROOT/run" "$ROOT/shots" "$ROOT/config/search-linux"
+printf '[general]\nwelcomed=true\n' >"$ROOT/config/search-linux/settings.ini"
 chmod 700 "$ROOT/run"
 export HOME="$ROOT/home" XDG_RUNTIME_DIR="$ROOT/run"
 export XDG_DATA_HOME="$HOME/.local/share"
@@ -252,9 +253,13 @@ click 910 693 0.6
 xdo windowfocus --sync "$MAIN_WIN" || true
 sleep 0.2
 xdo key ctrl+r
-sleep 1.8
-shot 06_page_overlay
-OVERLAY="$(ocr 06_page_overlay)"
+OVERLAY=""
+for _ in $(seq 1 25); do
+    sleep 0.4
+    shot 06_page_overlay
+    OVERLAY="$(ocr 06_page_overlay)"
+    echo "$OVERLAY" | grep -q "id=${EXT_ID:0:4}" && break
+done
 if [ -n "$OVERLAY" ]; then
   echo "$OVERLAY" | grep -q "EXTTEST OVERLAY" || fail "content script overlay missing"
   echo "$OVERLAY" | grep -q "EXTTEST-INJECTED" || fail "chrome.storage roundtrip missing in page"
@@ -277,8 +282,13 @@ click 420 100 0.6
 click 633 406 1.2
 POPUP_WIN="$(wait_win '^Extension Popup$')" || fail "extension popup did not open"
 sleep 0.8
-shot 07_popup
-POPUP="$(ocr 07_popup)"
+POPUP=""
+for _ in $(seq 1 20); do
+    sleep 0.35
+    shot 07_popup
+    POPUP="$(ocr 07_popup)"
+    echo "$POPUP" | grep -q "runtime=${EXT_ID:0:4}" && break
+done
 if [ -n "$POPUP" ]; then
   echo "$POPUP" | grep -q "EXTTEST POPUP" || fail "popup page did not render"
   echo "$POPUP" | grep -q "POPUP marker=EXTTEST-INJECTED" || fail "popup storage read failed"

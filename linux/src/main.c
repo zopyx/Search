@@ -3338,10 +3338,24 @@ static void on_pin_folder_toggle(GtkButton *button, gpointer data) {
     rebuild_pins(app);
 }
 
+static void pin_attach_to_flow(GtkWidget *flow, GtkWidget *button) {
+    if (button == NULL) return;
+    if (gtk_widget_get_parent(button) != NULL) gtk_widget_unparent(button);
+    gtk_flow_box_append(GTK_FLOW_BOX(flow), button);
+}
+
 static void rebuild_pins(App *app) {
     if (app == NULL || app->pins_box == NULL) return;
     if (app->pin_folders_collapsed == NULL)
         app->pin_folders_collapsed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    // Detach the pin buttons before dropping the old flows; disposing a flow
+    // would otherwise dispose its children as well and the pinned tile stays
+    // invisible in the new flow.
+    for (guint i = 0; i < app->pins->len; i++) {
+        Pin *pin = g_ptr_array_index(app->pins, i);
+        if (pin->button != NULL && gtk_widget_get_parent(pin->button) != NULL)
+            gtk_widget_unparent(pin->button);
+    }
     GtkWidget *child;
     while ((child = gtk_widget_get_first_child(app->pins_box)) != NULL)
         gtk_box_remove(GTK_BOX(app->pins_box), child);
@@ -3355,7 +3369,7 @@ static void rebuild_pins(App *app) {
         for (guint i = 0; i < app->pins->len; i++) {
             Pin *pin = g_ptr_array_index(app->pins, i);
             if (pin->folder != NULL && pin->folder[0] != '\0') continue;
-            gtk_flow_box_append(GTK_FLOW_BOX(flow), pin->button);
+            pin_attach_to_flow(flow, pin->button);
         }
         gtk_box_append(GTK_BOX(app->pins_box), flow);
     }
@@ -3386,7 +3400,7 @@ static void rebuild_pins(App *app) {
         for (guint j = 0; j < app->pins->len; j++) {
             Pin *p = g_ptr_array_index(app->pins, j);
             if (g_strcmp0(p->folder, pin->folder) == 0)
-                gtk_flow_box_append(GTK_FLOW_BOX(flow), p->button);
+                pin_attach_to_flow(flow, p->button);
         }
         gtk_box_append(GTK_BOX(app->pins_box), flow);
     }
@@ -12772,7 +12786,8 @@ static GtkWidget *build_ai_page(App *app) {
     gtk_entry_set_placeholder_text(GTK_ENTRY(key_entry), "API key (kept in the system keyring)");
     gtk_entry_set_visibility(GTK_ENTRY(key_entry), FALSE);
     gtk_entry_set_input_purpose(GTK_ENTRY(key_entry), GTK_INPUT_PURPOSE_PASSWORD);
-    gtk_editable_set_width_chars(GTK_EDITABLE(key_entry), 32);
+    gtk_editable_set_width_chars(GTK_EDITABLE(key_entry), 44);
+    gtk_widget_set_size_request(key_entry, 380, -1);
     gtk_widget_set_hexpand(key_entry, TRUE);
     GtkWidget *key_save = gtk_button_new_with_label("Save Key");
     g_object_set_data(G_OBJECT(key_save), "key-entry", key_entry);
@@ -12792,7 +12807,7 @@ static GtkWidget *build_ai_page(App *app) {
     ai_key_status_update(app);
     gtk_box_append(GTK_BOX(box),
                    settings_label_row("API key",
-                                      "Stored encrypted by the desktop keyring per endpoint, never in "
+                                      "Stored encrypted by the system keyring per endpoint, never in "
                                       "settings.ini and never written to logs. Optional for a local endpoint.",
                                       key_box));
 

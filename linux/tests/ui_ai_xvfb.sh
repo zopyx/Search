@@ -229,7 +229,8 @@ xdo mousemove 420 100
 xdo click 1
 sleep 0.7
 shot 05_settings_ai
-TEXT="$(ocr "$WORK/shots/05_settings_ai.png")"
+TEXT="$(convert "$WORK/shots/05_settings_ai.png" -crop 800x720+180+40 +repage -resize 180% png:- |
+    tesseract - stdout --psm 6 2>/dev/null | tr '\n' ' ')"
 if [ -n "$TEXT" ]; then
     echo "$TEXT" | grep -q "Enable AI features" || fail "AI enable row missing: $TEXT"
     echo "$TEXT" | grep -qiE "A[Il] ?endpoint" || fail "AI endpoint row missing: $TEXT"

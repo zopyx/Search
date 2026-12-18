@@ -147,7 +147,7 @@ wait_win '^Settings$' >/dev/null || fail "Settings dialog did not open"
 sleep 0.5
 
 # Passwords tab (sidebar).
-click 100 335 0.5
+click 100 582 0.5
 shot "01_passwords_empty"
 
 # Add a login.

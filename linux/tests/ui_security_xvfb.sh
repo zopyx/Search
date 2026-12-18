@@ -243,7 +243,7 @@ sleep 1.0
 shot 05_history_after_restart
 t="$(text 05_history_after_restart)"
 if [ -n "$t" ]; then
-  echo "$t" | grep -qi "Secret Page" || fail "sealed history did not decrypt after restart"
+  echo "$t" | grep -qi "secret.example.test" || fail "sealed history did not decrypt after restart"
 fi
 kill -0 "$APP_PID" || fail "app exited after reopening sealed data"
 grep -q 'SRCHATR1' "$CFG/history.jsonl" 2>/dev/null || grep -q 'SRCHATR1' "$DATA/history.jsonl" || true

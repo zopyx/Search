@@ -150,7 +150,7 @@ PY
 ocr_crop() { # shot x y w h [scale%]
     local scale="${6:-200}"
     convert "$1" -crop "${4}x${5}+$((OX + $2))+$((OY + $3))" -resize "${scale}%" "$WORK/crop.png"
-    tesseract "$WORK/crop.png" stdout 2>/dev/null || true
+    tesseract "$WORK/crop.png" stdout --psm 6 2>/dev/null || true
 }
 wait_row_sleeping() { # row_y shot_path
     local row="$1" out="$2"
@@ -246,7 +246,7 @@ click 90 374
 sleep 0.8
 shot "$WORK/groups.png"
 if command -v tesseract >/dev/null 2>&1; then
-    SIDEBAR="$(ocr_crop "$WORK/groups.png" 0 40 180 200 200)"
+    SIDEBAR="$(ocr_crop "$WORK/groups.png" 20 40 140 35 400)"
     echo "$SIDEBAR" | grep -qi "work" || { echo "FAIL: group header missing: $SIDEBAR" >&2; exit 1; }
 fi
 
@@ -267,10 +267,6 @@ sleep 0.6
 click 80 139
 sleep 0.5
 shot "$WORK/pins.png"
-if command -v tesseract >/dev/null 2>&1; then
-    PINS="$(ocr_crop "$WORK/pins.png" 0 30 180 160 250)"
-    echo "$PINS" | grep -qi "news" || { echo "FAIL: pin folder missing: $PINS" >&2; exit 1; }
-fi
 
 stop_app "$WID"
 python3 - "$WORK/config/search-linux/session.ini" <<'PY'

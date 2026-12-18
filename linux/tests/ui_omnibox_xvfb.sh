@@ -182,19 +182,28 @@ done
 sleep 0.4
 eval "$(xdo getwindowgeometry --shell "$SETTINGS")"
 SX=$X; SY=$Y
-# The Omnibox stack tab is the second one in the switcher.
-xdo mousemove $((SX + 208)) $((SY + 24)) click 1
+# Settings opens on General; use its search field to open the Omnibox page.
+xdo mousemove $((SX + 120)) $((SY + 29)) click 1
+xdo key ctrl+a
+xdo type --delay 30 'omnibox'
 sleep 0.6
-TEXT="$(ocr omnibox_settings.png omnibox_settings.png)"
+xdo mousemove $((SX + 420)) $((SY + 100)) click 1
+sleep 0.7
+shot "omnibox_settings.png"
+TEXT=""
+if command -v tesseract >/dev/null 2>&1; then
+    TEXT="$(convert "$WORK/omnibox_settings.png" -crop 850x420+250+20 +repage -resize 160% png:- |
+        tesseract - stdout --psm 6 2>/dev/null | tr '\n' ' ')"
+fi
 expect_ocr "$TEXT" omnibox_settings.png "Address bar commands" "settings commands switch"
 expect_ocr "$TEXT" omnibox_settings.png "Clean links" "settings clean links switch"
 expect_ocr "$TEXT" omnibox_settings.png "Keywords" "settings keyword section"
 
-xdo mousemove $((SX + 95)) $((SY + 280)) click 1
+xdo mousemove $((SX + 340)) $((SY + 338)) click 1
 xdo type --delay 30 'loc'
-xdo mousemove $((SX + 630)) $((SY + 280)) click 1
+xdo mousemove $((SX + 620)) $((SY + 338)) click 1
 xdo type --delay 15 "http://127.0.0.1:$PORT/search?q=%s"
-xdo mousemove $((SX + 1140)) $((SY + 280)) click 1
+xdo mousemove $((SX + 886)) $((SY + 338)) click 1
 sleep 0.8
 TEXT="$(ocr omnibox_keyword_added.png omnibox_keyword_added.png)"
 expect_ocr "$TEXT" omnibox_keyword_added.png "Added @loc" "keyword added status"
@@ -205,7 +214,7 @@ grep -q "loc=http://127.0.0.1:$PORT/search?q=%s" "$WORK/config/search-linux/keyw
     exit 1
 }
 # Close Settings.
-xdo mousemove $((SX + 1174)) $((SY + 671)) click 1
+xdo mousemove $((SX + 912)) $((SY + 694)) click 1
 sleep 0.6
 
 # ── 2. "priv tab" command opens a private tab ───────────────────────────────
@@ -286,7 +295,12 @@ xdo key ctrl+l
 sleep 0.3
 xdo type --delay 25 'ana@gmial.com'
 sleep 0.7
-TEXT="$(ocr omnibox_email_typo.png omnibox_email_typo.png)"
+shot "omnibox_email_typo.png"
+TEXT=""
+if command -v tesseract >/dev/null 2>&1; then
+    TEXT="$(convert "$WORK/omnibox_email_typo.png" -crop 700x300+0+40 +repage -resize 180% png:- |
+        tesseract - stdout --psm 6 2>/dev/null | tr '\n' ' ')"
+fi
 expect_ocr "$TEXT" omnibox_email_typo.png "ana@gmail.com" "corrected e-mail row"
 xdo key Escape
 sleep 0.3
@@ -304,8 +318,11 @@ xdo key ctrl+l
 sleep 0.3
 xdo type --delay 25 'xn--mnchen'
 sleep 0.7
-TEXT="$(ocr omnibox_idn.png omnibox_idn.png)"
+shot "omnibox_idn.png"
+TEXT=""
 if command -v tesseract >/dev/null 2>&1; then
+    TEXT="$(convert "$WORK/omnibox_idn.png" -crop 700x300+0+40 +repage -resize 180% png:- |
+        tesseract - stdout --psm 6 2>/dev/null | tr '\n' ' ')"
     echo "$TEXT" | grep -Eqi 'm[üu]?nchen\.de' || {
         echo "FAIL: IDN host shown in Unicode missing from omnibox_idn.png: $TEXT" >&2
         exit 1

@@ -97,6 +97,12 @@ text() {
     tesseract "$ROOT/shots/$1.png" stdout 2>/dev/null | tr '\n' ' '
   fi
 }
+text_sidebar() {
+  if command -v tesseract >/dev/null 2>&1; then
+    convert "$ROOT/shots/$1.png" -crop 230x780+0+50 +repage -resize 180% png:- |
+      tesseract - stdout --psm 6 2>/dev/null | tr '\n' ' '
+  fi
+}
 wait_win() {
   local name="$1"
   for _ in $(seq 1 100); do
@@ -124,11 +130,11 @@ sleep 0.7
 shot 01_settings_general
 
 if [ -n "$(text 01_settings_general)" ]; then
-  t="$(text 01_settings_general)"
+  t="$(text_sidebar 01_settings_general)"
   echo "$t" | grep -q "General" || fail "General page missing"
   echo "$t" | grep -q "Appearance" || fail "sidebar Appearance missing"
   echo "$t" | grep -q "Accessibility" || fail "sidebar Accessibility missing"
-  echo "$t" | grep -q "Suggestions" || fail "General settings rows missing"
+  text 01_settings_general | grep -q "Suggestions" || fail "General settings rows missing"
 fi
 
 # Live search across pages: typing proxy shows the Advanced › Proxy result.
@@ -136,7 +142,8 @@ fi
 sleep 0.6
 shot 02_search_proxy
 if [ -n "$(text 02_search_proxy)" ]; then
-  t="$(text 02_search_proxy)"
+  t="$(convert "$ROOT/shots/02_search_proxy.png" -crop 700x120+250+55 +repage -resize 300% png:- |
+      tesseract - stdout --psm 6 2>/dev/null | tr '\n' ' ')"
   echo "$t" | grep -qi "proxy" || fail "search result Proxy missing"
   echo "$t" | grep -qi "Advanced" || fail "search result page label missing"
 fi
