@@ -1620,6 +1620,68 @@ height; wheel bursts of 60 clicks, rAF frame gaps per 500 ms window):
   After it settles, idle CPU is ~3–4 % (web) and ~1 % (UI), the same as the
   bare probe.
 
+## Google Sheets (issue #20)
+
+Checked on the Linux port (GTK 4 + WebKitGTK 2.54.5) for the macOS report
+"Google Sheets: 'An error occurred' card every time I press Return after
+typing in a cell" (upstream driceroland/Search#2366, open; the maintainer's
+questions about Shield and the proxy on that Mac were never answered). No
+Linux port-specific cause found; the report could not be reproduced here
+because a signed-in Google account is needed for the editor — opening
+`https://docs.google.com/spreadsheets/u/0/` in the app shows Google's sign-in
+page ("Weiter zu Google Sheets").
+
+- **Return in a cell and the save request.** A Sheets-like page (a
+  `contenteditable` cell whose Return handler sends `POST
+  /spreadsheets/d/<id>/bind?id=…&params=true&cross=false&VER=8&…&TYPE=xmlhttp&…`,
+  the request shape from the report) was driven in the real app under Xvfb
+  with default settings (ad-block on, every page script injected): clicking
+  the cell, typing and pressing Return sends the XHR and it reaches the local
+  server with HTTP 200. The app does not consume Return while a page has the
+  keyboard (`on_key_pressed` uses it only for Shift+Return in Find and in the
+  tab-edit / dialog entries), none of the injected scripts (`scroll.js`,
+  `media.js`, `pip.js`, `peek.js`, `login.js`, `autofill.js`,
+  `find.js`, `autoscroll.js`, `POINTER_LOCK_JS`) touches Return, XHR/fetch
+  or request headers, and the port does not run the macOS page rewriting
+  (Dusk colours, Shield response scripts, extension fetch shims). Test:
+  `tests/ui_sheets_commit_xvfb.sh`.
+- **The console line is WebKit's content-blocker failure.** `XMLHttpRequest
+  cannot load … due to access control checks.` is printed by
+  `ThreadableLoader.cpp` for a `ResourceError::Type::AccessControl`; for a
+  same-origin request to `docs.google.com` the content-blocker path is the
+  one that produces it in WebKitGTK's source: `CachedResourceLoader.cpp`
+  returns `"Resource blocked by content blocker"` with that type when a
+  content-rule list matches the request. Reproduced at the app level: with
+  the custom filter rule `/bind?` in `custom-filters.txt` the same Return
+  leaves the XHR failing with status 0 and nothing reaches the server (same
+  in a bare WebKitGTK probe); without the rule it succeeds. A cross-origin
+  redirect of the POST (which would also log this line and would fit "after
+  the reload the text I typed is in the cell") is answered by Google, not by
+  the port — the port adds no headers, rewrites no URLs and sets no proxy by
+  default.
+- **The shipped filter lists leave Google's editors alone.** Neither the
+  built-in `adblock-base.txt` + `adblock-media.txt` (66 compiled rules, 56
+  network block rules, all ad/tracker domains as third-party or scoped to
+  YouTube/SoundCloud) nor the full EasyList + EasyPrivacy from 2026-12-18
+  compiled by the port's parser (124,620 rules) contains a rule that matches
+  `https://docs.google.com/spreadsheets/d/<id>/edit` or the `…/bind?…` XHR
+  (first-party). Guard: `tests/test_adblock.c` fails if a built-in rule
+  matches those URLs. Only a user-added list with a matching rule could
+  block them; pausing blocking for `docs.google.com` in the site card
+  ("Report Broken Page — Turn Off Here") or in Settings › Privacy removes
+  that.
+- **macOS-only differences.** The port's page darkening is a plain CSS filter
+  on light pages (off by default, `darken-light-pages=false`), not the macOS
+  colour-rewriting Dusk; it changes no colors, DOM or stylesheets of a page,
+  and the macOS "leave docs.google.com alone" guard from b2b5677b (1.0.27)
+  concerns that colour rewriting. Chrome-style extensions are off unless
+  installed and were disabled in the report anyway.
+
+If the card shows up on Linux: check `custom-filters.txt` and added filter
+lists for rules matching `docs.google.com` (or pause blocking for the site)
+and look at the request in View › Web Inspector (Ctrl+Shift+I) to see whether
+it was blocked or redirected.
+
 ## Still to port
 
 - Passkeys (WebAuthn): blocked on WebKitGTK — the 2.54.5 GTK build has

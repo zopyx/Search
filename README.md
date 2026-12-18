@@ -25,11 +25,11 @@ The original **Search for macOS** by Office Commun is available at [searchbrowse
 [![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
 [![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
 [![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
-[![Linux tests: 81 files](https://img.shields.io/badge/Linux_tests-81_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Linux-specific tests: 52](https://img.shields.io/badge/Linux--specific_tests-52-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 82 files](https://img.shields.io/badge/Linux_tests-82_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux-specific tests: 53](https://img.shields.io/badge/Linux--specific_tests-53-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Ported from macOS: 32 test files](https://img.shields.io/badge/Ported_from_macOS-32_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
-[![Tests passing: 81/81](https://img.shields.io/badge/Tests_passing-81%2F81-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![UI tests passing: 29/29](https://img.shields.io/badge/UI_tests_passing-29%2F29-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 82/82](https://img.shields.io/badge/Tests_passing-82%2F82-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![UI tests passing: 30/30](https://img.shields.io/badge/UI_tests_passing-30%2F30-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Parity tracked: 149/986](https://img.shields.io/badge/Parity_tracked-149%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
 [![Coverage: not measured](https://img.shields.io/badge/Coverage-not_measured-9f9f9f)](linux/tests/TEST_OVERVIEW.md)
 <!-- test-badges:end -->
@@ -73,6 +73,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Popup blocker | ✅ | ✅ | Toggle + “Popup blocked” bar with show blocked popups; a window the page asks for on a click or key (Google/Apple sign-in, Claude) opens at once as a tab with its opener and session kept; no per-site allow list |
 | Custom filters / filter lists | ✅ EasyList/uBlock style + updates | ✅ | ABP subset parser → WebKit content rules; local/URL lists, pause per site, diagnostics |
 | Ad blocker (network level) | ✅ pre-network, YouTube/SoundCloud JS | ✅ | ABP lists compiled to content rules, YouTube/SoundCloud rules; per-site pause; no hit counters |
+| Google Sheets / Docs editors (issue #20) | ✅ (upstream #2366 open: "An error occurred" card after Return) | ✅ | Checked on Linux: Return in a cell commits its same-origin `…/bind?…&TYPE=xmlhttp` XHR (200) with default settings; the reported console line is WebKit's content-blocker failure and neither the built-in lists nor EasyList/EasyPrivacy match `docs.google.com`; signed-in repro not possible here; see "Google Sheets" in [`linux/README.md`](linux/README.md) |
 | Live search suggestions | ✅ opt-in, privacy filtered | ✅ | libsoup async, 8 engines, debounce/cancel, privacy filter, off in private |
 | Hide anything for good | ✅ | ✅ | Picker + per-host CSS selectors, applied before paint; edit/show-again in site card |
 | Reader mode | ✅ typography, source, theme | ✅ | Options (size/width/theme/source), safe HTML, reload |

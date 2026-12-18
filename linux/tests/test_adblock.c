@@ -24,6 +24,80 @@ static gboolean before(const char *json, const char *a, const char *b) {
     return pa != NULL && pb != NULL && pa < pb;
 }
 
+// ── built-in lists never block Google's editors (issue #20) ─────────────────
+//
+// The console line in that report ("XMLHttpRequest cannot load .../bind?...
+// due to access control checks") is what WebKit logs when a content-blocker
+// rule blocks the request (CachedResourceLoader.cpp: "Resource blocked by
+// content blocker", ResourceError::Type::AccessControl). The default
+// settings put docs.google.com through the ad-block filter, so the built-in
+// lists must not match a first-party request to Google's editors.
+static gboolean json_rule_blocks_url(const char *rule, const char *url) {
+    const char *action = strstr(rule, "\"action\":{\"type\":\"");
+    if (action == NULL) return FALSE;
+    action += strlen("\"action\":{\"type\":\"");
+    if (strncmp(action, "block\"", 6) != 0) return FALSE;
+    // Conditions the shipped lists use to scope their rules: a third-party
+    // rule never applies to a first-party docs.google.com request, and a
+    // domain-scoped rule only to the sites it names.
+    if (strstr(rule, "\"load-type\":[\"third-party\"]") != NULL) return FALSE;
+    if (strstr(rule, "\"if-domain\"") != NULL || strstr(rule, "\"if-top-url\"") != NULL ||
+        strstr(rule, "\"unless-domain\"") != NULL || strstr(rule, "\"unless-top-url\"") != NULL)
+        return FALSE;
+    if (strstr(rule, "\"resource-type\"") != NULL && strstr(rule, "xmlhttprequest") == NULL) return FALSE;
+    const char *filter = strstr(rule, "\"url-filter\":\"");
+    if (filter == NULL) return FALSE;
+    filter += strlen("\"url-filter\":\"");
+    GString *pattern = g_string_new(NULL);
+    while (*filter != '\0' && *filter != '"') {
+        if (*filter == '\\' && filter[1] != '\0') filter++;
+        g_string_append_c(pattern, *filter++);
+    }
+    gboolean case_sensitive = strstr(rule, "\"url-filter-is-case-sensitive\":true") != NULL;
+    GError *error = NULL;
+    GRegex *re = g_regex_new(pattern->str, case_sensitive ? 0 : G_REGEX_CASELESS, 0, &error);
+    g_string_free(pattern, TRUE);
+    if (re == NULL) {
+        // A filter this check cannot compile is not silently called harmless.
+        g_clear_error(&error);
+        return TRUE;
+    }
+    gboolean matched = g_regex_match(re, url, 0, NULL);
+    g_regex_unref(re);
+    return matched;
+}
+
+static gboolean builtin_lists_block(const char *json, const char *url) {
+    if (json == NULL) return FALSE;
+    int depth = 0;
+    gboolean in_string = FALSE, escaped = FALSE;
+    const char *start = NULL;
+    for (const char *p = json; *p != '\0'; p++) {
+        char c = *p;
+        if (in_string) {
+            if (escaped) escaped = FALSE;
+            else if (c == '\\') escaped = TRUE;
+            else if (c == '"') in_string = FALSE;
+            continue;
+        }
+        if (c == '"') in_string = TRUE;
+        else if (c == '{') {
+            if (depth == 0) start = p;
+            depth++;
+        } else if (c == '}') {
+            depth--;
+            if (depth == 0 && start != NULL) {
+                char *rule = g_strndup(start, (gsize)(p - start + 1));
+                gboolean blocked = json_rule_blocks_url(rule, url);
+                g_free(rule);
+                if (blocked) return TRUE;
+                start = NULL;
+            }
+        }
+    }
+    return FALSE;
+}
+
 int main(void) {
     // ── parser and compiler: network rules ──────────────────────────────
     AdblockStats st;
@@ -258,6 +332,42 @@ int main(void) {
     g_rmdir(dir);
     g_free(path);
     g_free(dir);
+
+    // ── the built-in lists leave Google's editors alone (issue #20) ─────
+    {
+        gchar *base_text = NULL, *media_text = NULL;
+        gsize base_len = 0, media_len = 0;
+        gboolean read_base = g_file_get_contents("data/adblock-base.txt", &base_text, &base_len, NULL);
+        gboolean read_media = g_file_get_contents("data/adblock-media.txt", &media_text, &media_len, NULL);
+        EXPECT(read_base && read_media, "built-in filter lists read from data/");
+        if (read_base && read_media) {
+            AdblockCompiler *builtin = adblock_compiler_new();
+            AdblockStats bst;
+            adblock_compiler_add(builtin, base_text, &bst);
+            EXPECT(bst.blocks > 0, "built-in lists compile network block rules");
+            adblock_compiler_add(builtin, media_text, &bst);
+            char *builtin_json = adblock_compiler_to_json(builtin);
+            const char *sheet = "1AbCdEfGhIjKlMnOpQrStUvWxYz1234567890";
+            char *urls[] = {
+                g_strdup("https://docs.google.com/"),
+                g_strdup_printf("https://docs.google.com/spreadsheets/d/%s/edit", sheet),
+                g_strdup_printf("https://docs.google.com/spreadsheets/d/%s/bind?id=%s&params=true"
+                                "&cross=false&VER=8&lsq=123&uid=0&TYPE=xmlhttp&zx=abc&t=2",
+                                sheet, sheet),
+                NULL
+            };
+            for (int i = 0; urls[i] != NULL; i++) {
+                char *what = g_strdup_printf("built-in lists do not block %s", urls[i]);
+                EXPECT(!builtin_lists_block(builtin_json, urls[i]), what);
+                g_free(what);
+                g_free(urls[i]);
+            }
+            g_free(builtin_json);
+            adblock_compiler_free(builtin);
+        }
+        g_free(base_text);
+        g_free(media_text);
+    }
 
     if (failures) {
         fprintf(stderr, "%d failed\n", failures);
