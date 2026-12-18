@@ -1577,6 +1577,49 @@ Measured on the real app under Xvfb with WebKitGTK 2.54.5 for issue #18
   `WebKitWebProcess` (PID or memory), so the port cannot show a per-tab figure
   reliably.
 
+## Scrolling performance
+
+Measured on the real app under Xvfb with WebKitGTK 2.54.5 for issue #19 (a
+long-chat probe page: 2,000 messages, 80,008 elements, 611,000 px scroll
+height; wheel bursts of 60 clicks, rAF frame gaps per 500 ms window):
+
+- **No port-side cost while scrolling.** On the 80,008-element page the app
+  holds 60.7–61.9 fps with a worst frame of 19–20 ms and no frame above 22 ms
+  in a 1.5 s scroll burst — the same figures as a bare WebKitGTK window that
+  loads the same page with no injected script, and the same with the port's
+  page scripts disabled, with the overlay scrollbar style and with the
+  default ad-block filter on. `data/scroll.js`'s `html.search-scrolling` class
+  toggle costs under 0.01 ms per toggle with forced layout on 240,009
+  elements (system and overlay scrollbars); the scroll-position message and
+  the media watchers add no measurable frames. Streaming text (20 DOM
+  mutations/s) while scrolling stays at 60.6–61.6 fps in the app and in the
+  bare probe alike.
+- **Very large DOMs.** At 240,008 elements (6,000 messages) the app and the
+  bare WebKitGTK window both run at 59–61 fps and drop 2–5 frames (26–40 ms)
+  per 1.5 s scroll burst: with the software compositing of Xvfb the UI
+  process needs about 270–300 % CPU at that size. This is WebKitGTK's raster
+  and compositing cost for a huge DOM (same engine family as Safari), not
+  port code; closing old chats, reloading or letting tab sleep unload other
+  tabs is the lever (see "Memory and CPU"). A page that scrolls an inner
+  container (`div` with `overflow-y: auto`) behaves the same way.
+- **Frame rate follows the display.** WebKitGTK's `DisplayLink` runs at the
+  monitor refresh rate: `DisplayVBlankMonitorDRM` reads
+  `gdk_monitor_get_refresh_rate()`, and without a DRM monitor a timer at
+  `FullSpeedFramesPerSecond` (60) is used. `WEBKIT_DISPLAY_REFRESH_THROTTLE_FPS`
+  can only throttle down to a fraction of the display rate. So a 120 Hz
+  display scrolls pages at 120 Hz and a 60 Hz display at 60 Hz; the macOS
+  "Pages at 120 Hz › Always" option (the remedy suggested in issue #19) has
+  no Linux counterpart and is not needed for high-refresh monitors.
+- **Engine defaults.** `webkit_settings_new()` on this WebKitGTK 2.54.5:
+  `enable-smooth-scrolling` = `TRUE`, hardware acceleration policy =
+  `always`, 2D canvas acceleration and WebGL on. The port does not change
+  them.
+- **Start-up settle.** For the first ~4 s after a heavy page loads WebKitGTK
+  is still painting the document (web and UI process at ~40–50 % CPU); wheel
+  scrolling started in that window drops frames in the bare engine too.
+  After it settles, idle CPU is ~3–4 % (web) and ~1 % (UI), the same as the
+  bare probe.
+
 ## Still to port
 
 - Passkeys (WebAuthn): blocked on WebKitGTK — the 2.54.5 GTK build has
