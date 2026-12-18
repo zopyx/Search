@@ -25,12 +25,12 @@ The original **Search for macOS** by Office Commun is available at [searchbrowse
 [![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
 [![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
 [![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
-[![Linux tests: 74 files](https://img.shields.io/badge/Linux_tests-74_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Linux-specific tests: 48](https://img.shields.io/badge/Linux--specific_tests-48-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Ported from macOS: 30 test files](https://img.shields.io/badge/Ported_from_macOS-30_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
-[![Tests passing: 74/74](https://img.shields.io/badge/Tests_passing-74%2F74-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![UI tests passing: 25/25](https://img.shields.io/badge/UI_tests_passing-25%2F25-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Parity tracked: 147/986](https://img.shields.io/badge/Parity_tracked-147%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 77 files](https://img.shields.io/badge/Linux_tests-77_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux-specific tests: 49](https://img.shields.io/badge/Linux--specific_tests-49-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Ported from macOS: 31 test files](https://img.shields.io/badge/Ported_from_macOS-31_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 77/77](https://img.shields.io/badge/Tests_passing-77%2F77-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![UI tests passing: 26/26](https://img.shields.io/badge/UI_tests_passing-26%2F26-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Parity tracked: 148/986](https://img.shields.io/badge/Parity_tracked-148%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
 [![Coverage: not measured](https://img.shields.io/badge/Coverage-not_measured-9f9f9f)](linux/tests/TEST_OVERVIEW.md)
 <!-- test-badges:end -->
 
@@ -52,7 +52,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Tab memory / Keep Site Awake | ✅ | ✅ | Sleep after idle/limit, restore URL+scroll+history; per-tab/pin Keep Awake |
 | Peek / hover tab previews | ✅ | ✅ | Delayed WebKit snapshot popover on tab rows (pins: tooltip/folder only) |
 | Peek at a link | ✅ panel, nested peeks, stays with tab | 🟡 | Modified click or middle-click opens the link in a `GtkOverlay` panel with a `WebKitWebView`; nested peek stack, Escape/outside click/× closes only the innermost, tab-bound stacks hide/pause/restore with their tab, Keep as Tab; Settings › Keyboard & Mouse › Peek at a link (Off, Shift/Ctrl/Alt-click, Middle-click, Alt+Shift, Alt+Ctrl); Mission Control overview missing |
-| Unread badges, tab offers | ✅ | 🟡 | Unread dot/count implemented; tab offers not ported |
+| Unread badges, tab offers | ✅ | ✅ | Unread dot/count on background tabs; clicking the tab you are on turns its row (or its tab across the top) into an address field with the offers list under it: matching open tabs and pins first (relevance ranking in `taboffers.c`), then bookmarks/history, commands and a search row; ↑/↓ walk, Return takes the picked row or goes where what was typed points, Ctrl+Return opens it in a new tab behind (Ctrl+Shift+Return in front), Escape cancels, clicking elsewhere keeps what was typed (`test_taboffers.c`, `ui_tab_offers_xvfb.sh`) |
 | Pinned folders / live folders | ✅ | ✅ | Named pin folders, collapsible headers, Keep Awake persisted |
 | Sidebar layouts / tabs across the top / icons only | ✅ | ✅ | Layout sidebar/top, compact icons-only strip (hover-× on every tile after 0.5 s), configurable buttons; top layout hides sidebar |
 | What's playing | ✅ | ✅ | JS media bridge: Play/Pause/Mute/go to tab in sidebar foot |

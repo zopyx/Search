@@ -4,6 +4,7 @@
 // already has. See linux/README.md.
 #include "address.h"
 #include "omnibox.h"
+#include "taboffers.h"
 #include "history.h"
 #include "settings.h"
 #include "settings_index.h"
@@ -95,6 +96,8 @@ typedef struct {
     GtkWidget *private_badge; // "⊘" before the title on a private tab
     GtkWidget *sleep_badge; // "zZ" on a tab unloaded to save memory
     GtkWidget *unread_badge; // "●" or the number of changes while inactive
+    GtkWidget *edit_entry;   // address field in the row while the tab is clicked
+    gint64 touched;          // monotonic time the tab was last looked at (tab offers)
     char *name;             // title, "Private" or "New Tab" until the page says otherwise
     char *pending_uri;      // restored tab, loaded when first activated
     gboolean newtab;        // showing the internal new-tab background page
@@ -365,6 +368,16 @@ struct App {
     GPtrArray *suggest_words; // char* from the engine for suggest_words_text
     char *suggest_words_text;
     gboolean suppress_entry_changed;
+
+    // Tab offers (#534): the address field in the tab's row and its list.
+    Tab *editing_tab;           // tab whose address is being typed in its row
+    char *tab_original;         // the address the edit began with
+    GtkWidget *top_edit_entry;  // the same field in the strip across the top
+    GtkWidget *tab_offers_pop;  // popover under the field with the list
+    GtkWidget *tab_offers_list; // GtkListBox inside that popover
+    GPtrArray *tab_offers;      // TabOfferRow*
+    int tab_offers_picked;      // row the arrow keys are on, -1 for none
+    guint tab_edit_leave_source; // idle that commits once focus left the field
 
     // Find in page
     GtkWidget *find_revealer;
@@ -650,6 +663,9 @@ static void on_view_focus_enter(GtkEventControllerFocus *controller, gpointer da
 static gboolean on_content_drop(GtkDropTarget *target, const GValue *value, double x, double y, gpointer data);
 static void suggest_reset(App *app);
 static void refresh_suggestions(App *app, const char *text);
+static void begin_tab_edit(App *app, Tab *tab);
+static void cancel_tab_edit(App *app);
+static GtkWidget *tab_edit_entry_new(App *app);
 static void menu_perform(App *app, const char *id, GVariant *value);
 static void on_tab_menu_new_group(GtkButton *button, gpointer data);
 static void on_tab_menu_leave_group(GtkButton *button, gpointer data);
@@ -1200,6 +1216,7 @@ static void tab_rename(App *app, Tab *tab, const char *title) {
 
 static void activate_tab(App *app, Tab *tab) {
     if (tab == NULL) return;
+    if (app->editing_tab != NULL && app->editing_tab != tab) cancel_tab_edit(app);
     suggest_reset(app);
     peek_hide(tab);
     Tab *old_active = app->active;
@@ -1211,6 +1228,7 @@ static void activate_tab(App *app, Tab *tab) {
     app->active_space = tab->space;
     tab->space->active = tab;
     app->active = tab;
+    tab->touched = g_get_monotonic_time();
     if (tab->state_id && app->tabstates) {
         tabstate_activate(app->tabstates, (int)tab->state_id, g_get_monotonic_time());
         tab_unread_update(tab);
@@ -1544,6 +1562,7 @@ static void close_tab(App *app, Tab *tab) {
     guint index = 0;
     Space *space = tab->space;
     if (!g_ptr_array_find(space->tabs, tab, &index)) return;
+    if (app->editing_tab == tab) cancel_tab_edit(app);
     ai_forget_tab(app, tab);
     // Closing the originating tab destroys its whole peek stack.
     link_peek_close_for_tab(app, tab);
@@ -1639,7 +1658,10 @@ static void on_row_activated(GtkListBox *list, GtkListBoxRow *row, gpointer data
         for (guint j = 0; j < space->tabs->len; j++) {
             Tab *tab = g_ptr_array_index(space->tabs, j);
             if (GTK_WIDGET(tab->row) == GTK_WIDGET(row)) {
-                activate_tab(app, tab);
+                // A click on the tab you are on opens its address in the row,
+                // as the Mac does (Browser.beginTabEdit).
+                if (tab == app->active) begin_tab_edit(app, tab);
+                else activate_tab(app, tab);
                 return;
             }
         }
@@ -2848,6 +2870,7 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     tab->app = app;
     tab->space = space;
     tab->zoom = 1.0;
+    tab->touched = g_get_monotonic_time();
     tab->name = g_strdup(title && title[0] ? title : privacy_blank_title(is_private));
 
     tab->is_private = is_private;
@@ -2884,6 +2907,8 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     gtk_label_set_xalign(GTK_LABEL(tab->title), 0.0f);
     gtk_widget_set_hexpand(tab->title, TRUE);
     gtk_widget_add_css_class(tab->title, "tab-title");
+    tab->edit_entry = tab_edit_entry_new(app);
+    gtk_widget_set_visible(tab->edit_entry, FALSE);
     GtkWidget *close = gtk_button_new_with_label("\xe2\x9c\x95"); // ✕
     gtk_widget_add_css_class(close, "tab-close");
     gtk_widget_set_focusable(close, TRUE);
@@ -2913,6 +2938,7 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
         gtk_widget_set_tooltip_text(tab->private_badge, "Private tab — nothing is saved");
         gtk_box_append(GTK_BOX(line), tab->private_badge);
     }
+    gtk_box_append(GTK_BOX(line), tab->edit_entry);
     gtk_box_append(GTK_BOX(line), tab->title);
     tab->sleep_badge = gtk_label_new("zZ");
     gtk_widget_add_css_class(tab->sleep_badge, "tab-sleep-badge");
@@ -3510,6 +3536,9 @@ static void on_row_hover_enter(GtkEventControllerMotion *controller, double x, d
     (void)x;
     (void)y;
     Tab *tab = data;
+    // While a tab's address is being typed in, its row (and the list under
+    // it) is not covered by a hover preview.
+    if (tab->app != NULL && tab->app->editing_tab != NULL) return;
     if (tab->app != NULL && tab->app->settings != NULL && tab->app->settings->sidebar_icons_only &&
         tab->icon_close_button != NULL && tab->icon_close_timeout == 0) {
         tab->icon_close_timeout = g_timeout_add(500, on_icon_close_timeout, tab);
@@ -5375,6 +5404,555 @@ static void on_entry_activate(GtkEntry *entry, gpointer data) {
         webkit_web_view_load_uri(WEBKIT_WEB_VIEW(app->active->view), url);
     }
     g_free(url);
+}
+
+// ── tab offers: the address field in the tab and its list ───────────────────
+//
+// Clicking the tab you are on turns its row (or its tab across the top) into
+// an address field, as the Mac's Browser.beginTabEdit does. Typing raises the
+// list of offers under it (#534, TabOffersPanel in TabOffers.swift): an exact
+// command on top, then the open tabs and pins that answer to what was typed
+// (Browser.tabOffers, ranked in taboffers.c), then the places the field would
+// offer (bookmarks and history, merged as the omnibox merges them), and a
+// search row when what was typed cannot be a place. ↓ and ↑ walk the list
+// from the caret, Return takes the picked row or goes where what was typed
+// points, Ctrl+Return opens it in a new tab behind (Ctrl+Shift+Return in
+// front, as ⌘Return / ⇧⌘Return do on the Mac), Escape leaves the tab as it
+// was, and clicking elsewhere keeps what was typed, as Return keeps it.
+
+typedef struct {
+    char *label;        // first line: the tab's name, the command's title, the place
+    char *detail;       // second line: the pretty address, "Command", ...
+    char *url;          // where it goes; NULL for a command
+    char *command_id;   // menu action id of a command
+    guint tab_state_id; // open tab it offers, 0 for none
+    const char *kind;   // "tab", "pin", "command", "bookmark", "history", "search"
+} TabOfferRow;
+
+static void tab_offer_row_free(gpointer data) {
+    TabOfferRow *row = data;
+    if (row == NULL) return;
+    g_free(row->label);
+    g_free(row->detail);
+    g_free(row->url);
+    g_free(row->command_id);
+    g_free(row);
+}
+
+static GtkWidget *tab_edit_field(App *app) {
+    if (app == NULL || app->editing_tab == NULL) return NULL;
+    if (app->settings != NULL && app->settings->layout == LAYOUT_TOP_TABS) return app->top_edit_entry;
+    return app->editing_tab->edit_entry;
+}
+
+static void tab_offers_hide(App *app) {
+    if (app == NULL) return;
+    if (app->tab_offers_pop != NULL) {
+        if (gtk_widget_get_parent(app->tab_offers_pop) != NULL)
+            gtk_widget_unparent(app->tab_offers_pop);
+        app->tab_offers_pop = NULL;
+        app->tab_offers_list = NULL;
+    }
+    app->tab_offers_picked = -1;
+}
+
+static void tab_offers_clear(App *app) {
+    if (app != NULL && app->tab_offers != NULL) g_ptr_array_set_size(app->tab_offers, 0);
+}
+
+static TabOfferRow *tab_offer_row_add(App *app, const char *label, const char *detail, const char *url,
+                                      const char *command_id, guint tab_state_id, const char *kind) {
+    if (app->tab_offers == NULL) app->tab_offers = g_ptr_array_new_with_free_func(tab_offer_row_free);
+    TabOfferRow *row = g_new0(TabOfferRow, 1);
+    row->label = g_strdup(label != NULL ? label : "");
+    row->detail = g_strdup(detail != NULL ? detail : "");
+    row->url = g_strdup(url);
+    row->command_id = g_strdup(command_id);
+    row->tab_state_id = tab_state_id;
+    row->kind = kind;
+    g_ptr_array_add(app->tab_offers, row);
+    return row;
+}
+
+// A whole address or path that is a place, never a search: probed through
+// the same rules the field uses, with a template no search could come from.
+static gboolean tab_typed_is_address(const char *trimmed) {
+    char *probe = address_url_from_text(trimmed, "search://probe");
+    gboolean is_search = g_strcmp0(probe, "search://probe") == 0;
+    g_free(probe);
+    return !is_search;
+}
+
+static void tab_offer_take(App *app, guint index) {
+    if (app == NULL || app->tab_offers == NULL || index >= app->tab_offers->len) return;
+    TabOfferRow *row = g_ptr_array_index(app->tab_offers, index);
+    char *command = g_strdup(row->command_id);
+    char *url = g_strdup(row->url);
+    guint state_id = row->tab_state_id;
+    Tab *tab = app->editing_tab;
+    cancel_tab_edit(app);
+    if (command != NULL) {
+        menu_perform(app, command, NULL);
+        menu_refresh(app);
+    } else if (state_id != 0) {
+        Tab *target = find_tab_by_state(app, state_id);
+        if (target != NULL) activate_tab(app, target);
+    } else if (url != NULL && tab != NULL) {
+        // A pin whose page is not open in a tab: where it points, in this tab.
+        if (tab_still_open(app, tab)) {
+            tab->newtab = FALSE;
+            if (tab->view != NULL) webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), url);
+        }
+    } else if (url != NULL) {
+        app_open_tab(app, url);
+    }
+    g_free(command);
+    g_free(url);
+}
+
+static void on_tab_offer_clicked(GtkButton *button, gpointer data) {
+    App *app = data;
+    guint index = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "tab-offer-index"));
+    tab_offer_take(app, index);
+}
+
+static void tab_offers_set_picked(App *app) {
+    if (app == NULL || app->tab_offers_list == NULL) return;
+    int index = 0;
+    GtkWidget *child = gtk_widget_get_first_child(app->tab_offers_list);
+    while (child != NULL) {
+        GtkWidget *next = gtk_widget_get_next_sibling(child);
+        gboolean picked = index == app->tab_offers_picked;
+        if (picked) gtk_widget_add_css_class(child, "picked");
+        else gtk_widget_remove_css_class(child, "picked");
+        // GtkListBox wraps rows in GtkListBoxRow; the buttons carry the mark.
+        if (GTK_IS_LIST_BOX_ROW(child)) {
+            GtkWidget *button = gtk_list_box_row_get_child(GTK_LIST_BOX_ROW(child));
+            if (button != NULL) {
+                if (picked) gtk_widget_add_css_class(button, "picked");
+                else gtk_widget_remove_css_class(button, "picked");
+            }
+        }
+        child = next;
+        index++;
+    }
+}
+
+static void tab_offers_walk(App *app, int step) {
+    if (app == NULL || app->tab_offers == NULL || app->tab_offers->len == 0) return;
+    int count = (int)app->tab_offers->len;
+    int picked = app->tab_offers_picked;
+    if (picked < 0) picked = step > 0 ? 0 : count - 1;
+    else {
+        int next = picked + step;
+        picked = (next < 0 || next >= count) ? -1 : next;
+    }
+    app->tab_offers_picked = picked;
+    tab_offers_set_picked(app);
+}
+
+// The list under the field while something is typed that can be more than an
+// address: the Mac's tab offers (#534).
+static void tab_offers_fill(App *app, const char *typed) {
+    if (app == NULL) return;
+    tab_offers_hide(app);
+    tab_offers_clear(app);
+    GtkWidget *field = tab_edit_field(app);
+    if (app->editing_tab == NULL || field == NULL) return;
+    char *trimmed = g_strstrip(g_strdup(typed != NULL ? typed : ""));
+    if (trimmed[0] == '\0' || g_strcmp0(trimmed, app->tab_original) == 0) {
+        g_free(trimmed);
+        return;
+    }
+
+    // 1. An exact command stays on top, as placeOffers puts it first.
+    if (app->settings != NULL && app->settings->omnibox_commands) {
+        const char *cmd_id = omnibox_command_match(trimmed);
+        if (cmd_id != NULL) {
+            const OmniCommand *cmd = omnibox_command_find(cmd_id);
+            if (cmd != NULL) tab_offer_row_add(app, cmd->title, "Command", NULL, cmd_id, 0, "command");
+        }
+    }
+
+    // 2. Tab offers: the open tabs, then the pins, that answer (taboffers.c).
+    guint tab_count = 0;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        tab_count += space->tabs->len;
+    }
+    guint pin_count = app->pins != NULL ? app->pins->len : 0;
+    guint total = tab_count + pin_count;
+    TabOfferInput *inputs = g_new0(TabOfferInput, total > 0 ? total : 1);
+    GPtrArray *ids = g_ptr_array_new_with_free_func(g_free);
+    guint k = 0;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            char *id = g_strdup_printf("tab:%u", tab->state_id);
+            g_ptr_array_add(ids, id);
+            inputs[k].id = id;
+            inputs[k].label = tab->name;
+            inputs[k].address = tab_url(tab);
+            inputs[k].pinned = FALSE;
+            inputs[k].touched = tab->touched;
+            inputs[k].blank = tab->newtab;
+            k++;
+        }
+    }
+    for (guint i = 0; i < pin_count; i++) {
+        Pin *pin = g_ptr_array_index(app->pins, i);
+        char *id = g_strdup_printf("pin:%u", i);
+        g_ptr_array_add(ids, id);
+        inputs[k].id = id;
+        inputs[k].label = pin->title != NULL && pin->title[0] ? pin->title : pin->url;
+        inputs[k].address = pin->url;
+        inputs[k].pinned = TRUE;
+        inputs[k].touched = 0;
+        k++;
+    }
+    char active_id[32];
+    g_snprintf(active_id, sizeof active_id, "tab:%u", app->editing_tab->state_id);
+    GPtrArray *collected = taboffers_collect(inputs, k, active_id, trimmed);
+    GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    for (guint i = 0; i < collected->len; i++) {
+        TabOffer *offer = g_ptr_array_index(collected, i);
+        if (g_str_has_prefix(offer->id, "tab:")) {
+            guint state_id = (guint)g_ascii_strtoull(offer->id + 4, NULL, 10);
+            Tab *tab = find_tab_by_state(app, state_id);
+            if (tab == NULL) continue;
+            const char *url = tab_url(tab);
+            if (url == NULL) continue;
+            char *lower = g_ascii_strdown(url, -1);
+            g_hash_table_add(seen, lower);
+            tab_offer_row_add(app, offer->label, offer->address, url, NULL, state_id, "tab");
+        } else {
+            guint pin_index = (guint)g_ascii_strtoull(offer->id + 4, NULL, 10);
+            if (pin_index >= pin_count) continue;
+            Pin *pin = g_ptr_array_index(app->pins, pin_index);
+            char *lower = g_ascii_strdown(pin->url, -1);
+            g_hash_table_add(seen, lower);
+            tab_offer_row_add(app, offer->label, offer->address, pin->url, NULL, 0, "pin");
+        }
+    }
+    g_ptr_array_unref(collected);
+    g_free(inputs);
+    g_ptr_array_unref(ids);
+
+    // 3. Places: bookmarks and history, merged as the omnibox merges them,
+    // skipping any page a tab offer already shows (History.identity dedupe on
+    // the Mac: here the exact address).
+    GPtrArray *history_rows = suggest_rows_new();
+    GPtrArray *entries = history_suggest(app->history, trimmed, 3);
+    for (guint i = 0; i < entries->len; i++) {
+        HistoryEntry *e = g_ptr_array_index(entries, i);
+        if (e->url == NULL) continue;
+        char *lower = g_ascii_strdown(e->url, -1);
+        if (g_hash_table_contains(seen, lower)) {
+            g_free(lower);
+            continue;
+        }
+        g_hash_table_add(seen, lower);
+        g_ptr_array_add(history_rows, suggest_row_new(e->url, e->title, SUGGEST_SOURCE_HISTORY));
+    }
+    history_entries_free(entries);
+    GPtrArray *mark_rows = suggest_rows_new();
+    entries = bookmarks_suggest(app->bookmarks, trimmed, 3);
+    for (guint i = 0; i < entries->len; i++) {
+        Bookmark *b = g_ptr_array_index(entries, i);
+        if (b->url == NULL) continue;
+        char *lower = g_ascii_strdown(b->url, -1);
+        if (g_hash_table_contains(seen, lower)) {
+            g_free(lower);
+            continue;
+        }
+        g_hash_table_add(seen, lower);
+        g_ptr_array_add(mark_rows, suggest_row_new(b->url, b->title, SUGGEST_SOURCE_BOOKMARK));
+    }
+    bookmarks_entries_free(entries);
+    GPtrArray *merged = suggest_merge(trimmed, history_rows, mark_rows, NULL, 5);
+    for (guint i = 0; i < merged->len; i++) {
+        SuggestRow *r = g_ptr_array_index(merged, i);
+        if (r->text == NULL) continue;
+        char *shown = idn_display_url(r->text);
+        const char *label = r->title != NULL && r->title[0] != '\0' ? r->title : (shown != NULL ? shown : r->text);
+        const char *kind = r->source == SUGGEST_SOURCE_BOOKMARK ? "bookmark" : "history";
+        tab_offer_row_add(app, label, kind, r->text, NULL, 0, kind);
+        g_free(shown);
+    }
+    g_ptr_array_unref(merged);
+    g_ptr_array_unref(history_rows);
+    g_ptr_array_unref(mark_rows);
+    g_hash_table_unref(seen);
+
+    // 4. Last, when what was typed cannot be a place: a search row.
+    if (!tab_typed_is_address(trimmed)) {
+        char *url = keyword_expand(trimmed, app->keywords, NULL);
+        if (url == NULL)
+            url = address_url_from_text(trimmed, settings_engine_template(app->settings->engine));
+        if (url != NULL) tab_offer_row_add(app, trimmed, "Search", url, NULL, 0, "search");
+        g_free(url);
+    }
+    g_free(trimmed);
+
+    if (app->tab_offers->len == 0) return;
+
+    // The list itself under the field, as TabOffersList draws it: a row of
+    // each offer, the picked one marked, the caret staying in the field.
+    GtkWidget *pop = gtk_popover_new();
+    gtk_widget_add_css_class(pop, "tab-offers-popover");
+    gtk_popover_set_has_arrow(GTK_POPOVER(pop), FALSE);
+    gtk_popover_set_autohide(GTK_POPOVER(pop), FALSE);
+    gtk_popover_set_position(GTK_POPOVER(pop), GTK_POS_BOTTOM);
+    GtkWidget *list = gtk_list_box_new();
+    gtk_widget_set_size_request(list, 320, -1);
+    gtk_widget_add_css_class(list, "tab-offers-list");
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
+    for (guint i = 0; i < app->tab_offers->len; i++) {
+        TabOfferRow *row = g_ptr_array_index(app->tab_offers, i);
+        GtkWidget *button = gtk_button_new();
+        gtk_widget_add_css_class(button, "tab-offer-row");
+        gtk_widget_set_focusable(button, FALSE);
+        g_object_set_data(G_OBJECT(button), "tab-offer-index", GUINT_TO_POINTER(i));
+        const char *prefix = "Place";
+        if (g_strcmp0(row->kind, "tab") == 0) prefix = "Tab offer";
+        else if (g_strcmp0(row->kind, "pin") == 0) prefix = "Pinned tab offer";
+        else if (g_strcmp0(row->kind, "command") == 0) prefix = "Command";
+        else if (g_strcmp0(row->kind, "bookmark") == 0) prefix = "Bookmark";
+        else if (g_strcmp0(row->kind, "history") == 0) prefix = "History";
+        else if (g_strcmp0(row->kind, "search") == 0) prefix = "Search";
+        char *accessible = g_strdup_printf("%s: %s", prefix, row->label);
+        widget_set_accessible_label(button, accessible);
+        g_free(accessible);
+        GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        GtkWidget *label = gtk_label_new(row->label);
+        gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+        gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+        gtk_widget_add_css_class(label, "tab-offer-label");
+        GtkWidget *detail = gtk_label_new(row->detail);
+        gtk_label_set_xalign(GTK_LABEL(detail), 0.0f);
+        gtk_label_set_ellipsize(GTK_LABEL(detail), PANGO_ELLIPSIZE_END);
+        gtk_widget_add_css_class(detail, "tab-offer-detail");
+        gtk_box_append(GTK_BOX(box), label);
+        gtk_box_append(GTK_BOX(box), detail);
+        gtk_button_set_child(GTK_BUTTON(button), box);
+        g_signal_connect(button, "clicked", G_CALLBACK(on_tab_offer_clicked), app);
+        gtk_list_box_append(GTK_LIST_BOX(list), button);
+    }
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 320);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);
+    gtk_popover_set_child(GTK_POPOVER(pop), scroll);
+    gtk_widget_set_parent(pop, field);
+    gtk_popover_popup(GTK_POPOVER(pop));
+    app->tab_offers_pop = pop;
+    app->tab_offers_list = list;
+    app->tab_offers_picked = -1;
+}
+
+static void on_tab_edit_changed(GtkEditable *editable, gpointer data) {
+    tab_offers_fill(data, gtk_editable_get_text(editable));
+}
+
+// Return, Ctrl+Return and Ctrl+Shift+Return in the tab's field: the picked
+// row if one is picked, else what was typed, in this tab or, aside, in a new
+// tab behind (in front with Shift) as ⌘Return / ⇧⌘Return do on the Mac.
+static void tab_edit_commit(App *app, gboolean aside, gboolean front) {
+    if (app == NULL || app->editing_tab == NULL) return;
+    Tab *tab = app->editing_tab;
+    if (app->tab_offers_picked >= 0 && app->tab_offers != NULL &&
+        (guint)app->tab_offers_picked < app->tab_offers->len) {
+        TabOfferRow *row = g_ptr_array_index(app->tab_offers, (guint)app->tab_offers_picked);
+        if (aside && row->tab_state_id == 0 && row->command_id == NULL && row->url != NULL) {
+            char *url = g_strdup(row->url);
+            cancel_tab_edit(app);
+            app_open_tab_ex(app, tab->space, url, FALSE, NULL, tab->is_private, !front,
+                            tab->network_session);
+            g_free(url);
+            return;
+        }
+        tab_offer_take(app, (guint)app->tab_offers_picked);
+        return;
+    }
+    GtkWidget *field = tab_edit_field(app);
+    char *text = g_strdup(field != NULL ? gtk_editable_get_text(GTK_EDITABLE(field)) : "");
+    char *trimmed = g_strstrip(g_strdup(text));
+    g_free(text);
+    if (trimmed[0] == '\0') {
+        g_free(trimmed);
+        cancel_tab_edit(app);
+        return;
+    }
+    if (!aside && app->settings != NULL && app->settings->omnibox_commands) {
+        const char *cmd = omnibox_command_match(trimmed);
+        if (cmd != NULL) {
+            char *action = g_strdup(cmd);
+            cancel_tab_edit(app);
+            menu_perform(app, action, NULL);
+            menu_refresh(app);
+            g_free(action);
+            g_free(trimmed);
+            return;
+        }
+    }
+    char *keyword_url = keyword_expand(trimmed, app->keywords, NULL);
+    char *url = keyword_url != NULL
+                    ? keyword_url
+                    : address_url_from_text(trimmed, settings_engine_template(app->settings->engine));
+    g_free(trimmed);
+    if (url == NULL) {
+        cancel_tab_edit(app);
+        return;
+    }
+    if (app->settings != NULL && app->settings->clean_links &&
+        (g_str_has_prefix(url, "http://") || g_str_has_prefix(url, "https://"))) {
+        char *clean = clean_link(url);
+        g_free(url);
+        url = clean;
+    }
+    cancel_tab_edit(app);
+    if (aside) {
+        app_open_tab_ex(app, tab->space, url, FALSE, NULL, tab->is_private, !front,
+                        tab->network_session);
+    } else if (tab_still_open(app, tab)) {
+        tab->newtab = FALSE;
+        if (tab->view != NULL) webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), url);
+    }
+    g_free(url);
+}
+
+static gboolean on_tab_edit_key(GtkEventControllerKey *controller, guint keyval, guint keycode,
+                                GdkModifierType state, gpointer data) {
+    (void)controller;
+    (void)keycode;
+    App *app = data;
+    if (app == NULL || app->editing_tab == NULL) return FALSE;
+    if (keyval == GDK_KEY_Escape) {
+        cancel_tab_edit(app);
+        return TRUE;
+    }
+    if (keyval == GDK_KEY_Down || keyval == GDK_KEY_KP_Down) {
+        tab_offers_walk(app, 1);
+        return TRUE;
+    }
+    if (keyval == GDK_KEY_Up || keyval == GDK_KEY_KP_Up) {
+        tab_offers_walk(app, -1);
+        return TRUE;
+    }
+    if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter || keyval == GDK_KEY_ISO_Enter) {
+        gboolean ctrl = (state & GDK_CONTROL_MASK) != 0;
+        gboolean shift = (state & GDK_SHIFT_MASK) != 0;
+        tab_edit_commit(app, ctrl, shift);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static gboolean tab_edit_leave_idle(gpointer data) {
+    App *app = data;
+    app->tab_edit_leave_source = 0;
+    if (app->editing_tab == NULL) return G_SOURCE_REMOVE;
+    // Clicking anywhere else keeps what was typed, as Return keeps it. Run
+    // one turn late, so a press on a row of the list takes that row first:
+    // the press may move focus before its click is delivered.
+    tab_edit_commit(app, FALSE, FALSE);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_tab_edit_leave(GtkEventControllerFocus *controller, gpointer data) {
+    (void)controller;
+    App *app = data;
+    if (app == NULL || app->editing_tab == NULL) return;
+    if (app->tab_edit_leave_source == 0) app->tab_edit_leave_source = g_idle_add(tab_edit_leave_idle, app);
+}
+
+// One address field for a tab: in its row down the column, or in its tab
+// across the top (App.top_edit_entry).
+static GtkWidget *tab_edit_entry_new(App *app) {
+    GtkWidget *entry = gtk_entry_new();
+    gtk_widget_add_css_class(entry, "tab-edit-entry");
+    gtk_widget_set_hexpand(entry, TRUE);
+    widget_set_accessible_label(entry, "Edit tab address");
+    g_signal_connect(entry, "changed", G_CALLBACK(on_tab_edit_changed), app);
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(on_tab_edit_key), app);
+    gtk_widget_add_controller(entry, keys);
+    GtkEventController *focus = gtk_event_controller_focus_new();
+    g_signal_connect(focus, "leave", G_CALLBACK(on_tab_edit_leave), app);
+    gtk_widget_add_controller(entry, focus);
+    return entry;
+}
+
+static void begin_tab_edit(App *app, Tab *tab) {
+    if (app == NULL || tab == NULL || app->editing_tab != NULL) return;
+    const char *url = tab_url(tab);
+    if (url == NULL || url[0] == '\0') {
+        // A new tab with no page yet: the window's own field, as the Mac's edit().
+        gtk_editable_set_text(GTK_EDITABLE(app->entry), "");
+        show_entry(app, TRUE);
+        return;
+    }
+    if (app->settings != NULL && app->settings->layout == LAYOUT_SIDEBAR &&
+        app->settings->sidebar_icons_only) {
+        // The column of icons has no row to type in: the field over the page.
+        gtk_editable_set_text(GTK_EDITABLE(app->entry), url);
+        show_entry(app, FALSE);
+        return;
+    }
+    app->editing_tab = tab;
+    peek_hide(tab);
+    if (app->tab_edit_leave_source != 0) {
+        g_source_remove(app->tab_edit_leave_source);
+        app->tab_edit_leave_source = 0;
+    }
+    char *shown = address_editable(url);
+    g_clear_pointer(&app->tab_original, g_free);
+    app->tab_original = g_strdup(shown);
+    app->tab_offers_picked = -1;
+    GtkWidget *field = NULL;
+    if (app->settings != NULL && app->settings->layout == LAYOUT_TOP_TABS) {
+        if (app->top_edit_entry == NULL) app->top_edit_entry = tab_edit_entry_new(app);
+        field = app->top_edit_entry;
+        rebuild_top_tabs(app);
+    } else {
+        field = tab->edit_entry;
+        gtk_widget_set_visible(tab->title, FALSE);
+        gtk_widget_set_visible(tab->edit_entry, TRUE);
+    }
+    if (field != NULL) {
+        gtk_editable_set_text(GTK_EDITABLE(field), shown);
+        gtk_editable_select_region(GTK_EDITABLE(field), 0, -1);
+        gtk_widget_grab_focus(field);
+    }
+    g_free(shown);
+}
+
+static void cancel_tab_edit(App *app) {
+    if (app == NULL || app->editing_tab == NULL) return;
+    Tab *tab = app->editing_tab;
+    gboolean top = app->settings != NULL && app->settings->layout == LAYOUT_TOP_TABS;
+    GtkWidget *field = tab_edit_field(app);
+    // First, before any widget goes: a focus-out while the field and its list
+    // are torn down must not commit what was typed a second time.
+    app->editing_tab = NULL;
+    if (app->tab_edit_leave_source != 0) {
+        g_source_remove(app->tab_edit_leave_source);
+        app->tab_edit_leave_source = 0;
+    }
+    tab_offers_hide(app);
+    tab_offers_clear(app);
+    g_clear_pointer(&app->tab_original, g_free);
+    if (top) {
+        if (field != NULL && gtk_widget_get_parent(field) != NULL) gtk_widget_unparent(field);
+        rebuild_top_tabs(app);
+    } else if (tab->edit_entry != NULL) {
+        gtk_widget_set_visible(tab->edit_entry, FALSE);
+        gtk_widget_set_visible(tab->title, TRUE);
+    }
+    if (!top && app->active == tab && tab->view != NULL) gtk_widget_grab_focus(tab->view);
 }
 
 // ── find in page ────────────────────────────────────────────────────────────
@@ -19368,7 +19946,9 @@ static void menu_fill_context(App *app, MenuContext *ctx) {
 static void on_top_tab_clicked(GtkButton *button, gpointer data) {
     (void)button;
     Tab *tab = data;
-    if (tab != NULL && tab->app != NULL) activate_tab(tab->app, tab);
+    if (tab == NULL || tab->app == NULL) return;
+    if (tab == tab->app->active) begin_tab_edit(tab->app, tab);
+    else activate_tab(tab->app, tab);
 }
 
 static void on_top_back_clicked(GtkButton *button, gpointer data) {
@@ -19400,6 +19980,11 @@ static void update_top_nav(App *app) {
 
 static void rebuild_top_tabs(App *app) {
     if (app->top_tabs_box == NULL) return;
+    // The field for a tab edited across the top stays in the strip while it
+    // is typed in; rebuilding would take it away with the caret in it.
+    if (app->editing_tab != NULL && app->top_edit_entry != NULL &&
+        gtk_widget_get_parent(app->top_edit_entry) != NULL)
+        return;
     GtkWidget *child;
     while ((child = gtk_widget_get_first_child(app->top_tabs_box)) != NULL)
         gtk_box_remove(GTK_BOX(app->top_tabs_box), child);
@@ -19411,7 +19996,24 @@ static void rebuild_top_tabs(App *app) {
             gtk_widget_add_css_class(box, "top-tab");
             if (tab == space->active || tab == app->active) gtk_widget_add_css_class(box, "active");
             if (tab->is_private) gtk_widget_add_css_class(box, "private");
+            GtkWidget *close = gtk_button_new_with_label("\xe2\x9c\x95");
+            gtk_widget_add_css_class(close, "top-tab-close");
+            gtk_widget_set_focusable(close, TRUE);
+            gtk_widget_set_tooltip_text(close, "Close tab");
+            g_signal_connect(close, "clicked", G_CALLBACK(on_close_clicked), tab);
             char *shown = tab_display_title(tab);
+            if (app->editing_tab == tab && app->top_edit_entry != NULL) {
+                // Clicking the tab you are on turns it into its address, as in
+                // the column; the close cross stays beside the field.
+                char *top_close_acc = g_strdup_printf("Close tab: %s", shown);
+                widget_set_accessible_label(close, top_close_acc);
+                g_free(top_close_acc);
+                g_free(shown);
+                gtk_box_append(GTK_BOX(box), app->top_edit_entry);
+                gtk_box_append(GTK_BOX(box), close);
+                gtk_box_append(GTK_BOX(app->top_tabs_box), box);
+                continue;
+            }
             GtkWidget *title = gtk_button_new_with_label(shown);
             gtk_widget_add_css_class(title, "top-tab-title");
             gtk_widget_set_focusable(title, TRUE);
@@ -19426,14 +20028,9 @@ static void rebuild_top_tabs(App *app) {
             widget_set_accessible_label(title, tab_acc);
             g_free(tab_acc);
             g_signal_connect(title, "clicked", G_CALLBACK(on_top_tab_clicked), tab);
-            GtkWidget *close = gtk_button_new_with_label("\xe2\x9c\x95");
-            gtk_widget_add_css_class(close, "top-tab-close");
-            gtk_widget_set_focusable(close, TRUE);
-            gtk_widget_set_tooltip_text(close, "Close tab");
             char *top_close_acc = g_strdup_printf("Close tab: %s", shown);
             widget_set_accessible_label(close, top_close_acc);
             g_free(top_close_acc);
-            g_signal_connect(close, "clicked", G_CALLBACK(on_close_clicked), tab);
             g_free(shown);
             gtk_box_append(GTK_BOX(box), title);
             gtk_box_append(GTK_BOX(box), close);

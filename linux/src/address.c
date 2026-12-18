@@ -100,6 +100,67 @@ static gboolean looks_like_host(const char *host, size_t len) {
     return TRUE;
 }
 
+char *address_pretty(const char *url) {
+    if (url == NULL) return g_strdup("");
+    GUri *uri = g_uri_parse(url, G_URI_FLAGS_NONE, NULL);
+    if (uri == NULL) return g_strdup(url);
+    const char *host = g_uri_get_host(uri);
+    if (host == NULL || host[0] == '\0') {
+        g_uri_unref(uri);
+        return g_strdup(url);
+    }
+    const char *bare = host;
+    if (g_ascii_strncasecmp(bare, "www.", 4) == 0) bare += 4;
+    char *displayed = idn_display_host(bare);
+    const char *shown = displayed != NULL ? displayed : bare;
+    const char *path = g_uri_get_path(uri);
+    char *out;
+    if (path == NULL || path[0] == '\0' || strcmp(path, "/") == 0) out = g_strdup(shown);
+    else out = g_strdup_printf("%s%s", shown, path);
+    g_free(displayed);
+    g_uri_unref(uri);
+    return out;
+}
+
+char *address_editable(const char *url) {
+    if (url == NULL) return g_strdup("");
+    const char *scheme = NULL;
+    if (g_ascii_strncasecmp(url, "https://", 8) == 0) scheme = "https";
+    else if (g_ascii_strncasecmp(url, "http://", 7) == 0) scheme = "http";
+    if (scheme == NULL) return g_strdup(url);
+    const char *short_form = url + strlen(scheme) + 3;
+    GPtrArray *candidates = g_ptr_array_new_with_free_func(g_free);
+    GUri *uri = g_uri_parse(url, G_URI_FLAGS_NONE, NULL);
+    gboolean root = uri != NULL && g_uri_get_query(uri) == NULL && g_uri_get_fragment(uri) == NULL &&
+                    (g_uri_get_path(uri) == NULL || strcmp(g_uri_get_path(uri), "/") == 0);
+    if (uri != NULL) g_uri_unref(uri);
+    size_t short_len = strlen(short_form);
+    // A bare "/" after the host goes too when nothing follows it.
+    if (root && short_len > 0 && short_form[short_len - 1] == '/') {
+        g_ptr_array_add(candidates, g_strndup(short_form, short_len - 1));
+    }
+    g_ptr_array_add(candidates, g_strdup(short_form));
+    char *result = NULL;
+    for (guint i = 0; i < candidates->len && result == NULL; i++) {
+        const char *candidate = g_ptr_array_index(candidates, i);
+        if (candidate[0] == '\0') continue;
+        char *back = address_url_from_text(candidate, SEARCH_DEFAULT_ENGINE);
+        if (back != NULL) {
+            if (strcmp(back, url) == 0) {
+                result = g_strdup(candidate);
+            } else {
+                char *slash = g_strdup_printf("%s/", back);
+                if (strcmp(slash, url) == 0) result = g_strdup(candidate);
+                g_free(slash);
+            }
+            g_free(back);
+        }
+    }
+    g_ptr_array_unref(candidates);
+    if (result == NULL) result = g_strdup(url);
+    return result;
+}
+
 char *address_escape_words(const char *words) {
     GString *out = g_string_new(NULL);
     for (const unsigned char *p = (const unsigned char *)words; *p; p++) {

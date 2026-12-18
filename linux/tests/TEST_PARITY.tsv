@@ -426,7 +426,7 @@ Tests/SearchTests/SyncTests.swift	swift	37		pending	shared-folder sync merge not
 Tests/SearchTests/TabBarCrossTests.swift	swift	2		pending	top tabs exist; narrow-tab hover cross behaviour missing/untested in Linux
 Tests/SearchTests/TabCaptureTests.swift	swift	11		pending	Linux site permissions covered by test_sites.c; per-tab capture lifetime/Meet grant rules not ported
 Tests/SearchTests/TabCloseTests.swift	swift	14		pending	Tab close-neighbour/close-goes-back setting and sleeping-tab wake selection not implemented/tested in Linux port
-Tests/SearchTests/TabEditAsideTests.swift	swift	3		pending	inline tab address edit not ported
+Tests/SearchTests/TabEditAsideTests.swift	swift	3	linux/tests/test_taboffers.c, linux/tests/ui_tab_offers_xvfb.sh	ported	Inline tab address edit with tab offers list (taboffers.c) and Ctrl+Return aside open covered
 Tests/SearchTests/TabGroupDragOutTests.swift	swift	11		pending	tab drag out of group/reorder geometry; Linux tab groups exist but drag behavior untested
 Tests/SearchTests/TabGroupDropTests.swift	swift	3		pending	tab group drag/drop geometry untested on Linux
 Tests/SearchTests/TabGroupWindowShimTests.swift	swift	5		pending	chrome.tabGroups windowId shim not in Linux extension loader

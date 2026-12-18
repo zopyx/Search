@@ -24,7 +24,14 @@ so the frame is rebuilt in GTK.
   **Duplicate in Private Tab**, **Open in Split View**, **Move to Group** /
   **New Group…**, **Remove from Group**, **Mute Tab** and **Close Tab**.
   Inactive tabs show a blue `●` or number for title changes they saw while in
-  the background; the badge clears when the tab is activated.
+  the background; the badge clears when the tab is activated. Clicking the
+  tab you are on turns its row (or its tab across the top) into an address
+  field; typing raises the list of offers under it — the open tabs and pins
+  that answer to what was typed first (`src/taboffers.c`), then bookmarks and
+  history, commands and a search row. ↓/↑ walk the list, Return takes the
+  picked row or goes where what was typed points, Ctrl+Return opens it in a
+  new tab behind (Ctrl+Shift+Return in front), Escape leaves the tab as it
+  was, and clicking elsewhere keeps what was typed.
 - **Tab memory (sleeping tabs)**: inactive tabs are unloaded after the idle
   time in Settings › General (30 minutes by default) or when more than the
   configured number of tabs (12 by default) are loaded, whichever comes first.

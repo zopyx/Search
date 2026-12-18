@@ -123,6 +123,21 @@ row.tab-row .tab-line { padding: 0 7px 0 9px; }
 .light .tab-unread-badge { background-color: #0090ff; color: #ffffff; }
 .dark .tab-unread-badge { background-color: #4da3ff; color: #0b1a2b; }
 
+/* Tab offers: the address field in a tab and the list under it */
+.tab-edit-entry { min-height: 22px; padding: 1px 4px; font-size: 12.5px; }
+.light .tab-edit-entry { border-color: #c8c8c8; }
+.dark .tab-edit-entry { border-color: #555555; }
+.tab-offers-popover { padding: 6px; }
+.light .tab-offers-popover > contents { background-color: #ffffff; border: 1px solid #d4d4d4; border-radius: 10px; }
+.dark .tab-offers-popover > contents { background-color: #262626; border: 1px solid #444444; border-radius: 10px; }
+.tab-offers-list { background-color: transparent; }
+.tab-offer-row { border: none; box-shadow: none; background: transparent; padding: 5px 8px; border-radius: 6px; }
+.tab-offer-row:hover, .tab-offer-row.picked { background-color: alpha(currentColor, 0.08); }
+.light .tab-offer-row:hover, .light .tab-offer-row.picked { background-color: #f0f0f0; }
+.dark .tab-offer-row:hover, .dark .tab-offer-row.picked { background-color: #333333; }
+.tab-offer-label { font-size: 13px; }
+.tab-offer-detail { font-size: 11px; opacity: 0.65; }
+
 /* Hover preview popover on a tab row */
 .tab-peek { padding: 0; background-color: transparent; box-shadow: none; }
 .light .tab-peek > contents { background-color: #ffffff; border: 1px solid #d4d4d4; border-radius: 10px; box-shadow: 0 4px 14px rgba(0,0,0,.18); }
