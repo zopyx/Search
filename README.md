@@ -12,7 +12,7 @@ The Linux port has been accomplished with human assistance by AI by [Andreas Jun
 
 - **Requirements (Ubuntu 24.04+ or a distribution with WebKitGTK 6.0):** `libgtk-4-dev`, `libwebkitgtk-6.0-dev` (runtime: `libwebkitgtk-6.0-4`), `libsecret-1-dev`, GStreamer plugins for video/audio.
 - **Build:** `make -C linux` and run `./linux/search`; tests: `make -C linux test` or the full quality gate `make -C linux test-all`. See [`linux/README.md`](linux/README.md) for the full feature list, shortcuts, configuration paths, and how to build WebKitGTK 2.54.5 from source.
-- **Parity:** browser features are ported progressively (tabs/spaces/pins/split view, bookmarks bar and folders, history/downloads, reader, site card, passwords/autofill, privacy & ad-block lists, live suggestions, DevTools/Inspect Element everywhere, Google page translation, themes, profiles, multiple windows, Markdown/archives, picture-in-picture float window with media keys (MPRIS), HTML5 video fullscreen, …). macOS-only services are not available: iCloud sync, Handoff, Messages verification codes, Apple Passwords/Keychain, Passkeys/WebAuthn (WebKitGTK has no public WebAuthn API), Chrome extensions and the Sparkle/Office Commun auto-updater are still on the to-do list.
+- **Parity:** browser features are ported progressively (tabs/spaces/pins/split view, bookmarks bar and folders, history/downloads, reader, site card, passwords/autofill, privacy & ad-block lists, live suggestions, DevTools/Inspect Element everywhere, Google page translation, themes, profiles, multiple windows, Markdown/archives, picture-in-picture float window with media keys (MPRIS), HTML5 video fullscreen, …). macOS-only services are not available: iCloud sync, Handoff, Messages verification codes, Apple Passwords/Keychain, Passkeys/WebAuthn (WebKitGTK has no public WebAuthn API yet — see [`docs/webauthn-status.md`](docs/webauthn-status.md)), Chrome extensions and the Sparkle/Office Commun auto-updater are still on the to-do list.
 
 ### Upstream macOS browser
 
@@ -25,11 +25,11 @@ The original **Search for macOS** by Office Commun is available at [searchbrowse
 [![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
 [![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
 [![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
-[![Linux tests: 72 files](https://img.shields.io/badge/Linux_tests-72_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Linux-specific tests: 46](https://img.shields.io/badge/Linux--specific_tests-46-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 74 files](https://img.shields.io/badge/Linux_tests-74_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux-specific tests: 48](https://img.shields.io/badge/Linux--specific_tests-48-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Ported from macOS: 30 test files](https://img.shields.io/badge/Ported_from_macOS-30_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
-[![Tests passing: 72/72](https://img.shields.io/badge/Tests_passing-72%2F72-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![UI tests passing: 24/24](https://img.shields.io/badge/UI_tests_passing-24%2F24-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 74/74](https://img.shields.io/badge/Tests_passing-74%2F74-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![UI tests passing: 25/25](https://img.shields.io/badge/UI_tests_passing-25%2F25-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Parity tracked: 147/986](https://img.shields.io/badge/Parity_tracked-147%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
 [![Coverage: not measured](https://img.shields.io/badge/Coverage-not_measured-9f9f9f)](linux/tests/TEST_OVERVIEW.md)
 <!-- test-badges:end -->
@@ -51,6 +51,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Tab groups | ✅ groups, headers, rename/delete | ✅ | Group header/collapse, New/Move/Leave Group, persisted |
 | Tab memory / Keep Site Awake | ✅ | ✅ | Sleep after idle/limit, restore URL+scroll+history; per-tab/pin Keep Awake |
 | Peek / hover tab previews | ✅ | ✅ | Delayed WebKit snapshot popover on tab rows (pins: tooltip/folder only) |
+| Peek at a link | ✅ panel, nested peeks, stays with tab | 🟡 | Modified click or middle-click opens the link in a `GtkOverlay` panel with a `WebKitWebView`; nested peek stack, Escape/outside click/× closes only the innermost, tab-bound stacks hide/pause/restore with their tab, Keep as Tab; Settings › Keyboard & Mouse › Peek at a link (Off, Shift/Ctrl/Alt-click, Middle-click, Alt+Shift, Alt+Ctrl); Mission Control overview missing |
 | Unread badges, tab offers | ✅ | 🟡 | Unread dot/count implemented; tab offers not ported |
 | Pinned folders / live folders | ✅ | ✅ | Named pin folders, collapsible headers, Keep Awake persisted |
 | Sidebar layouts / tabs across the top / icons only | ✅ | ✅ | Layout sidebar/top, compact icons-only strip (hover-× on every tile after 0.5 s), configurable buttons; top layout hides sidebar |
@@ -63,7 +64,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Site permissions management | ✅ | ✅ | Camera/mic/notifications remembered per host; geolocation uses generic dialog |
 | Passwords: save/fill keyring | ✅ macOS Keychain/Apple Passwords | ✅ | libsecret Secret Service, click-only “Sign in as”, save dialog, keyring store |
 | Passwords: manager/import/generator | ✅ Chrome/Arc/… import, generator | ✅ | Settings › Passwords, search/edit/delete, generator+entropy, CSV import; shared/Apple sign-ins not applicable |
-| Passkeys / WebAuthn | ✅ Apple Passwords | ❌ | WebKitGTK 2.54.5 has no public WebAuthn API (`ENABLE_WEB_AUTHN=OFF`); documented |
+| Passkeys / WebAuthn | ✅ Apple Passwords | ❌ | No public WebAuthn API in WebKitGTK: stable 2.54.5 is built with `ENABLE_WEB_AUTHN=OFF`; 2.55.x builds the stack but the GLib entry (`performRequest`) rejects every request with `NotSupportedError` ("Not implemented.") and there is no GTK/GLib API or platform authenticator. Sign-in stays on password / clipboard one-time code; no fake implementation — see [`docs/webauthn-status.md`](docs/webauthn-status.md) |
 | Verification codes / one-time codes | ✅ Messages codes | 🟡 | Clipboard OTP offer (click to fill); no Messages integration on Linux |
 | Autofill addresses / payment cards | ✅ | ✅ | Keyring storage, field detection, click-only suggestion bar, Settings › Autofill; no capture prompt yet |
 | Forms hardening / secure input | ✅ SecureInput/Vault | 🟡 | AES-256-GCM (libnettle) at-rest option for history/session/closed tabs with keyring key, 0600/0700 hardening, Settings › Security, password-field hardening; bookmarks/settings stay plaintext mode 0600, no OS secure-input equivalent |

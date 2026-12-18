@@ -381,6 +381,9 @@ struct Shortcuts {
     char *path;
     GHashTable *overrides; // id -> KeyCombo* (an empty combo means "no key")
     PeekModifier peek;
+    PeekClick peek_click;
+    gboolean peek_alt_shift;
+    gboolean peek_alt_ctrl;
     gboolean space_numbers_ctrl;
 };
 
@@ -428,8 +431,54 @@ PeekModifier shortcuts_peek_modifier_from_name(const char *name) {
     if (strcmp(name, "none") == 0) return PEEK_NONE;
     if (strcmp(name, "ctrl") == 0) return PEEK_CTRL;
     if (strcmp(name, "alt") == 0) return PEEK_ALT;
+    if (strcmp(name, "shift") == 0) return PEEK_SHIFT;
     if (strcmp(name, "super") == 0) return PEEK_SUPER;
     return PEEK_SHIFT;
+}
+
+PeekClick shortcuts_peek_click(const Shortcuts *shortcuts) {
+    return shortcuts != NULL ? shortcuts->peek_click : PEEK_CLICK_SHIFT;
+}
+
+void shortcuts_set_peek_click(Shortcuts *shortcuts, PeekClick click) {
+    if (shortcuts != NULL) shortcuts->peek_click = click;
+}
+
+const char *shortcuts_peek_click_name(PeekClick click) {
+    switch (click) {
+    case PEEK_CLICK_OFF: return "off";
+    case PEEK_CLICK_CTRL: return "ctrl";
+    case PEEK_CLICK_ALT: return "alt";
+    case PEEK_CLICK_SHIFT: return "shift";
+    case PEEK_CLICK_MIDDLE: return "middle";
+    }
+    return "shift";
+}
+
+PeekClick shortcuts_peek_click_from_name(const char *name) {
+    if (name == NULL) return PEEK_CLICK_SHIFT;
+    if (strcmp(name, "off") == 0) return PEEK_CLICK_OFF;
+    if (strcmp(name, "ctrl") == 0) return PEEK_CLICK_CTRL;
+    if (strcmp(name, "alt") == 0) return PEEK_CLICK_ALT;
+    if (strcmp(name, "shift") == 0) return PEEK_CLICK_SHIFT;
+    if (strcmp(name, "middle") == 0) return PEEK_CLICK_MIDDLE;
+    return PEEK_CLICK_SHIFT;
+}
+
+gboolean shortcuts_peek_alt_shift(const Shortcuts *shortcuts) {
+    return shortcuts != NULL && shortcuts->peek_alt_shift;
+}
+
+void shortcuts_set_peek_alt_shift(Shortcuts *shortcuts, gboolean enabled) {
+    if (shortcuts != NULL) shortcuts->peek_alt_shift = enabled;
+}
+
+gboolean shortcuts_peek_alt_ctrl(const Shortcuts *shortcuts) {
+    return shortcuts != NULL && shortcuts->peek_alt_ctrl;
+}
+
+void shortcuts_set_peek_alt_ctrl(Shortcuts *shortcuts, gboolean enabled) {
+    if (shortcuts != NULL) shortcuts->peek_alt_ctrl = enabled;
 }
 
 KeyCombo shortcuts_default_combo(const Shortcuts *shortcuts, const ShortcutSpec *spec) {
@@ -495,7 +544,20 @@ static void shortcuts_apply_file(Shortcuts *shortcuts, GKeyFile *file) {
         shortcuts->peek = shortcuts_peek_modifier_from_name(peek);
         g_free(peek);
     }
+    char *peek_click = g_key_file_get_string(file, "general", "peek-click", NULL);
+    if (peek_click != NULL) {
+        shortcuts->peek_click = shortcuts_peek_click_from_name(peek_click);
+        g_free(peek_click);
+    }
     GError *e = NULL;
+    gboolean alt_shift = g_key_file_get_boolean(file, "general", "peek-click-alt-shift", &e);
+    if (e != NULL) g_error_free(e);
+    else shortcuts->peek_alt_shift = alt_shift;
+    e = NULL;
+    gboolean alt_ctrl = g_key_file_get_boolean(file, "general", "peek-click-alt-ctrl", &e);
+    if (e != NULL) g_error_free(e);
+    else shortcuts->peek_alt_ctrl = alt_ctrl;
+    e = NULL;
     gboolean on_ctrl = g_key_file_get_boolean(file, "general", "space-numbers-on-ctrl", &e);
     if (e != NULL) g_error_free(e);
     else shortcuts->space_numbers_ctrl = on_ctrl;
@@ -531,6 +593,9 @@ Shortcuts *shortcuts_open(const char *path) {
     shortcuts->path = g_strdup(path);
     shortcuts->overrides = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     shortcuts->peek = PEEK_SHIFT;
+    shortcuts->peek_click = PEEK_CLICK_SHIFT;
+    shortcuts->peek_alt_shift = FALSE;
+    shortcuts->peek_alt_ctrl = FALSE;
     shortcuts->space_numbers_ctrl = FALSE;
 
     GKeyFile *file = g_key_file_new();
@@ -553,6 +618,9 @@ void shortcuts_free(Shortcuts *shortcuts) {
 static void shortcuts_fill_file(const Shortcuts *shortcuts, GKeyFile *file) {
     ensure_specs();
     g_key_file_set_string(file, "general", "peek-modifier", shortcuts_peek_modifier_name(shortcuts->peek));
+    g_key_file_set_string(file, "general", "peek-click", shortcuts_peek_click_name(shortcuts->peek_click));
+    g_key_file_set_boolean(file, "general", "peek-click-alt-shift", shortcuts->peek_alt_shift);
+    g_key_file_set_boolean(file, "general", "peek-click-alt-ctrl", shortcuts->peek_alt_ctrl);
     g_key_file_set_boolean(file, "general", "space-numbers-on-ctrl", shortcuts->space_numbers_ctrl);
 
     // Only what differs from the defaults: a default that changes later still
@@ -602,6 +670,9 @@ gboolean shortcuts_import_data(Shortcuts *shortcuts, const char *data, gsize len
     }
     g_hash_table_remove_all(shortcuts->overrides);
     shortcuts->peek = PEEK_SHIFT;
+    shortcuts->peek_click = PEEK_CLICK_SHIFT;
+    shortcuts->peek_alt_shift = FALSE;
+    shortcuts->peek_alt_ctrl = FALSE;
     shortcuts->space_numbers_ctrl = FALSE;
     shortcuts_apply_file(shortcuts, file);
     g_key_file_free(file);
@@ -668,5 +739,8 @@ void shortcuts_reset_all(Shortcuts *shortcuts) {
     if (shortcuts == NULL) return;
     g_hash_table_remove_all(shortcuts->overrides);
     shortcuts->peek = PEEK_SHIFT;
+    shortcuts->peek_click = PEEK_CLICK_SHIFT;
+    shortcuts->peek_alt_shift = FALSE;
+    shortcuts->peek_alt_ctrl = FALSE;
     shortcuts->space_numbers_ctrl = FALSE;
 }

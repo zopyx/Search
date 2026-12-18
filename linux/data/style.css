@@ -1027,3 +1027,33 @@ window.glass { background-color: transparent; }
 .dark .security-on { color: #5fd38a; }
 .security-off { color: #b35900; }
 .dark .security-off { color: #f0a35e; }
+
+/* "Peek at a link": a panel over the current page */
+.link-peek-scrim { background-color: rgba(0, 0, 0, 0.34); }
+.link-peek-panel {
+  background-color: #ffffff;
+  border: 1px solid #d0d0d0;
+  border-radius: 10px;
+  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.38);
+}
+.dark .link-peek-panel { background-color: #1c1c1c; border-color: #3a3a3a; }
+.link-peek-header {
+  padding: 8px 10px;
+  border-bottom: 1px solid #e8e8e8;
+  border-radius: 10px 10px 0 0;
+}
+.dark .link-peek-header { border-bottom-color: #333333; }
+.link-peek-title { font-size: 14px; font-weight: 600; }
+.light .link-peek-title { color: #171717; }
+.dark .link-peek-title { color: #ededed; }
+.link-peek-url { font-size: 11px; }
+.light .link-peek-url { color: #8c8c8c; }
+.dark .link-peek-url { color: #949494; }
+.link-peek-button, .link-peek-close {
+  border: none; box-shadow: none; background: transparent;
+  padding: 4px 8px; border-radius: 6px; font-size: 12px;
+}
+.light .link-peek-button, .light .link-peek-close { color: #171717; }
+.dark .link-peek-button, .dark .link-peek-close { color: #ededed; }
+.light .link-peek-button:hover, .light .link-peek-close:hover { background-color: #efefef; }
+.dark .link-peek-button:hover, .dark .link-peek-close:hover { background-color: #2d2d2d; }

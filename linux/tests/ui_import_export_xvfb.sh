@@ -108,8 +108,17 @@ geometry_of() {
 }
 expect_ocr() {
   local name="$1"; shift
-  local text
-  text="$(ocr "$name")"
+  local text want ok
+  for _ in $(seq 1 10); do
+    shot "$name"
+    text="$(ocr "$name")"
+    ok=1
+    for want in "$@"; do
+      if ! printf '%s' "$text" | grep -qi -- "$want"; then ok=0; break; fi
+    done
+    if [ "$ok" = "1" ]; then return 0; fi
+    sleep 0.3
+  done
   for want in "$@"; do
     printf '%s' "$text" | grep -qi -- "$want" || {
       echo "OCR text: $text" >&2

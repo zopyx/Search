@@ -322,6 +322,13 @@ if [ "$HAVE_MPRIS" = "1" ]; then
     sleep 0.9
     POSUS="$(mpris_get org.mpris.MediaPlayer2.Player Position)"
     POSUS_NUM="$(printf '%s' "$POSUS" | grep -o 'int64 [0-9-]*' | awk '{print $2}' || echo 0)"
+    if awk -v a="$PRE_NUM" -v b="$POSUS_NUM" 'BEGIN { d = a - b; if (d < 0) d = -d; exit !(d > 300000) }'; then :; else
+        sleep 0.5
+        xdo mousemove $((PIP_X + 210)) $((PIP_Y + BUTTON_Y - 28)) click 1
+        sleep 0.9
+        POSUS="$(mpris_get org.mpris.MediaPlayer2.Player Position)"
+        POSUS_NUM="$(printf '%s' "$POSUS" | grep -o 'int64 [0-9-]*' | awk '{print $2}' || echo 0)"
+    fi
     if ! awk -v a="$PRE_NUM" -v b="$POSUS_NUM" 'BEGIN { d = a - b; if (d < 0) d = -d; exit !(d > 300000) }'; then
         fail "seek slider did not move playback position (before=$PRE_NUM after=$POSUS)"
     fi

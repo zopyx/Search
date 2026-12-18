@@ -35,6 +35,15 @@ typedef enum {
     PEEK_SUPER,
 } PeekModifier;
 
+// The click that opens a link in the Peek panel (Settings › Keyboard & Mouse).
+typedef enum {
+    PEEK_CLICK_OFF = 0,
+    PEEK_CLICK_SHIFT,
+    PEEK_CLICK_CTRL,
+    PEEK_CLICK_ALT,
+    PEEK_CLICK_MIDDLE,
+} PeekClick;
+
 typedef enum {
     SHORTCUT_ROLE_PLAIN,
     // Stands aside while the caret is in a text field (Cut, Copy, Paste, …).
@@ -111,6 +120,20 @@ PeekModifier shortcuts_peek_modifier(const Shortcuts *shortcuts);
 void shortcuts_set_peek_modifier(Shortcuts *shortcuts, PeekModifier peek);
 const char *shortcuts_peek_modifier_name(PeekModifier peek);
 PeekModifier shortcuts_peek_modifier_from_name(const char *name);
+
+// The modified click (or middle click) that opens a link in the Peek panel.
+PeekClick shortcuts_peek_click(const Shortcuts *shortcuts);
+void shortcuts_set_peek_click(Shortcuts *shortcuts, PeekClick click);
+const char *shortcuts_peek_click_name(PeekClick click);
+PeekClick shortcuts_peek_click_from_name(const char *name);
+
+// Additional peek trigger combinations (Option+Shift / Option+Command on the
+// Mac: Alt+Shift-click and Alt+Ctrl-click here), independent of the primary
+// click choice above. Both default to FALSE.
+gboolean shortcuts_peek_alt_shift(const Shortcuts *shortcuts);
+void shortcuts_set_peek_alt_shift(Shortcuts *shortcuts, gboolean enabled);
+gboolean shortcuts_peek_alt_ctrl(const Shortcuts *shortcuts);
+void shortcuts_set_peek_alt_ctrl(Shortcuts *shortcuts, gboolean enabled);
 
 // FALSE (the default): Alt+1–9 jump to spaces, Ctrl+1–9 to tabs.
 // TRUE: swapped, Ctrl+1–9 jump to spaces and Alt+1–9 to tabs.

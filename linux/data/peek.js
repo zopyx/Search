@@ -6,7 +6,10 @@
     "use strict";
     if (window.__searchPeek) return;
     var modifier = window.__searchPeekModifier || "none";
-    if (modifier === "none") return;
+    var click = window.__searchPeekClick || "off";
+    var altShift = window.__searchPeekAltShift === true;
+    var altCtrl = window.__searchPeekAltCtrl === true;
+    if (modifier === "none" && click === "off" && !altShift && !altCtrl) return;
     window.__searchPeek = true;
 
     var box = null;
@@ -70,6 +73,53 @@
 
     document.addEventListener("keyup", function (e) {
         if (!held(e)) hide();
+    }, true);
+
+    // Peek at a link: the chosen modified click (or middle click) asks the
+    // app to open the target in a panel over the page instead of navigating.
+    // Alt is the Linux Option: Alt+Shift-click and Alt+Ctrl-click (Option+
+    // Command) work as independent, additional triggers when enabled.
+    function clickMatch(e) {
+        if (e.button !== 0) return false;
+        if (click === "shift" && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) return true;
+        if (click === "alt" && e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) return true;
+        if (click === "ctrl" && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) return true;
+        if (click === "super" && e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey) return true;
+        if (altShift && e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey) return true;
+        if (altCtrl && e.altKey && e.ctrlKey && !e.shiftKey && !e.metaKey) return true;
+        return false;
+    }
+
+    function requestPeek(link) {
+        try {
+            if (window.webkit && window.webkit.messageHandlers &&
+                window.webkit.messageHandlers.searchpeek) {
+                window.webkit.messageHandlers.searchpeek.postMessage(link.href);
+            }
+        } catch (err) {}
+    }
+
+    document.addEventListener("click", function (e) {
+        if (!clickMatch(e)) return;
+        var link = linkAt(e.target);
+        if (!link) return;
+        e.preventDefault();
+        e.stopPropagation();
+        requestPeek(link);
+    }, true);
+
+    document.addEventListener("auxclick", function (e) {
+        if (click !== "middle" || e.button !== 1) return;
+        var link = linkAt(e.target);
+        if (!link) return;
+        e.preventDefault();
+        e.stopPropagation();
+        requestPeek(link);
+    }, true);
+
+    document.addEventListener("mousedown", function (e) {
+        if (click !== "middle" || e.button !== 1) return;
+        if (linkAt(e.target)) e.preventDefault();
     }, true);
 
     window.addEventListener("blur", hide);

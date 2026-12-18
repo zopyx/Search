@@ -113,10 +113,35 @@ Re-check this note when one of these happens:
   and bug 320957, and watch WebKitGTK release notes);
 - a stable WebKitGTK release newer than 2.54.x (e.g. 2.56) actually ships a working GLib
   backend beyond the `NotSupportedError` stub;
-- the app raises its WebKitGTK minimum version.
+- the app raises its WebKitGTK minimum version;
+- WebKitGTK gains a public WebExtensions API (would also affect issues #8/#9/#23).
 
 ## Related places
 
-- `linux/README.md` — "Passkeys and verification codes" section.
-- `README.md` — feature parity table row "Passkeys / WebAuthn".
-- `linux/src/main.c` and `linux/src/internal.c` — user-facing "not available" text.
+- `linux/README.md` — "Passkeys and verification codes" section (links here),
+  "Still to port" and the macOS-services table.
+- `README.md` — feature parity table row "Passkeys / WebAuthn" and the intro
+  list of macOS-only services.
+- `linux/src/main.c` — Settings › Passwords, row "Passkeys (WebAuthn)".
+- `linux/src/internal.c` — `search://about`.
+
+All three user-facing places use the same statement (2.54.5 built without
+WebAuthn, 2.55 development series has no public GTK/GLib API and rejects every
+request, sign in with password or clipboard one-time code) and the same
+fallback; there is no passkey toggle or placeholder UI.
+
+## Issue tracking
+
+Checked 2026-12-18: issues
+[#8](https://github.com/zopyx/Search/issues/8) (1Password extension),
+[#9](https://github.com/zopyx/Search/issues/9) (Bitwarden extension) and
+[#23](https://github.com/zopyx/Search/issues/23) (Dashlane popup) are all
+closed as `not planned` with the labels `upstream`, `linux-not-applicable`,
+`linux-limitation`. The closure reason — the Linux port does not run WebKit's
+WebExtensions engine (no usable public WebExtensions API in WebKitGTK,
+`ENABLE_WK_WEB_EXTENSIONS=OFF`) — still holds and is independent of WebAuthn.
+Password-manager passkey flows would need either that extension engine plus a
+WebAuthn-capable WebKitGTK, or a native browser passkey backend; neither
+exists. Each issue carries a dated comment pointing here and to the README
+row; no issue was reopened and no implementation was started.
+

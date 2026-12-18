@@ -659,15 +659,18 @@ so the frame is rebuilt in GTK.
   Esc cancels); Reset and Reset All to Defaults put the defaults back. Only
   changes are saved, in `~/.config/search-linux/shortcuts.ini` (`[shortcuts]`
   `new-tab=Ctrl+Shift+Y`, `close-tab=none` for a cleared key; `[general]`
-  `peek-modifier=` and `space-numbers-on-ctrl=`). The menu entries print the
-  key in force and the handler matches the same table, so a recorded key
-  works at once.
+  `peek-modifier=`, `peek-click=` and `space-numbers-on-ctrl=`). The menu
+  entries print the key in force and the handler matches the same table, so a
+  recorded key works at once.
 - **Space number keys**: `Alt+1`…`Alt+9` jump to spaces and `Ctrl+1`…`Ctrl+9`
   to tabs; the option swaps the two (`Ctrl+1–9` for spaces, `Alt+1–9` for
   tabs), as the Mac's Spaces switch does.
 - **Link peek**: hold the configured modifier (Shift by default; Alt, Ctrl,
   Super or Off) over a link and a small badge shows where it goes
-  (`data/peek.js`).
+  (`data/peek.js`). **Peek at a link** (Settings › Keyboard & Mouse, default
+  Shift-click; also Ctrl/Alt-click, middle-click or Off) opens the link's page
+  in a panel over the current page: Escape, a click beside the panel or its
+  cross closes it; **Keep as Tab** puts it in the tab column.
 - **Passwords in the keyring** (libsecret / Secret Service, system keyring):
   clicking into a login form shows a small "Sign in as" bar with saved
   accounts for the site; picking one fills the form (through the page's own
@@ -878,6 +881,14 @@ tesseract; set `EVIDENCE_DIR=…` to keep screenshots and the app log.
 ## Passkeys and verification codes
 
 ### WebKitGTK 2.54.5: no WebAuthn API
+
+Status note with the checked versions, upstream evidence and re-check triggers:
+[`docs/webauthn-status.md`](../docs/webauthn-status.md) (checked 2026-12-18;
+stable 2.54.5 is built with `ENABLE_WEB_AUTHN=OFF`; the 2.55 development
+series builds the stack but its GLib entry still rejects every request with
+`NotSupportedError` and there is no public GTK/GLib API). README, `search://about`
+and Settings › Passwords carry the same statement and the password / clipboard
+one-time-code fallback; no fake passkey implementation is built.
 
 Checked before writing any code, against the headers the build uses
 (`.sysroot/usr/include/webkitgtk-6.0/webkit/` and
@@ -1186,7 +1197,7 @@ These are shown as unavailable in Settings › Integration and on
 | iCloud sync (`ICloudSync.swift`, `Sync*.swift`) | Not available. Folder sync is out of scope; manual export/import as above. |
 | Handoff (`Handoff.swift`) | Not available; no freedesktop equivalent. Use bookmark/URL copy or send via another app. |
 | Messages verification codes | Not available (Messages is Apple-only). Clipboard one-time-code suggestions from any source are implemented in `src/password_tools.c`/`data/login.js`. |
-| Apple Passwords / Keychain shared groups | Not available. Local logins and autofill addresses/cards use the desktop keyring through libsecret (Secret Service); shared groups have no counterpart. Passkeys (WebAuthn) are blocked on WebKitGTK 2.54.5. |
+| Apple Passwords / Keychain shared groups | Not available. Local logins and autofill addresses/cards use the desktop keyring through libsecret (Secret Service); shared groups have no counterpart. Passkeys (WebAuthn) are blocked on WebKitGTK: stable 2.54.5 is built with `ENABLE_WEB_AUTHN=OFF`, 2.55.x has no public GTK/GLib WebAuthn API yet (`docs/webauthn-status.md`); sign in with password or clipboard one-time code. |
 | App Store, Sparkle/Office Commun auto-updater, notarization | Not available. Updates are manual downloads of the Linux tarball; no update check or update notification. |
 | Safari extensions / Share extension | WebKitGTK has no Safari extension model; there is no share sheet. Use the system file manager and page actions. |
 | System Settings Automation / AppleScript (`Scripting.swift`) | Not available. Settings are edited in Settings › General…Advanced (`settings.ini`); CLI helper options cover desktop install/status. |
@@ -1426,7 +1437,7 @@ WebKit libraries to the helpers.
 | `src/zoom.c` | Zoom levels remembered per site |
 | `src/reading.c` | Find indicator state, page-outline line parser, scroll-message parser, reader option JS preambles |
 | `data/hide-picker.js` | Element picker for "hide for good" |
-| `data/peek.js` | Link peek badge under the configured modifier |
+| `data/peek.js` | Link peek badge under the configured modifier and Peek-at-a-link clicks |
 | `data/style.css` | Colours and spacing (`Design.swift`) |
 | `data/reader.js` | Reader mode extraction, sanitizer, options and live theme updates |
 | `data/outline.js` | Heading extraction and jump-to-heading for the Outline panel |
@@ -1446,8 +1457,10 @@ WebKit libraries to the helpers.
 
 - Passkeys (WebAuthn): blocked on WebKitGTK — the 2.54.5 GTK build has
   `ENABLE_WEB_AUTHN=OFF` and no public GTK WebAuthn/platform-authenticator
-  API (see "Passkeys and verification codes"); only clipboard one-time codes
-  are offered.
+  API; 2.55.x builds the stack but the GLib backend is a `NotSupportedError`
+  stub with no public API (see "Passkeys and verification codes" and
+  [`docs/webauthn-status.md`](../docs/webauthn-status.md)); only clipboard
+  one-time codes are offered.
 - WebKitGTK's public Web Inspector API exposes only show/close/attach/detach:
   the JavaScript Console key opens the inspector without focusing Console, and
   View › Inspect Element opens the inspector (element picking from the menu is

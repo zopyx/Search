@@ -248,6 +248,7 @@ test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)
 	$(BUILD)/test_autofill
 	node tests/test_autofill_js.js
 	node tests/test_login_js.js
+	node tests/test_peek_js.js
 	$(BUILD)/test_devmode
 	$(BUILD)/test_internal
 	$(BUILD)/test_zoom

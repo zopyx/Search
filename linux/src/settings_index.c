@@ -286,6 +286,10 @@ static const SettingsEntry entries[] = {
     {"keyboard.peek", "keyboard", "Link peek modifier",
      "Hold it over a link to see where it goes.",
      "keyboard mouse link peek modifier shift alt ctrl super"},
+    {"keyboard.peek-click", "keyboard", "Peek at a link",
+     "Modified click or middle-click that opens a link in a panel over the page; Escape closes it.",
+     "keyboard mouse link peek panel preview shift-click ctrl-click alt-click "
+     "alt+shift-click alt+ctrl-click option-shift option-command middle-click"},
     {"keyboard.shortcuts", "keyboard", "Shortcuts",
      "Click a shortcut to record a new one, or reset it to its default key.",
      "keyboard shortcuts keys commands record reset"},

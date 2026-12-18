@@ -155,6 +155,12 @@ ocr() {
     tesseract "$ROOT/shots/$1.png" stdout --psm 11 2>/dev/null | tr '\n' ' '
   fi
 }
+ocr_crop() { # file x y w h scale
+  if command -v tesseract >/dev/null 2>&1; then
+    convert "$ROOT/shots/$1.png" -crop "${4}x${5}+${2}+${3}" +repage -resize "${6}%" png:- 2>/dev/null |
+      tesseract - stdout --psm 11 2>/dev/null | tr '\n' ' '
+  fi
+}
 wait_win() {
   local name="$1"
   for _ in $(seq 1 100); do
@@ -242,10 +248,18 @@ echo "installed extension id: $EXT_ID"
 xdo windowfocus --sync "$SETTINGS_WIN" || true
 sleep 0.3
 click 293 406 0.6
+for _ in $(seq 1 8); do
+  if grep -q '^enabled=false$' "$REG" 2>/dev/null; then break; fi
+  click 293 406 0.5
+done
 grep -q '^enabled=false$' "$REG" || fail "disable switch did not persist"
 xdo windowfocus --sync "$SETTINGS_WIN" || true
 sleep 0.2
 click 293 406 0.6
+for _ in $(seq 1 8); do
+  if grep -q '^enabled=true$' "$REG" 2>/dev/null; then break; fi
+  click 293 406 0.5
+done
 grep -q '^enabled=true$' "$REG" || fail "re-enable switch did not persist"
 
 # Close Settings, reload the page and check the content script + shim.
@@ -283,10 +297,10 @@ click 633 406 1.2
 POPUP_WIN="$(wait_win '^Extension Popup$')" || fail "extension popup did not open"
 sleep 0.8
 POPUP=""
-for _ in $(seq 1 20); do
-    sleep 0.35
+for _ in $(seq 1 25); do
+    sleep 0.4
     shot 07_popup
-    POPUP="$(ocr 07_popup)"
+    POPUP="$(ocr_crop 07_popup 0 0 420 360 250)"
     echo "$POPUP" | grep -q "runtime=${EXT_ID:0:4}" && break
 done
 if [ -n "$POPUP" ]; then

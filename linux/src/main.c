@@ -68,6 +68,7 @@
 typedef struct App App;
 typedef struct Space Space;
 typedef struct AiChat AiChat;
+typedef struct Peek Peek;
 
 // Built-in document views: Markdown (local edit/save, remote fetch/reload),
 // local text files, and archive listings/extraction.
@@ -150,6 +151,9 @@ typedef struct {
     guint peek_source; // timeout id before the popover opens
     guint peek_token;  // discards snapshots of a preview already closed
 
+    // "Peek at a link" stack bound to this tab (see link_peek_* below).
+    Peek *peek_top; // top of the stack; the parent chain holds the pages under it
+
     // Media state reported by data: URIs and real pages for "What's playing".
     gboolean media_active;
     gboolean media_playing;
@@ -189,6 +193,29 @@ typedef struct {
     guint doc_gen;         // bumps to discard an older remote Markdown fetch
     gboolean doc_internal_load; // loading our own generated HTML page
 } Tab;
+
+// One entry of a "Peek at a link" stack: a live WebKitWebView in a panel
+// over its parent (or over the originating tab's page). A peek opened from
+// inside a peek becomes the child of that peek; there is no depth limit.
+// Visibility is set by link_peek_sync_visibility(): only the top of the
+// stack bound to app->active is on screen, all other entries stay loaded
+// (their scroll position and history intact) with their media paused.
+struct Peek {
+    App *app;
+    Tab *tab;                // originating tab the stack belongs to
+    WebKitWebView *origin;   // webview it was opened over: tab->view or parent->view
+    Peek *parent;            // peek underneath, NULL for the stack bottom
+    Peek *child;             // peek on top, NULL for the top of the stack
+    char *url;               // last requested/shown URL
+    GtkWidget *panel;        // overlay panel holding header and view
+    GtkWidget *view;         // WebKitWebView of the peeked page
+    GtkWidget *title;        // title label in the panel header
+    GtkWidget *url_label;    // URL label in the panel header
+    GtkWidget *keep;         // "Keep as Tab"
+    GtkWidget *close;        // "x"
+    gboolean visible;        // TRUE while shown on screen
+    guint id;                // monotonic id of this peek
+};
 
 typedef struct Group {
     Space *space;
@@ -320,6 +347,11 @@ struct App {
     GtkListBox *list;
     GtkWidget *stack;
     GtkWidget *content_overlay;
+    // "Peek at a link": every live peek entry across all tabs (Peek*).
+    // Each stack is bound to its originating tab through Tab.peek_top.
+    GPtrArray *peeks;
+    GtkWidget *link_peek_scrim; // shared dim layer under the visible panel
+    guint next_peek_id;
     gboolean restoring;
 
     // The field
@@ -651,6 +683,31 @@ static void update_top_nav(App *app);
 static void rebuild_media_panel(App *app);
 static void on_media_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void on_pip_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
+// "Peek at a link" stack model (implemented in link_peek_* below).
+// Public accessors for Mission Control and other UI layers:
+//   link_peek_stack_depth(app, tab)   number of peeks in tab's stack (0 = none)
+//   link_peek_stack_top(app, tab)     topmost Peek* for tab, NULL if none
+//   link_peek_active_top(app)         visible top Peek* of the active tab, or NULL
+//   link_peek_count(app) / link_peek_at(app, i)   every live peek entry
+//   link_peek_parent/child/owner/origin/url/is_visible(peek)  entry fields
+guint link_peek_stack_depth(App *app, Tab *tab);
+Peek *link_peek_stack_top(App *app, Tab *tab);
+Peek *link_peek_active_top(App *app);
+guint link_peek_count(App *app);
+Peek *link_peek_at(App *app, guint index);
+Peek *link_peek_parent(const Peek *peek);
+Peek *link_peek_child(const Peek *peek);
+Tab *link_peek_owner(const Peek *peek);
+WebKitWebView *link_peek_origin(const Peek *peek);
+const char *link_peek_url(const Peek *peek);
+gboolean link_peek_is_visible(const Peek *peek);
+static void on_link_peek_tab_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
+static void on_link_peek_peek_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
+static void link_peek_open_from_tab(App *app, Tab *tab, const char *uri);
+static void link_peek_open_from_peek(App *app, Peek *parent, const char *uri);
+static gboolean link_peek_dismiss_active(App *app);
+static void link_peek_close_for_tab(App *app, Tab *tab);
+static void link_peek_sync_visibility(App *app);
 static void pip_open(App *app, Tab *tab);
 static void pip_close(App *app, gboolean return_to_tab);
 static void pip_toggle(App *app);
@@ -1167,6 +1224,9 @@ static void activate_tab(App *app, Tab *tab) {
     }
     if (space_changed) rebuild_sidebar(app);
     mark_active(app);
+    // The peek stays with its tab: park the old tab's stack (hidden, media
+    // paused) and restore the new tab's stack, if it has one.
+    link_peek_sync_visibility(app);
 
     if (waking) {
         hide_entry(app);
@@ -1195,7 +1255,11 @@ static void activate_tab(App *app, Tab *tab) {
     if (gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer)) &&
         app->panel_mode == PANEL_OUTLINE)
         request_outline(app);
-    if (!entry_shown(app) && tab->view != NULL) gtk_widget_grab_focus(tab->view);
+    if (!entry_shown(app)) {
+        Peek *peek = link_peek_active_top(app);
+        if (peek != NULL && peek->view != NULL) gtk_widget_grab_focus(peek->view);
+        else if (tab->view != NULL) gtk_widget_grab_focus(tab->view);
+    }
     schedule_save(app);
     tab_sleep_sweep(app);
 }
@@ -1481,6 +1545,8 @@ static void close_tab(App *app, Tab *tab) {
     Space *space = tab->space;
     if (!g_ptr_array_find(space->tabs, tab, &index)) return;
     ai_forget_tab(app, tab);
+    // Closing the originating tab destroys its whole peek stack.
+    link_peek_close_for_tab(app, tab);
 
     if (privacy_push_closed_tab(tab->is_private, tab_url(tab))) push_closed(app, tab_url(tab), tab->name);
     Tab *replacement = NULL;
@@ -2017,7 +2083,15 @@ static void on_sidebar_right_click(GtkGestureClick *gesture, int n_press, double
 static char *build_peek_script(App *app) {
     if (app->peek_js == NULL || app->shortcuts == NULL) return NULL;
     const char *modifier = shortcuts_peek_modifier_name(shortcuts_peek_modifier(app->shortcuts));
-    return g_strdup_printf("window.__searchPeekModifier = \"%s\";\n%s", modifier, app->peek_js);
+    const char *click = shortcuts_peek_click_name(shortcuts_peek_click(app->shortcuts));
+    gboolean alt_shift = shortcuts_peek_alt_shift(app->shortcuts);
+    gboolean alt_ctrl = shortcuts_peek_alt_ctrl(app->shortcuts);
+    return g_strdup_printf("window.__searchPeekModifier = \"%s\";\n"
+                           "window.__searchPeekClick = \"%s\";\n"
+                           "window.__searchPeekAltShift = %s;\n"
+                           "window.__searchPeekAltCtrl = %s;\n%s",
+                           modifier, click, alt_shift ? "true" : "false",
+                           alt_ctrl ? "true" : "false", app->peek_js);
 }
 
 // Watches <audio>/<video> elements in the page and reports what is playing
@@ -2202,6 +2276,420 @@ static void apply_peek_modifier(App *app) {
             install_content_scripts(app, g_ptr_array_index(space->tabs, j));
         }
     }
+    // Every peek view gets the same script too, so a link clicked inside a
+    // peek opens a child peek over it.
+    for (guint i = 0; app->peeks != NULL && i < app->peeks->len; i++) {
+        Peek *peek = g_ptr_array_index(app->peeks, i);
+        if (peek == NULL || peek->view == NULL) continue;
+        WebKitUserContentManager *manager =
+            webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(peek->view));
+        webkit_user_content_manager_remove_all_scripts(manager);
+        char *script_src = build_peek_script(app);
+        if (script_src != NULL) {
+            WebKitUserScript *script = webkit_user_script_new(
+                script_src, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
+            webkit_user_content_manager_add_script(manager, script);
+            webkit_user_script_unref(script);
+            g_free(script_src);
+        }
+    }
+}
+
+// ── "Peek at a link": a page in a panel over the current one ────────────────
+//
+// A peek stack: each entry (Peek) owns one WebKitWebView in an overlay panel.
+// Opening a link with the peek click inside a peek pushes a child on top of
+// it (no depth limit). Escape, the cross and a click beside the panel pop
+// only the top entry and reveal its parent again. Every stack is bound to
+// the tab it was opened from: switching tabs hides it and pauses its media
+// without destroying it, switching back restores exactly the same pages
+// (scroll position and back/forward history included); closing the
+// originating tab destroys its whole peek stack.
+
+static const char *PEEK_MEDIA_SUSPEND_JS =
+    "(function(){"
+    "window.__searchPeekHidden=true;"
+    "if(!window.__searchPeekMediaHook){window.__searchPeekMediaHook=true;"
+    "document.addEventListener('play',function(e){var m=e.target;"
+    "if(window.__searchPeekHidden&&m&&(m.tagName==='VIDEO'||m.tagName==='AUDIO')){"
+    "try{m.dataset.searchPeekWasPlaying='1';m.pause();}catch(err){}}},true);}"
+    "var ms=document.querySelectorAll('video,audio');"
+    "for(var i=0;i<ms.length;i++){var m=ms[i];"
+    "if(!m.paused){try{m.dataset.searchPeekWasPlaying='1';m.pause();}catch(err){}}}"
+    "})();";
+
+static const char *PEEK_MEDIA_RESUME_JS =
+    "(function(){window.__searchPeekHidden=false;"
+    "var ms=document.querySelectorAll('video,audio');"
+    "for(var i=0;i<ms.length;i++){var m=ms[i];"
+    "if(m.dataset.searchPeekWasPlaying==='1'){delete m.dataset.searchPeekWasPlaying;"
+    "try{var p=m.play();if(p&&p.catch)p.catch(function(){});}catch(err){}}}"
+    "})();";
+
+static void link_peek_eval(Peek *peek, const char *js) {
+    if (peek == NULL || peek->view == NULL || js == NULL) return;
+    webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(peek->view), js, -1, NULL, NULL, NULL,
+                                        NULL, NULL);
+}
+
+// Pauses/stops or resumes a peek's page. A hidden peek is muted at view
+// level as well, so sound stops at once before the JS pause lands, and any
+// autoplay while hidden stays silent.
+static void link_peek_set_media_playing(Peek *peek, gboolean playing) {
+    if (peek == NULL || peek->view == NULL) return;
+    webkit_web_view_set_is_muted(WEBKIT_WEB_VIEW(peek->view), !playing);
+    link_peek_eval(peek, playing ? PEEK_MEDIA_RESUME_JS : PEEK_MEDIA_SUSPEND_JS);
+}
+
+static gboolean link_peek_uri_ok(const char *uri) {
+    return uri != NULL &&
+           (g_str_has_prefix(uri, "http://") || g_str_has_prefix(uri, "https://"));
+}
+
+// ── peek stack accessors (for Mission Control and other UI layers) ─────────
+
+guint link_peek_stack_depth(App *app, Tab *tab) {
+    (void)app;
+    guint depth = 0;
+    for (Peek *peek = tab != NULL ? tab->peek_top : NULL; peek != NULL; peek = peek->parent)
+        depth++;
+    return depth;
+}
+
+Peek *link_peek_stack_top(App *app, Tab *tab) {
+    (void)app;
+    return tab != NULL ? tab->peek_top : NULL;
+}
+
+Peek *link_peek_active_top(App *app) {
+    if (app == NULL || app->active == NULL) return NULL;
+    Peek *top = app->active->peek_top;
+    return top != NULL && top->visible ? top : NULL;
+}
+
+guint link_peek_count(App *app) {
+    return app != NULL && app->peeks != NULL ? app->peeks->len : 0;
+}
+
+Peek *link_peek_at(App *app, guint index) {
+    if (app == NULL || app->peeks == NULL || index >= app->peeks->len) return NULL;
+    return g_ptr_array_index(app->peeks, index);
+}
+
+Peek *link_peek_parent(const Peek *peek) { return peek != NULL ? peek->parent : NULL; }
+Peek *link_peek_child(const Peek *peek) { return peek != NULL ? peek->child : NULL; }
+Tab *link_peek_owner(const Peek *peek) { return peek != NULL ? peek->tab : NULL; }
+WebKitWebView *link_peek_origin(const Peek *peek) { return peek != NULL ? peek->origin : NULL; }
+const char *link_peek_url(const Peek *peek) { return peek != NULL ? peek->url : NULL; }
+gboolean link_peek_is_visible(const Peek *peek) { return peek != NULL && peek->visible; }
+
+// ── panel and stack bookkeeping ────────────────────────────────────────────
+
+// Lets an entry go for good: pauses its page, tears down its panel and
+// WebKitWebView, unlinks it from the parent/child chain and from its tab's
+// stack. The caller syncs visibility afterwards.
+static void link_peek_destroy_entry(App *app, Peek *peek) {
+    if (app == NULL || peek == NULL) return;
+    if (peek->view != NULL) {
+        webkit_web_view_set_is_muted(WEBKIT_WEB_VIEW(peek->view), TRUE);
+        link_peek_eval(peek, PEEK_MEDIA_SUSPEND_JS);
+        g_signal_handlers_disconnect_by_data(peek->view, peek);
+        WebKitUserContentManager *manager =
+            webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(peek->view));
+        if (manager != NULL) g_signal_handlers_disconnect_by_data(manager, peek);
+    }
+    if (peek->panel != NULL) {
+        GtkWidget *parent_widget = gtk_widget_get_parent(peek->panel);
+        if (parent_widget == app->content_overlay)
+            gtk_overlay_remove_overlay(GTK_OVERLAY(app->content_overlay), peek->panel);
+        else if (parent_widget != NULL)
+            gtk_widget_unparent(peek->panel);
+    }
+    if (peek->parent != NULL) peek->parent->child = peek->child;
+    if (peek->child != NULL) peek->child->parent = peek->parent;
+    Tab *tab = peek->tab;
+    if (tab != NULL && tab->peek_top == peek) tab->peek_top = peek->parent;
+    if (app->peeks != NULL) g_ptr_array_remove(app->peeks, peek);
+    peek->visible = FALSE;
+    g_free(peek->url);
+    g_free(peek);
+}
+
+static void on_link_peek_view_title(GObject *object, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    Peek *peek = data;
+    if (peek == NULL || peek->title == NULL) return;
+    const char *title = webkit_web_view_get_title(WEBKIT_WEB_VIEW(object));
+    if (title != NULL && title[0] != '\0')
+        gtk_label_set_text(GTK_LABEL(peek->title), title);
+}
+
+static void on_link_peek_view_uri(GObject *object, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    Peek *peek = data;
+    if (peek == NULL) return;
+    const char *uri = webkit_web_view_get_uri(WEBKIT_WEB_VIEW(object));
+    if (uri == NULL || uri[0] == '\0' || g_strcmp0(uri, "about:blank") == 0) return;
+    g_free(peek->url);
+    peek->url = g_strdup(uri);
+    if (peek->url_label != NULL) gtk_label_set_text(GTK_LABEL(peek->url_label), uri);
+}
+
+static void on_link_peek_scrim_pressed(GtkGestureClick *gesture, int n_press, double x, double y,
+                                       gpointer data) {
+    (void)gesture; (void)n_press; (void)x; (void)y;
+    link_peek_dismiss_active(data);
+}
+
+static void on_link_peek_close_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    Peek *peek = data;
+    if (peek == NULL || peek->app == NULL || peek->child != NULL) return;
+    App *app = peek->app;
+    Tab *tab = peek->tab;
+    Peek *parent = peek->parent;
+    link_peek_destroy_entry(app, peek);
+    link_peek_sync_visibility(app);
+    if (parent != NULL && parent->view != NULL) gtk_widget_grab_focus(parent->view);
+    else if (tab != NULL && tab->view != NULL) gtk_widget_grab_focus(tab->view);
+}
+
+static void on_link_peek_keep_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    Peek *peek = data;
+    if (peek == NULL || peek->app == NULL || peek->child != NULL) return;
+    App *app = peek->app;
+    const char *current = peek->view != NULL
+                              ? webkit_web_view_get_uri(WEBKIT_WEB_VIEW(peek->view))
+                              : NULL;
+    const char *source = current != NULL && current[0] != '\0' &&
+                                 g_strcmp0(current, "about:blank") != 0
+                             ? current
+                             : peek->url;
+    char *uri = g_strdup(source);
+    if (uri == NULL || uri[0] == '\0') {
+        g_free(uri);
+        return;
+    }
+    link_peek_destroy_entry(app, peek);
+    link_peek_sync_visibility(app);
+    app_open_tab(app, uri);
+    g_free(uri);
+}
+
+static void link_peek_ensure_scrim(App *app) {
+    if (app == NULL || app->content_overlay == NULL || app->link_peek_scrim != NULL) return;
+    app->link_peek_scrim = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(app->link_peek_scrim, "link-peek-scrim");
+    gtk_widget_set_hexpand(app->link_peek_scrim, TRUE);
+    gtk_widget_set_vexpand(app->link_peek_scrim, TRUE);
+    gtk_widget_set_visible(app->link_peek_scrim, FALSE);
+    GtkGesture *scrim_click = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(scrim_click), GDK_BUTTON_PRIMARY);
+    g_signal_connect(scrim_click, "pressed", G_CALLBACK(on_link_peek_scrim_pressed), app);
+    gtk_widget_add_controller(app->link_peek_scrim, GTK_EVENT_CONTROLLER(scrim_click));
+    gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->link_peek_scrim);
+}
+
+static GtkWidget *on_peek_view_create(WebKitWebView *view, WebKitNavigationAction *action,
+                                      gpointer data) {
+    (void)view;
+    Peek *peek = data;
+    if (peek == NULL || peek->app == NULL) return NULL;
+    WebKitURIRequest *request = webkit_navigation_action_get_request(action);
+    const char *uri = request != NULL ? webkit_uri_request_get_uri(request) : NULL;
+    if (link_peek_uri_ok(uri)) link_peek_open_from_peek(peek->app, peek, uri);
+    return NULL;
+}
+
+// Builds one peek entry: panel with header (title, URL, Keep as Tab, cross)
+// and its own live WebKitWebView, wired for nested peeks and clipped inside
+// the content overlay above the shared scrim. Starts hidden; the caller
+// syncs visibility.
+static Peek *link_peek_create(App *app, Tab *tab, Peek *parent, WebKitWebView *origin,
+                              const char *uri) {
+    if (app == NULL || tab == NULL || app->content_overlay == NULL || !link_peek_uri_ok(uri))
+        return NULL;
+    link_peek_ensure_scrim(app);
+
+    Peek *peek = g_new0(Peek, 1);
+    peek->app = app;
+    peek->tab = tab;
+    peek->parent = parent;
+    peek->origin = origin != NULL ? origin : (WebKitWebView *)tab->view;
+    peek->url = g_strdup(uri);
+    peek->id = ++app->next_peek_id;
+
+    peek->panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(peek->panel, "link-peek-panel");
+    gtk_widget_set_size_request(peek->panel, 760, 560);
+    gtk_widget_set_hexpand(peek->panel, FALSE);
+    gtk_widget_set_vexpand(peek->panel, FALSE);
+    gtk_widget_set_halign(peek->panel, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(peek->panel, GTK_ALIGN_CENTER);
+    gtk_widget_set_margin_start(peek->panel, 24);
+    gtk_widget_set_margin_end(peek->panel, 24);
+    gtk_widget_set_margin_top(peek->panel, 24);
+    gtk_widget_set_margin_bottom(peek->panel, 24);
+    gtk_widget_set_visible(peek->panel, FALSE);
+
+    GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(header, "link-peek-header");
+    GtkWidget *titles = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_hexpand(titles, TRUE);
+    peek->title = gtk_label_new("Peeking…");
+    gtk_widget_add_css_class(peek->title, "link-peek-title");
+    gtk_label_set_ellipsize(GTK_LABEL(peek->title), PANGO_ELLIPSIZE_END);
+    gtk_label_set_xalign(GTK_LABEL(peek->title), 0.0f);
+    peek->url_label = gtk_label_new(uri);
+    gtk_widget_add_css_class(peek->url_label, "link-peek-url");
+    gtk_label_set_ellipsize(GTK_LABEL(peek->url_label), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_xalign(GTK_LABEL(peek->url_label), 0.0f);
+    gtk_box_append(GTK_BOX(titles), peek->title);
+    gtk_box_append(GTK_BOX(titles), peek->url_label);
+    gtk_box_append(GTK_BOX(header), titles);
+
+    peek->keep = gtk_button_new_with_label("Keep as Tab");
+    gtk_widget_add_css_class(peek->keep, "link-peek-button");
+    gtk_widget_set_tooltip_text(peek->keep, "Open the peeked page as a tab");
+    widget_set_accessible_label(peek->keep, "Keep peek as tab");
+    g_signal_connect(peek->keep, "clicked", G_CALLBACK(on_link_peek_keep_clicked), peek);
+    gtk_box_append(GTK_BOX(header), peek->keep);
+
+    peek->close = gtk_button_new_with_label("\xe2\x9c\x95"); // cross
+    gtk_widget_add_css_class(peek->close, "link-peek-close");
+    gtk_widget_set_tooltip_text(peek->close, "Close peek (Esc)");
+    widget_set_accessible_label(peek->close, "Close peek");
+    g_signal_connect(peek->close, "clicked", G_CALLBACK(on_link_peek_close_clicked), peek);
+    gtk_box_append(GTK_BOX(header), peek->close);
+    gtk_box_append(GTK_BOX(peek->panel), header);
+
+    peek->view = webkit_web_view_new();
+    gtk_widget_add_css_class(peek->view, "link-peek-view");
+    gtk_widget_set_vexpand(peek->view, TRUE);
+    gtk_widget_set_hexpand(peek->view, TRUE);
+    g_signal_connect(peek->view, "notify::title", G_CALLBACK(on_link_peek_view_title), peek);
+    g_signal_connect(peek->view, "notify::uri", G_CALLBACK(on_link_peek_view_uri), peek);
+    g_signal_connect(peek->view, "create", G_CALLBACK(on_peek_view_create), peek);
+    WebKitUserContentManager *manager =
+        webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(peek->view));
+    g_signal_connect(manager, "script-message-received::searchpeek",
+                     G_CALLBACK(on_link_peek_peek_message), peek);
+    webkit_user_content_manager_register_script_message_handler(manager, "searchpeek", NULL);
+    char *script_src = build_peek_script(app);
+    if (script_src != NULL) {
+        WebKitUserScript *script = webkit_user_script_new(
+            script_src, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
+        webkit_user_content_manager_add_script(manager, script);
+        webkit_user_script_unref(script);
+        g_free(script_src);
+    }
+    gtk_box_append(GTK_BOX(peek->panel), peek->view);
+    gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), peek->panel);
+
+    if (app->peeks == NULL) app->peeks = g_ptr_array_new();
+    g_ptr_array_add(app->peeks, peek);
+    if (parent != NULL) parent->child = peek;
+    tab->peek_top = peek;
+    webkit_web_view_load_uri(WEBKIT_WEB_VIEW(peek->view), uri);
+    return peek;
+}
+
+// Shows the visible top peek of the active tab and hides (pauses) all
+// other entries: parents covered by a child, and stacks of other tabs.
+static void link_peek_sync_visibility(App *app) {
+    if (app == NULL) return;
+    gboolean any_visible = FALSE;
+    for (guint i = 0; app->peeks != NULL && i < app->peeks->len; i++) {
+        Peek *peek = g_ptr_array_index(app->peeks, i);
+        if (peek == NULL) continue;
+        gboolean should_show =
+            app->active != NULL && peek->tab == app->active && peek->child == NULL;
+        if (should_show) any_visible = TRUE;
+        if (should_show == peek->visible) continue;
+        peek->visible = should_show;
+        if (peek->panel != NULL) gtk_widget_set_visible(peek->panel, should_show);
+        link_peek_set_media_playing(peek, should_show);
+    }
+    if (app->link_peek_scrim != NULL) gtk_widget_set_visible(app->link_peek_scrim, any_visible);
+}
+
+// A modified click in a tab's page opens a fresh stack over that tab. Any
+// stack that tab already had is replaced (Mac: prepareForNewPeek).
+static void link_peek_open_from_tab(App *app, Tab *tab, const char *uri) {
+    if (app == NULL || tab == NULL || !link_peek_uri_ok(uri)) return;
+    link_peek_close_for_tab(app, tab);
+    Peek *peek = link_peek_create(app, tab, NULL, (WebKitWebView *)tab->view, uri);
+    link_peek_sync_visibility(app);
+    if (peek != NULL && peek->visible && peek->view != NULL) gtk_widget_grab_focus(peek->view);
+}
+
+// A modified click inside a peek opens a child peek on top of it.
+static void link_peek_open_from_peek(App *app, Peek *parent, const char *uri) {
+    if (app == NULL || parent == NULL || !link_peek_uri_ok(uri)) return;
+    if (app->peeks == NULL || !g_ptr_array_find(app->peeks, parent, NULL)) return;
+    Tab *tab = parent->tab;
+    if (tab == NULL) return;
+    Peek *top = tab->peek_top != NULL ? tab->peek_top : parent;
+    Peek *peek = link_peek_create(app, tab, top, (WebKitWebView *)parent->view, uri);
+    link_peek_sync_visibility(app);
+    if (peek != NULL && peek->visible && peek->view != NULL) gtk_widget_grab_focus(peek->view);
+}
+
+// Escape, click-outside and the cross: pops only the innermost peek of the
+// active tab and reveals its parent; with none left the page is back as it
+// was.
+static gboolean link_peek_dismiss_active(App *app) {
+    if (app == NULL || app->active == NULL) return FALSE;
+    Tab *tab = app->active;
+    Peek *top = tab->peek_top;
+    if (top == NULL) return FALSE;
+    Peek *parent = top->parent;
+    link_peek_destroy_entry(app, top);
+    link_peek_sync_visibility(app);
+    if (parent != NULL && parent->view != NULL) gtk_widget_grab_focus(parent->view);
+    else if (tab->view != NULL) gtk_widget_grab_focus(tab->view);
+    return TRUE;
+}
+
+// The whole stack of a tab goes (its originating tab closed, or a new peek
+// stack replaces it). Destroys every panel and WebKitWebView of the stack.
+static void link_peek_close_for_tab(App *app, Tab *tab) {
+    if (app == NULL || tab == NULL) return;
+    if (app->peeks != NULL) {
+        for (guint i = app->peeks->len; i > 0; i--) {
+            Peek *peek = g_ptr_array_index(app->peeks, i - 1);
+            if (peek != NULL && peek->tab == tab) link_peek_destroy_entry(app, peek);
+        }
+    }
+    tab->peek_top = NULL;
+    link_peek_sync_visibility(app);
+}
+
+static void on_link_peek_tab_message(WebKitUserContentManager *manager, JSCValue *value,
+                                     gpointer data) {
+    (void)manager;
+    Tab *tab = data;
+    if (tab == NULL || tab->app == NULL || value == NULL || !jsc_value_is_string(value)) return;
+    char *uri = jsc_value_to_string(value);
+    if (uri != NULL) {
+        link_peek_open_from_tab(tab->app, tab, uri);
+        g_free(uri);
+    }
+}
+
+static void on_link_peek_peek_message(WebKitUserContentManager *manager, JSCValue *value,
+                                      gpointer data) {
+    (void)manager;
+    Peek *peek = data;
+    if (peek == NULL || peek->app == NULL || value == NULL || !jsc_value_is_string(value)) return;
+    char *uri = jsc_value_to_string(value);
+    if (uri != NULL) {
+        link_peek_open_from_peek(peek->app, peek, uri);
+        g_free(uri);
+    }
 }
 
 static Tab *app_open_tab_in(App *app, Space *space, const char *uri, gboolean lazy, const char *title) {
@@ -2335,6 +2823,9 @@ static void tab_setup_view(App *app, Tab *tab, gboolean is_private, WebKitNetwor
     g_signal_connect(manager, "script-message-received::searchpointerlock",
                      G_CALLBACK(on_pointerlock_message), tab);
     webkit_user_content_manager_register_script_message_handler(manager, "searchpointerlock", NULL);
+    g_signal_connect(manager, "script-message-received::searchpeek",
+                     G_CALLBACK(on_link_peek_tab_message), tab);
+    webkit_user_content_manager_register_script_message_handler(manager, "searchpeek", NULL);
     GtkEventController *wheel = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
     gtk_event_controller_set_propagation_phase(wheel, GTK_PHASE_CAPTURE);
     g_signal_connect(wheel, "scroll", G_CALLBACK(on_view_wheel_scroll), tab);
@@ -8778,6 +9269,9 @@ static void shortcuts_apply_accels(App *app) {
 // What is held while hovering a link to peek, in the order the drop-down
 // lists them.
 static const PeekModifier peek_choices[] = {PEEK_SHIFT, PEEK_ALT, PEEK_CTRL, PEEK_SUPER, PEEK_NONE};
+// The click that opens the Peek panel, in the order the drop-down lists them.
+static const PeekClick peek_click_choices[] = {PEEK_CLICK_OFF, PEEK_CLICK_SHIFT, PEEK_CLICK_CTRL,
+                                               PEEK_CLICK_ALT, PEEK_CLICK_MIDDLE};
 
 typedef struct {
     const ShortcutSpec *spec;
@@ -8801,6 +9295,9 @@ typedef struct {
     gboolean switching; // set while selecting a page programmatically
     GtkWidget *space_drop;
     GtkWidget *peek_drop;
+    GtkWidget *peek_click_drop;
+    GtkWidget *peek_alt_shift_check;
+    GtkWidget *peek_alt_ctrl_check;
     GtkWidget *sites_box; // rows in Settings › Site permissions
     GArray *rows; // ShortcutRow
     gboolean updating; // set while refresh() fills the widgets back in
@@ -8886,6 +9383,35 @@ static void on_peek_changed(GObject *drop, GParamSpec *spec, gpointer data) {
     apply_peek_modifier(ui->app);
 }
 
+static void on_peek_click_changed(GObject *drop, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    SettingsUi *ui = data;
+    if (ui->updating) return;
+    guint index = gtk_drop_down_get_selected(GTK_DROP_DOWN(drop));
+    if (index >= G_N_ELEMENTS(peek_click_choices)) return;
+    shortcuts_set_peek_click(ui->app->shortcuts, peek_click_choices[index]);
+    shortcuts_save(ui->app->shortcuts);
+    apply_peek_modifier(ui->app);
+}
+
+static void on_peek_alt_shift_toggled(GtkCheckButton *button, gpointer data) {
+    SettingsUi *ui = data;
+    if (ui->updating) return;
+    shortcuts_set_peek_alt_shift(ui->app->shortcuts,
+                                 gtk_check_button_get_active(button));
+    shortcuts_save(ui->app->shortcuts);
+    apply_peek_modifier(ui->app);
+}
+
+static void on_peek_alt_ctrl_toggled(GtkCheckButton *button, gpointer data) {
+    SettingsUi *ui = data;
+    if (ui->updating) return;
+    shortcuts_set_peek_alt_ctrl(ui->app->shortcuts,
+                                gtk_check_button_get_active(button));
+    shortcuts_save(ui->app->shortcuts);
+    apply_peek_modifier(ui->app);
+}
+
 static void on_shortcuts_reset_all(GtkButton *button, gpointer data) {
     (void)button;
     SettingsUi *ui = data;
@@ -8939,6 +9465,21 @@ static void settings_ui_refresh(SettingsUi *ui) {
             }
         }
     }
+    if (ui->peek_click_drop != NULL) {
+        PeekClick click = shortcuts_peek_click(ui->app->shortcuts);
+        for (guint i = 0; i < G_N_ELEMENTS(peek_click_choices); i++) {
+            if (peek_click_choices[i] == click) {
+                gtk_drop_down_set_selected(GTK_DROP_DOWN(ui->peek_click_drop), i);
+                break;
+            }
+        }
+    }
+    if (ui->peek_alt_shift_check != NULL)
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(ui->peek_alt_shift_check),
+                                    shortcuts_peek_alt_shift(ui->app->shortcuts));
+    if (ui->peek_alt_ctrl_check != NULL)
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(ui->peek_alt_ctrl_check),
+                                    shortcuts_peek_alt_ctrl(ui->app->shortcuts));
     ui->updating = FALSE;
 }
 
@@ -11090,6 +11631,42 @@ static GtkWidget *build_keyboard_page(SettingsUi *ui) {
     gtk_box_append(GTK_BOX(box),
                    settings_label_row("Link peek modifier", "Hold it over a link to see where it goes.", peek_drop));
 
+    static const char *peek_click_names[] = {"Off", "Shift-click", "Ctrl-click", "Alt-click",
+                                             "Middle-click", NULL};
+    GtkWidget *peek_click_drop = gtk_drop_down_new_from_strings(peek_click_names);
+    PeekClick peek_click = shortcuts_peek_click(app->shortcuts);
+    for (guint i = 0; i < G_N_ELEMENTS(peek_click_choices); i++) {
+        if (peek_click_choices[i] == peek_click)
+            gtk_drop_down_set_selected(GTK_DROP_DOWN(peek_click_drop), i);
+    }
+    g_signal_connect(peek_click_drop, "notify::selected",
+                     G_CALLBACK(on_peek_click_changed), ui);
+    ui->peek_click_drop = peek_click_drop;
+    GtkWidget *peek_click_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_box_append(GTK_BOX(peek_click_box), peek_click_drop);
+    GtkWidget *peek_combo_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    GtkWidget *alt_shift_check = gtk_check_button_new_with_label("Alt+Shift-click");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(alt_shift_check),
+                                shortcuts_peek_alt_shift(app->shortcuts));
+    g_signal_connect(alt_shift_check, "toggled", G_CALLBACK(on_peek_alt_shift_toggled), ui);
+    ui->peek_alt_shift_check = alt_shift_check;
+    GtkWidget *alt_ctrl_check = gtk_check_button_new_with_label("Alt+Ctrl-click");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(alt_ctrl_check),
+                                shortcuts_peek_alt_ctrl(app->shortcuts));
+    g_signal_connect(alt_ctrl_check, "toggled", G_CALLBACK(on_peek_alt_ctrl_toggled), ui);
+    ui->peek_alt_ctrl_check = alt_ctrl_check;
+    gtk_box_append(GTK_BOX(peek_combo_row), alt_shift_check);
+    gtk_box_append(GTK_BOX(peek_combo_row), alt_ctrl_check);
+    gtk_box_append(GTK_BOX(peek_click_box), peek_combo_row);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Peek at a link",
+                                      "Click a link with this modifier (or middle-click) to open its page "
+                                      "in a panel over the one you are reading. Alt+Shift-click and "
+                                      "Alt+Ctrl-click can be enabled as additional ways to peek. Escape, "
+                                      "a click beside the panel or its cross closes it; Keep as Tab "
+                                      "keeps it.",
+                                      peek_click_box));
+
     gtk_box_append(GTK_BOX(box), settings_label_row(
         "Shortcuts",
         "Click a shortcut to record a new one. Reset puts its default key back. "
@@ -11985,10 +12562,12 @@ static GtkWidget *build_passwords_page(SettingsUi *ui) {
     gtk_widget_add_css_class(info, "password-info");
     gtk_box_append(GTK_BOX(info), settings_label_row(
         "Passkeys (WebAuthn)",
-        "Not available on Linux. WebKitGTK 2.54.5 is built without WebAuthn "
-        "(ENABLE_WEB_AUTHN is off for the GTK port and there is no GTK passkey or "
-        "platform-authenticator API), so sites cannot create or use passkeys here. "
-        "Passkeys from iCloud Keychain and one-time codes from Messages are macOS-only.",
+        "Not available on Linux: WebKitGTK 2.54.5 (stable) is built without WebAuthn "
+        "(ENABLE_WEB_AUTHN is off for the GTK port) and the 2.55 development series "
+        "has no public GTK/GLib WebAuthn API yet and rejects every passkey request. "
+        "Sites cannot create or use passkeys here — sign in with your password or "
+        "a clipboard one-time code. Passkeys from iCloud Keychain and one-time "
+        "codes from Messages are macOS-only.",
         NULL));
     gtk_box_append(GTK_BOX(info), settings_label_row(
         "Verification codes",
@@ -21232,6 +21811,7 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
                 close_switcher(app);
                 return TRUE;
             }
+            if (link_peek_dismiss_active(app)) return TRUE;
             if (find_open(app)) {
                 close_find(app);
                 return TRUE;
@@ -21641,6 +22221,7 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     app->spaces = g_ptr_array_new();
     app->pins = g_ptr_array_new();
     app->closed = g_ptr_array_new();
+    app->peeks = g_ptr_array_new();
     app->downloads = g_ptr_array_new_with_free_func(download_item_free);
     app->switch_tabs = g_ptr_array_new();
     app->panel_mode = PANEL_NONE;
