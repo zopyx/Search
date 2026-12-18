@@ -6,6 +6,10 @@
 #   make -C linux && ./tests/ui_security_xvfb.sh
 set -euo pipefail
 
+# The assertions below match the English UI; pin the language so a
+# German desktop locale does not switch the window to German.
+export SEARCH_LANG=en
+
 LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 XDO="${XDO:-/tmp/xdo/usr/bin/xdotool}"
 if [ ! -x "$XDO" ]; then

@@ -10,6 +10,10 @@
 # convert, python3 and (for text checks) tesseract.
 set -euo pipefail
 
+# The assertions below match the English UI; pin the language so a
+# German desktop locale does not switch the window to German.
+export SEARCH_LANG=en
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LINUX="$(cd "$HERE/.." && pwd)"
 DISPLAY_NAME="${UI_DISPLAY:-:68}"

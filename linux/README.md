@@ -77,16 +77,34 @@ so the frame is rebuilt in GTK.
   popovers; icon-only buttons and tab rows carry accessible labels through
   `gtk_accessible_update_property()` (GTK 4 `GtkAccessible`) and tooltips, and
   settings rows label their controls from the heading/hint.
-- **Internationalisation scaffolding**: the UI strings in `src/main.c` and
-  `src/settings_index.c` are still written in English (an audit is noted in
-  `src/i18n.h`), but `src/i18n.c` provides a small gettext-like `i18n_tr()`
-  wrapper with a built-in English/German catalogue for the Settings frame and
-  the Accessibility page. `main()` selects the language from `SEARCH_LANG`
-  (`en`, `de`; the default is English; the desktop locale is deliberately not
-  followed yet because the rest of the UI is still English) and unknown or
-  unsupported values fall back to English. All string handling uses GLib UTF-8
+- **Internationalisation / German UI**: the UI strings are written in English
+  in the sources; `src/i18n.c` holds a gettext-like `i18n_tr()` wrapper with a
+  built-in English/German catalogue (811 entries: every menu label and section
+  title, Settings page titles/descriptions, settings rows and hints, dialogs,
+  buttons, tooltips, placeholders and file-filter names, plus the option
+  labels of the dropdowns). `src/i18n_gtk.h`, included by `src/main.c` after
+  the GTK headers, sends widget text (`gtk_label_new`,
+  `gtk_button_new_with_label`, `gtk_window_set_title`,
+  `gtk_widget_set_tooltip_text`, placeholders, filter names, dropdown strings)
+  through `i18n_tr()`, and `src/menu.c` translates its table when it builds
+  the GMenu, so the whole menu structure is German. Strings without a
+  catalogue entry stay English. `main()` picks the language from `SEARCH_LANG`
+  when set (`en`, `de`; an unsupported value means English); otherwise the
+  desktop locale decides in the usual order (`LC_ALL`, `LC_MESSAGES`,
+  `LANGUAGE`, `LANG`): `de*` selects German, every other locale (including
+  `C`/`POSIX`) keeps English. The Settings search matches both the English and
+  the German text (`g_utf8_strdown` for umlauts). UI tests pin
+  `SEARCH_LANG=en` because their assertions use the English strings. Not
+  translated yet: the static HTML pages (`search://about`, the History/
+  Bookmarks/Downloads pages rendered by `src/internal.c`), the network error
+  page (`src/neterror.c`) and formatted status messages built with
+  `g_strdup_printf`/`g_string_append_printf`; the welcome and What's New
+  panels are GTK dialogs and are German. All string handling uses GLib UTF-8
   APIs (`g_utf8_*`), so splitting, truncation and display never cut a multibyte
-  character.
+  character. Guard tests: `tests/test_i18n.c` (catalogue, locale fallback,
+  German GMenu and menu bar) and `tests/test_i18n_coverage.py` (every
+  user-visible literal in `src/main.c`, `src/menu.c` and
+  `src/settings_index.c` has a catalogue entry).
 - **What's playing**: a small panel at the foot of the sidebar lists tabs
   whose page has an `<audio>`/`<video>` element (or media session metadata).
   An injected page script reports title, playing and muted state to the GTK

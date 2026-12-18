@@ -59,6 +59,10 @@
 #include <stdio.h>
 #include <string.h>
 
+// Widget text (labels, buttons, titles, tooltips, placeholders) goes through
+// i18n_tr() via these macros; included after the GTK headers on purpose.
+#include "i18n_gtk.h"
+
 #define SIDEBAR_WIDTH 186
 #define SIDEBAR_ICONS_WIDTH 52
 #define SUGGESTIONS 8

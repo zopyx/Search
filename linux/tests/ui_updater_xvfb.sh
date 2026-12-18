@@ -8,6 +8,10 @@
 #   make -C linux && ./tests/ui_updater_xvfb.sh
 set -euo pipefail
 
+# The assertions below match the English UI; pin the language so a
+# German desktop locale does not switch the window to German.
+export SEARCH_LANG=en
+
 LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_VERSION="$(sed -n 's/^#define SEARCH_LINUX_VERSION "\([^"]*\)"/\1/p' "$LINUX_DIR/src/updater.h")"
 [ -n "$APP_VERSION" ] || { echo "cannot read SEARCH_LINUX_VERSION" >&2; exit 1; }

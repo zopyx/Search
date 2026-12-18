@@ -84,7 +84,7 @@ all: search.bin
 search.bin: $(OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $(OBJS) $(LIBS)
 
-$(BUILD)/%.o: src/%.c src/address.h src/omnibox.h src/taboffers.h src/history.h src/atrest.h src/settings.h src/settings_index.h src/settings_transfer.h src/bookmarks.h src/session.h src/tabstate.h src/profiles.h src/spaces_export.h src/hides.h src/importer.h src/migration.h src/devmode.h src/secrets.h src/autofill.h src/autofill_secrets.h src/password_tools.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h src/sites.h src/filters.h src/adblock.h src/suggest.h src/translate.h src/ai.h src/ai_secrets.h src/reading.h src/markdown.h src/archive.h src/textfile.h src/docview.h src/extensions.h src/pip.h src/updater.h src/http_auth.h src/neterror.h src/desktop.h src/titles.h src/i18n.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/address.h src/omnibox.h src/taboffers.h src/history.h src/atrest.h src/settings.h src/settings_index.h src/settings_transfer.h src/bookmarks.h src/session.h src/tabstate.h src/profiles.h src/spaces_export.h src/hides.h src/importer.h src/migration.h src/devmode.h src/secrets.h src/autofill.h src/autofill_secrets.h src/password_tools.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h src/sites.h src/filters.h src/adblock.h src/suggest.h src/translate.h src/ai.h src/ai_secrets.h src/reading.h src/markdown.h src/archive.h src/textfile.h src/docview.h src/extensions.h src/pip.h src/updater.h src/http_auth.h src/neterror.h src/desktop.h src/titles.h src/i18n.h src/i18n_gtk.h | $(BUILD)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 
 $(RESOURCES): $(wildcard data/*) | $(BUILD)
@@ -113,11 +113,11 @@ $(BUILD)/test_atrest: tests/test_atrest.c src/atrest.c src/atrest.h | $(BUILD)
 $(BUILD)/test_settings: tests/test_settings.c src/settings.c src/settings.h src/translate.h src/ai.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_settings.c src/settings.c src/translate.c -lglib-2.0 -lgio-2.0
 
-$(BUILD)/test_settings_index: tests/test_settings_index.c src/settings_index.c src/settings_index.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_settings_index.c src/settings_index.c -lglib-2.0
+$(BUILD)/test_settings_index: tests/test_settings_index.c src/settings_index.c src/settings_index.h src/i18n.c src/i18n.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_settings_index.c src/settings_index.c src/i18n.c -lglib-2.0
 
-$(BUILD)/test_settings_transfer: tests/test_settings_transfer.c src/settings_transfer.c src/settings_transfer.h src/settings.c src/settings.h src/shortcuts.c src/shortcuts.h src/menu.c src/menu.h src/translate.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_settings_transfer.c src/settings_transfer.c src/settings.c src/translate.c src/shortcuts.c src/menu.c -lglib-2.0 -lgio-2.0 -lgobject-2.0
+$(BUILD)/test_settings_transfer: tests/test_settings_transfer.c src/settings_transfer.c src/settings_transfer.h src/settings.c src/settings.h src/shortcuts.c src/shortcuts.h src/menu.c src/menu.h src/i18n.c src/i18n.h src/translate.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_settings_transfer.c src/settings_transfer.c src/settings.c src/translate.c src/shortcuts.c src/menu.c src/i18n.c -lglib-2.0 -lgio-2.0 -lgobject-2.0
 
 $(BUILD)/test_translate: tests/test_translate.c src/translate.c src/translate.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_translate.c src/translate.c -lglib-2.0
@@ -173,11 +173,11 @@ $(BUILD)/test_zoom: tests/test_zoom.c src/zoom.c src/zoom.h | $(BUILD)
 $(BUILD)/test_downloads: tests/test_downloads.c src/downloads.c src/downloads.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_downloads.c src/downloads.c -lglib-2.0
 
-$(BUILD)/test_menu: tests/test_menu.c src/menu.c src/menu.h src/shortcuts.c src/shortcuts.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_menu.c src/menu.c src/shortcuts.c -lglib-2.0 -lgio-2.0 -lgobject-2.0
+$(BUILD)/test_menu: tests/test_menu.c src/menu.c src/menu.h src/shortcuts.c src/shortcuts.h src/i18n.c src/i18n.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_menu.c src/menu.c src/shortcuts.c src/i18n.c -lglib-2.0 -lgio-2.0 -lgobject-2.0
 
-$(BUILD)/test_shortcuts: tests/test_shortcuts.c src/shortcuts.c src/shortcuts.h src/menu.c src/menu.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_shortcuts.c src/shortcuts.c src/menu.c -lglib-2.0 -lgio-2.0 -lgobject-2.0
+$(BUILD)/test_shortcuts: tests/test_shortcuts.c src/shortcuts.c src/shortcuts.h src/menu.c src/menu.h src/i18n.c src/i18n.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_shortcuts.c src/shortcuts.c src/menu.c src/i18n.c -lglib-2.0 -lgio-2.0 -lgobject-2.0
 
 $(BUILD)/test_filters: tests/test_filters.c src/filters.c src/filters.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_filters.c src/filters.c -lglib-2.0
@@ -227,8 +227,8 @@ $(BUILD)/test_desktop: tests/test_desktop.c src/desktop.c src/desktop.h | $(BUIL
 $(BUILD)/test_titles: tests/test_titles.c src/titles.c src/titles.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_titles.c src/titles.c -lglib-2.0
 
-$(BUILD)/test_i18n: tests/test_i18n.c src/i18n.c src/i18n.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_i18n.c src/i18n.c -lglib-2.0
+$(BUILD)/test_i18n: tests/test_i18n.c src/i18n.c src/i18n.h src/menu.c src/menu.h src/settings_index.c src/settings_index.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_i18n.c src/i18n.c src/menu.c src/settings_index.c $(GLIB_LIBS)
 
 test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)/test_atrest $(BUILD)/test_settings $(BUILD)/test_settings_index $(BUILD)/test_settings_transfer $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_tabsleep $(BUILD)/test_taboffers $(BUILD)/test_profiles $(BUILD)/test_spaces_export $(BUILD)/test_hides $(BUILD)/test_sites $(BUILD)/test_importer $(BUILD)/test_migration $(BUILD)/test_password_tools $(BUILD)/test_autofill $(BUILD)/test_devmode $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_downloads $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_filters $(BUILD)/test_adblock $(BUILD)/test_updater $(BUILD)/test_suggest $(BUILD)/test_translate $(BUILD)/test_ai $(BUILD)/test_privacy $(BUILD)/test_reading $(BUILD)/test_markdown $(BUILD)/test_textfile $(BUILD)/test_archive $(BUILD)/test_docview $(BUILD)/test_extensions $(BUILD)/test_pip $(BUILD)/test_http_auth $(BUILD)/test_neterror $(BUILD)/test_desktop $(BUILD)/test_titles $(BUILD)/test_i18n
 	$(BUILD)/test_address
@@ -276,6 +276,7 @@ test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)
 	$(BUILD)/test_desktop
 	$(BUILD)/test_titles
 	$(BUILD)/test_i18n
+	python3 tests/test_i18n_coverage.py
 	node tests/test_pip_js.js
 	$(BUILD)/test_pip
 	$(BUILD)/test_extensions

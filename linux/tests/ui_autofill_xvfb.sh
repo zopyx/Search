@@ -10,6 +10,10 @@
 # secret-tool (optional keyring checks), ImageMagick and tesseract (optional).
 set -euo pipefail
 
+# The assertions below match the English UI; pin the language so a
+# German desktop locale does not switch the window to German.
+export SEARCH_LANG=en
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LINUX_DIR="$(cd "$HERE/.." && pwd)"
 XDO="${XDO:-/tmp/xdo/usr/bin/xdotool}"

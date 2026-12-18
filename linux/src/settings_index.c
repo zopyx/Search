@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "i18n.h"
+
 // Page descriptions live here so the sidebar, the page headers and the search
 // results all say the same thing.
 static const SettingsPageInfo pages[] = {
@@ -361,11 +363,17 @@ static gboolean entry_matches_tokens(const SettingsEntry *entry, char **tokens) 
     if (tokens == NULL) return TRUE;
     const SettingsPageInfo *page = settings_index_page(entry->page);
     GString *hay = g_string_new(NULL);
-    g_string_append_printf(hay, "%s %s %s %s", entry->title ? entry->title : "",
+    // English text plus the German catalogue text, so searching finds an entry
+    // under either language ("theme" and "Design", "sidebar" and "Seitenleiste").
+    g_string_append_printf(hay, "%s %s %s %s %s %s %s %s", entry->title ? entry->title : "",
                            entry->description ? entry->description : "",
                            entry->keywords ? entry->keywords : "",
-                           page && page->title ? page->title : "");
-    char *lower = g_ascii_strdown(hay->str, -1);
+                           page && page->title ? page->title : "",
+                           i18n_tr(entry->title ? entry->title : ""),
+                           i18n_tr(entry->description ? entry->description : ""),
+                           page && page->title ? i18n_tr(page->title) : "",
+                           page && page->description ? i18n_tr(page->description) : "");
+    char *lower = g_utf8_strdown(hay->str, -1);
     g_string_free(hay, TRUE);
     gboolean ok = TRUE;
     for (gsize i = 0; tokens != NULL && tokens[i] != NULL; i++) {
@@ -380,7 +388,8 @@ static gboolean entry_matches_tokens(const SettingsEntry *entry, char **tokens) 
 
 static char **query_tokens(const char *query) {
     if (query == NULL) return NULL;
-    char *lower = g_ascii_strdown(query, -1);
+    // g_utf8_strdown, not g_ascii_strdown: "Änderungen" must match "änderungen".
+    char *lower = g_utf8_strdown(query, -1);
     char **split = g_strsplit_set(lower, " \t\r\n", -1);
     GPtrArray *tokens = g_ptr_array_new_with_free_func(g_free);
     for (gsize i = 0; split != NULL && split[i] != NULL; i++) {

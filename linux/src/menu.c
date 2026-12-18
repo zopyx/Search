@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "i18n.h"
+
 static const MenuItem menu_table[] = {
     // ── File ────────────────────────────────────────────────────────────
     { MENU_FILE, "new-tab", "New Tab", "<Control>t", MENU_ITEM_ACTION, NULL },
@@ -180,14 +182,14 @@ const MenuItem *menu_item_find(const char *action) {
 
 const char *menu_section_title(MenuSection section) {
     switch (section) {
-    case MENU_FILE: return "File";
-    case MENU_EDIT: return "Edit";
-    case MENU_VIEW: return "View";
-    case MENU_TABS: return "Tabs";
-    case MENU_BOOKMARKS: return "Bookmarks";
-    case MENU_HISTORY: return "History";
-    case MENU_WINDOW: return "Window";
-    case MENU_HELP: return "Help";
+    case MENU_FILE: return i18n_tr("File");
+    case MENU_EDIT: return i18n_tr("Edit");
+    case MENU_VIEW: return i18n_tr("View");
+    case MENU_TABS: return i18n_tr("Tabs");
+    case MENU_BOOKMARKS: return i18n_tr("Bookmarks");
+    case MENU_HISTORY: return i18n_tr("History");
+    case MENU_WINDOW: return i18n_tr("Window");
+    case MENU_HELP: return i18n_tr("Help");
     default: return NULL;
     }
 }
@@ -332,7 +334,7 @@ static void build_into(GMenu *menu, MenuSection section) {
                     const MenuItem *sitem = &sitems[j];
                     if (sitem->section != sub || sitem->action == NULL) continue;
                     char *detailed = g_strdup_printf("win.%s", sitem->action);
-                    GMenuItem *mi = g_menu_item_new(sitem->label, NULL);
+                    GMenuItem *mi = g_menu_item_new(i18n_tr(sitem->label), NULL);
                     if (sitem->kind == MENU_ITEM_RADIO)
                         g_menu_item_set_action_and_target_value(
                             mi, detailed, g_variant_new_string(sitem->target ? sitem->target : ""));
@@ -342,7 +344,7 @@ static void build_into(GMenu *menu, MenuSection section) {
                     g_object_unref(mi);
                     g_free(detailed);
                 }
-                g_menu_append_submenu(chunk, item->label, G_MENU_MODEL(submenu));
+                g_menu_append_submenu(chunk, i18n_tr(item->label), G_MENU_MODEL(submenu));
                 g_object_unref(submenu);
             }
             continue;
@@ -352,13 +354,13 @@ static void build_into(GMenu *menu, MenuSection section) {
         char *detailed = g_strdup_printf("win.%s", item->action);
         GMenuItem *menu_item = NULL;
         if (item->kind == MENU_ITEM_CHECK) {
-            menu_item = g_menu_item_new(item->label, detailed);
+            menu_item = g_menu_item_new(i18n_tr(item->label), detailed);
         } else if (item->kind == MENU_ITEM_RADIO) {
-            menu_item = g_menu_item_new(item->label, NULL);
+            menu_item = g_menu_item_new(i18n_tr(item->label), NULL);
             g_menu_item_set_action_and_target_value(menu_item, detailed,
                                                    g_variant_new_string(item->target ? item->target : ""));
         } else {
-            menu_item = g_menu_item_new(item->label, detailed);
+            menu_item = g_menu_item_new(i18n_tr(item->label), detailed);
         }
         g_menu_append_item(chunk, menu_item);
         g_object_unref(menu_item);
@@ -391,7 +393,7 @@ GMenuModel *menu_build_bar_model(void) {
                 const MenuItem *item = &items[j];
                 if (item->section != MENU_TOP || item->action == NULL) continue;
                 char *detailed = g_strdup_printf("win.%s", item->action);
-                g_menu_append(top, item->label, detailed);
+                g_menu_append(top, i18n_tr(item->label), detailed);
                 g_free(detailed);
             }
             g_menu_append_section(sub, NULL, G_MENU_MODEL(top));
@@ -419,7 +421,7 @@ GMenuModel *menu_build_model(void) {
         const MenuItem *item = &items[i];
         if (item->section != MENU_TOP || item->action == NULL) continue;
         char *detailed = g_strdup_printf("win.%s", item->action);
-        g_menu_append(top, item->label, detailed);
+        g_menu_append(top, i18n_tr(item->label), detailed);
         g_free(detailed);
     }
     g_menu_append_section(root, NULL, G_MENU_MODEL(top));

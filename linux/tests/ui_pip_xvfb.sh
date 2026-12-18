@@ -8,6 +8,10 @@
 # gdbus (in a private dbus-run-session for MPRIS).
 set -euo pipefail
 
+# The assertions below match the English UI; pin the language so a
+# German desktop locale does not switch the window to German.
+export SEARCH_LANG=en
+
 # Run inside a private session bus so org.mpris.MediaPlayer2.search can be
 # queried without touching the desktop session.
 if [ "${PIP_TEST_INNER:-0}" != "1" ] && command -v dbus-run-session >/dev/null 2>&1; then

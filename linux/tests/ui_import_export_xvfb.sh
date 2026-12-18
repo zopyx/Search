@@ -7,6 +7,10 @@
 # Set EVIDENCE_DIR=... to keep screenshots and the app log.
 set -euo pipefail
 
+# The assertions below match the English UI; pin the language so a
+# German desktop locale does not switch the window to German.
+export SEARCH_LANG=en
+
 LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FIXTURES="$LINUX_DIR/tests/fixtures"
 DISPLAY_NAME="${UI_DISPLAY:-:58}"
