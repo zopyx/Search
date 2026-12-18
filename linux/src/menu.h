@@ -31,6 +31,7 @@ typedef enum {
     MENU_EXPORT,      // File › Export
     MENU_GOTO_TAB,    // Tabs › Go to Tab
     MENU_GOTO_SPACE,  // Tabs › Go to Space
+    MENU_SIDE_PANEL,  // View › Side Panel
 } MenuSection;
 
 typedef struct {

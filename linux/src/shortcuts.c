@@ -371,6 +371,7 @@ const char *shortcuts_section_title(MenuSection section) {
     if (title != NULL) return title;
     if (section == MENU_GOTO_TAB) return "Tabs · Go to Tab";
     if (section == MENU_GOTO_SPACE) return "Tabs · Go to Space";
+    if (section == MENU_SIDE_PANEL) return "View · Side Panel";
     if (section == MENU_TOP) return "Application";
     return "Other";
 }

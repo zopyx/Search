@@ -894,7 +894,7 @@ Tests/side_hover.py	python	1		macos-only	SwiftUI/AppKit sidebar hover-cost probe
 Tests/side_panel.py	python	1		pending	chrome.sidePanel API/placement not implemented in Linux extension engine
 Tests/site_card_anchor.py	python	1		pending	Site card exists; anchoring to tab/address field untested
 Tests/site_card_click.py	python	1		pending	clicking active tab edits address only setting missing in Linux port
-Tests/site_panel.py	python	1		pending	Websites in side panel not ported to Linux
+Tests/site_panel.py	python	1	linux/tests/ui_site_panel_xvfb.sh	ported	Website side panel (View › Side Panel, Ctrl+Shift+E) with extension content scripts (page scripts) in the panel; same-site toggle; private tabs fall back to a tab
 Tests/site_search.py	python	1		pending	@keyword site search covered (test_omnibox.c, ui_omnibox_xvfb.sh); OpenSearch discovery/site-search from field not implemented/tested
 Tests/site_search_ports.py	python	1		pending	keyword search covered by test_omnibox.c; per-port past-search shortcuts not covered
 Tests/site_search_suggestions.py	python	1		pending	site search suggestions under a site (Tab) not implemented/tested in Linux

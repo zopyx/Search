@@ -339,6 +339,23 @@ so the frame is rebuilt in GTK.
   the endpoint template (`{lang}`, `{q}`) is on Settings › Advanced. Private
   tabs can translate too without using the shared cache or changing remembered
   settings.
+- **Website side panel** (View › **Side Panel**, also **Open Current Page in
+  Side Panel** on `Ctrl+Shift+E`): shows a website beside the page, Claude,
+  ChatGPT, Gemini or Perplexity from the submenu or the current page in a
+  right-hand panel with its title, address, **Open in Tab** and close (`×`);
+  Escape closes it too. Opening the same site again closes it, another site
+  replaces the page, and a private tab gets no panel (the page opens as a tab
+  instead). The panel carries the same extension **page scripts** (content
+  CSS/JS) and `chrome.*` shim as a tab: every enabled extension whose
+  `content_scripts` match the panel's URL is injected into the panel view as
+  well, so a rule such as `p:not([lang='en']) { display: none; }` hides
+  non-English text in the panel just as it does on the left (issue #5).
+  `tests/ui_site_panel_xvfb.sh` checks a tab and the panel with an unpacked
+  extension, a local page and `Ctrl+Shift+E`, including the same-site toggle.
+  Limits: the panel shares the ordinary session (no per-space store), has no
+  own navigation buttons or back/forward keys, grants no camera/microphone/
+  screen capture, and the extension `chrome.sidePanel` API/manifest
+  `side_panel` pages remain unsupported (see "Extensions").
 - **AI: ask about a page, summarize it, draft from it** (Settings › AI; off
   by default, local-first and opt-in). The settings page has the enable
   switch, an OpenAI-compatible endpoint (base URL; default
@@ -863,6 +880,9 @@ loader instead and says so in Settings › Extensions.
   bookmarks, history, downloads, notifications, cookies, tabs create/update/
   remove, windows, sessions, commands/shortcuts, context menus, side panel,
   offscreen, fonts, speech, OAuth, `declarativeContent`, `userScripts`.
+  (`chrome.sidePanel` extension pages are not supported; the website side
+  panel under View › Side Panel is a separate feature and does run extension
+  content scripts in its page.)
   Unknown methods return a clear "not supported by this loader" rejection.
 - Content scripts run in the page's JavaScript world (not isolated worlds), so
   page scripts can see/overwrite the shim and DOM globals; the shim is not a
@@ -1244,6 +1264,7 @@ make               # ./search.bin, started by ./search
   ./tests/ui_documents_xvfb.sh   # optional Xvfb UI test (Markdown/text/archive/remote/PDF, display :62)
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
 ./tests/ui_ai_xvfb.sh          # optional Xvfb UI test (AI panel + Settings › AI, mock endpoint, display :60)
+./tests/ui_site_panel_xvfb.sh  # website side panel with extension page scripts (display :82)
 ./tests/ui_sidebar_xvfb.sh     # sidebar/tabs layout UI test (display :66)
 ./tests/ui_themes_xvfb.sh      # optional Xvfb UI test (new-tab backgrounds/darken, display :65)
 ./tests/ui_pip_xvfb.sh         # Picture-in-Picture, MPRIS and video fullscreen UI test (display :61)
@@ -1325,6 +1346,15 @@ and the Settings › AI page. Set `EVIDENCE_DIR=…` to keep screenshots and log
 `tests/test_ai_http.py` and `tests/test_search_mcp.py` run the mock HTTP
 endpoint under `make test` for the streaming client/parsers and the stdio MCP
 server.
+
+`tests/ui_site_panel_xvfb.sh` runs on `Xvfb :82` (`UI_SITE_PANEL_DISPLAY`
+overrides) with a local HTTP page and an unpacked MV3 extension whose content
+script hides non-English paragraphs and drops a marker showing the computed
+display of the German paragraph: it checks the marker in the tab, opens
+**Open Current Page in Side Panel** with `Ctrl+Shift+E`, checks the marker,
+the page title and that the German paragraph stays hidden in the panel crop,
+and checks that the same site again closes the panel. Set `EVIDENCE_DIR=…` to
+keep the screenshots and app log.
 
 `tests/ui_updater_xvfb.sh` runs under `Xvfb :57` (`SEARCH_UPDATER_UI_DISPLAY`
 overrides) against a local mock GitHub Releases API: the About page shows

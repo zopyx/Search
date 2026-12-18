@@ -916,6 +916,20 @@ row.tab-group > box { padding: 0 8px; }
 .light .ai-stop { background-color: #f6f6f6; color: #171717; }
 .dark .ai-stop { background-color: #333333; color: #ededed; }
 
+/* Website side panel (View › Side Panel): a website beside the page */
+.site-panel { min-width: 400px; }
+.site-panel-url { font-size: 11px; opacity: 0.65; }
+.light .site-panel-url { color: #5f5f5f; }
+.dark .site-panel-url { color: #b0b0b0; }
+.site-panel-button {
+  padding: 2px 9px; border-radius: 7px; font-size: 11px; min-height: 24px;
+  border: 1px solid transparent; background-image: none; box-shadow: none;
+}
+.light .site-panel-button { background-color: #f0f0f0; color: #171717; }
+.dark .site-panel-button { background-color: #2d2d2d; color: #ededed; }
+.light .site-panel-button:hover { background-color: #e4e4e4; }
+.dark .site-panel-button:hover { background-color: #3d3d3d; }
+
 /* Extensions: Settings › Extensions, sidebar action buttons and dialogs */
 .extensions-bar { padding: 2px 8px 4px; }
 .extension-button {

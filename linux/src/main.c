@@ -502,6 +502,15 @@ struct App {
     AiSecrets *ai_secrets;
     GtkLabel *ai_key_status; // Settings › AI, while open
 
+    // Website side panel (View › Side Panel): a website beside the page,
+    // with the same extension content scripts (page scripts) as a tab.
+    GtkWidget *site_panel_revealer;
+    GtkWidget *site_panel_body;
+    GtkWidget *site_panel_view; // WebKitWebView while open
+    GtkWidget *site_panel_title;
+    GtkWidget *site_panel_url;
+    char *site_panel_uri; // address shown in the panel, NULL while closed
+
     // Updates (GitHub Releases): banner, settings status and scheduler
     UpdateClient *update_client;
     UpdateRelease *update_release;
@@ -765,6 +774,9 @@ static void show_translate_banner(App *app, const char *text, gboolean show_rest
 static gboolean tab_still_open(App *app, Tab *tab);
 static void ai_start(App *app, Tab *tab, AiAskKind ask);
 static void close_ai_panel(App *app);
+static void site_panel_open(App *app, const char *uri);
+static void site_panel_close(App *app);
+static void site_panel_reload_scripts(App *app);
 static void ai_forget_tab(App *app, Tab *tab);
 static void tab_restore_on_load_finished(Tab *tab);
 static gboolean shortcut_combo_from_event(guint keyval, GdkModifierType state, KeyCombo *out);
@@ -2181,6 +2193,43 @@ static const char *POINTER_LOCK_JS =
     "  send();\n"
     "})();\n";
 
+// Chrome-style extensions: each enabled extension's content scripts become
+// WebKitUserScripts restricted by their match-pattern allow lists. Used for
+// tabs and for the website side panel, so a page script runs in both alike.
+static void install_extension_content_scripts(App *app, WebKitUserContentManager *manager) {
+    if (app == NULL || manager == NULL || app->extensions == NULL) return;
+    for (guint e = 0; e < extensions_store_count(app->extensions); e++) {
+        Extension *ext = extensions_store_at(app->extensions, e);
+        if (ext == NULL || !ext->enabled) continue;
+        for (guint c = 0; c < ext->content_scripts->len; c++) {
+            ExtContentScript *entry = g_ptr_array_index(ext->content_scripts, c);
+            GError *ext_error = NULL;
+            char *source = extension_content_script_source(ext, entry, &ext_error);
+            if (source == NULL) {
+                if (ext_error != NULL) {
+                    g_warning("search: extension %s content script failed: %s", ext->name,
+                              ext_error->message);
+                    g_error_free(ext_error);
+                }
+                continue;
+            }
+            char **allow = extension_content_script_allow_list(entry);
+            WebKitUserContentInjectedFrames frames = entry->all_frames
+                ? WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES : WEBKIT_USER_CONTENT_INJECT_TOP_FRAME;
+            WebKitUserScriptInjectionTime when =
+                g_strcmp0(entry->run_at, "document_start") == 0
+                    ? WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START
+                    : WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END;
+            WebKitUserScript *script = webkit_user_script_new(
+                source, frames, when, (const char *const *)allow, NULL);
+            webkit_user_content_manager_add_script(manager, script);
+            webkit_user_script_unref(script);
+            g_strfreev(allow);
+            g_free(source);
+        }
+    }
+}
+
 static void install_content_scripts(App *app, Tab *tab) {
     if (tab == NULL || tab->view == NULL) return;
     WebKitUserContentManager *manager =
@@ -2261,38 +2310,7 @@ static void install_content_scripts(App *app, Tab *tab) {
     // Chrome-style extensions: each content script becomes a WebKitUserScript
     // restricted by its match-pattern allow list. This is the port's own
     // lightweight loader, not WebKit's WebExtension engine (see extensions.h).
-    if (app->extensions != NULL) {
-        for (guint e = 0; e < extensions_store_count(app->extensions); e++) {
-            Extension *ext = extensions_store_at(app->extensions, e);
-            if (ext == NULL || !ext->enabled) continue;
-            for (guint c = 0; c < ext->content_scripts->len; c++) {
-                ExtContentScript *entry = g_ptr_array_index(ext->content_scripts, c);
-                GError *ext_error = NULL;
-                char *source = extension_content_script_source(ext, entry, &ext_error);
-                if (source == NULL) {
-                    if (ext_error != NULL) {
-                        g_warning("search: extension %s content script failed: %s", ext->name,
-                                  ext_error->message);
-                        g_error_free(ext_error);
-                    }
-                    continue;
-                }
-                char **allow = extension_content_script_allow_list(entry);
-                WebKitUserContentInjectedFrames frames = entry->all_frames
-                    ? WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES : WEBKIT_USER_CONTENT_INJECT_TOP_FRAME;
-                WebKitUserScriptInjectionTime when =
-                    g_strcmp0(entry->run_at, "document_start") == 0
-                        ? WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START
-                        : WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END;
-                WebKitUserScript *script = webkit_user_script_new(
-                    source, frames, when, (const char *const *)allow, NULL);
-                webkit_user_content_manager_add_script(manager, script);
-                webkit_user_script_unref(script);
-                g_strfreev(allow);
-                g_free(source);
-            }
-        }
-    }
+    install_extension_content_scripts(app, manager);
 }
 
 static void apply_peek_modifier(App *app) {
@@ -14043,6 +14061,7 @@ static void apply_extensions_all(App *app) {
             if (tab->view != NULL) install_content_scripts(app, tab);
         }
     }
+    site_panel_reload_scripts(app);
 }
 
 static void extensions_open_page(App *app, Extension *ext, const char *rel_page, const char *title);
@@ -14592,6 +14611,147 @@ static GtkWidget *build_extensions_page(SettingsUi *ui) {
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
     extensions_page_refresh(app);
     return scroll;
+}
+
+// ── website side panel (View › Side Panel) ──────────────────────────────────
+//
+// A website beside the page, with the same extension content scripts (page
+// scripts) as a tab: install_extension_content_scripts adds the WebKit
+// user scripts to the panel's view as well, and the chrome.* shim message
+// handler is registered there too, so an extension's CSS/JS hides or marks
+// content in the panel just as it does on the left. A private tab never gets
+// one (the panel has no private session); it opens as a tab instead. Opening
+// the same site again closes the panel, as in Chrome and the Mac app.
+
+static void site_panel_update_labels(App *app) {
+    if (app == NULL || app->site_panel_view == NULL) return;
+    WebKitWebView *view = WEBKIT_WEB_VIEW(app->site_panel_view);
+    const char *title = webkit_web_view_get_title(view);
+    const char *uri = webkit_web_view_get_uri(view);
+    if (app->site_panel_title != NULL)
+        gtk_label_set_text(GTK_LABEL(app->site_panel_title),
+                           title != NULL && title[0] != '\0' ? title : i18n_tr("Side Panel"));
+    if (app->site_panel_url != NULL)
+        gtk_label_set_text(GTK_LABEL(app->site_panel_url), uri != NULL ? uri : "");
+}
+
+static void on_site_panel_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
+    (void)view;
+    (void)event;
+    site_panel_update_labels(data);
+}
+
+static void on_site_panel_title_changed(GObject *object, GParamSpec *spec, gpointer data) {
+    (void)object;
+    (void)spec;
+    site_panel_update_labels(data);
+}
+
+static void on_site_panel_close_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    site_panel_close(data);
+}
+
+static void on_site_panel_open_tab_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    if (app == NULL || app->site_panel_uri == NULL) return;
+    char *uri = g_strdup(app->site_panel_uri);
+    site_panel_close(app);
+    app_open_tab(app, uri);
+    g_free(uri);
+}
+
+// A link that asks for a new window goes to a tab, as in the Mac's panel.
+static GtkWidget *on_site_panel_create(WebKitWebView *view, WebKitNavigationAction *action,
+                                       gpointer data) {
+    (void)view;
+    App *app = data;
+    WebKitURIRequest *request = webkit_navigation_action_get_request(action);
+    const char *uri = request != NULL ? webkit_uri_request_get_uri(request) : NULL;
+    if (app != NULL && uri != NULL && is_web_uri(uri)) app_open_tab(app, uri);
+    return NULL;
+}
+
+// A website in the panel gets no camera, microphone or screen capture.
+static gboolean on_site_panel_permission_request(WebKitWebView *view, WebKitPermissionRequest *request,
+                                                 gpointer data) {
+    (void)view;
+    (void)data;
+    webkit_permission_request_deny(request);
+    return TRUE;
+}
+
+static void site_panel_reload_scripts(App *app) {
+    if (app == NULL || app->site_panel_view == NULL) return;
+    WebKitUserContentManager *manager =
+        webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(app->site_panel_view));
+    webkit_user_content_manager_remove_all_scripts(manager);
+    install_extension_content_scripts(app, manager);
+    if (app->site_panel_uri != NULL)
+        webkit_web_view_reload(WEBKIT_WEB_VIEW(app->site_panel_view));
+}
+
+static void site_panel_close(App *app) {
+    if (app == NULL) return;
+    if (app->site_panel_view != NULL) {
+        webkit_web_view_stop_loading(WEBKIT_WEB_VIEW(app->site_panel_view));
+        if (app->site_panel_body != NULL && GTK_IS_BOX(app->site_panel_body))
+            gtk_box_remove(GTK_BOX(app->site_panel_body), app->site_panel_view);
+        app->site_panel_view = NULL;
+    }
+    g_clear_pointer(&app->site_panel_uri, g_free);
+    if (app->site_panel_revealer != NULL)
+        gtk_revealer_set_reveal_child(GTK_REVEALER(app->site_panel_revealer), FALSE);
+    menu_refresh(app);
+}
+
+static void site_panel_open(App *app, const char *uri) {
+    if (app == NULL || uri == NULL || !is_web_uri(uri)) return;
+    // Never beside a private tab: the panel shares the ordinary session.
+    if (app->active != NULL && app->active->is_private) {
+        app_open_tab(app, uri);
+        return;
+    }
+    if (app->site_panel_view == NULL) {
+        GtkWidget *view = webkit_web_view_new();
+        WebKitSettings *ws = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(view));
+        webkit_settings_set_javascript_can_open_windows_automatically(ws, FALSE);
+        WebKitUserContentManager *manager =
+            webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(view));
+        g_object_set_data(G_OBJECT(manager), "search-app", app);
+        g_object_set_data(G_OBJECT(manager), "search-view", view);
+        g_signal_connect(manager, "script-message-received::searchext", G_CALLBACK(on_ext_message), NULL);
+        webkit_user_content_manager_register_script_message_handler(manager, "searchext", NULL);
+        install_extension_content_scripts(app, manager);
+        g_signal_connect(view, "load-changed", G_CALLBACK(on_site_panel_load_changed), app);
+        g_signal_connect(view, "notify::title", G_CALLBACK(on_site_panel_title_changed), app);
+        g_signal_connect(view, "create", G_CALLBACK(on_site_panel_create), app);
+        g_signal_connect(view, "permission-request", G_CALLBACK(on_site_panel_permission_request), app);
+        gtk_widget_set_hexpand(view, TRUE);
+        gtk_widget_set_vexpand(view, TRUE);
+        gtk_box_append(GTK_BOX(app->site_panel_body), view);
+        app->site_panel_view = view;
+    } else if (app->site_panel_uri != NULL) {
+        // The same site again closes it; another site replaces the page.
+        char *old_host = host_of(app->site_panel_uri);
+        char *new_host = host_of(uri);
+        gboolean same = g_strcmp0(old_host, new_host) == 0;
+        g_free(old_host);
+        g_free(new_host);
+        if (same) {
+            site_panel_close(app);
+            return;
+        }
+    }
+    g_free(app->site_panel_uri);
+    app->site_panel_uri = g_strdup(uri);
+    if (app->site_panel_title != NULL) gtk_label_set_text(GTK_LABEL(app->site_panel_title), i18n_tr("Side Panel"));
+    if (app->site_panel_url != NULL) gtk_label_set_text(GTK_LABEL(app->site_panel_url), uri);
+    if (app->site_panel_revealer != NULL)
+        gtk_revealer_set_reveal_child(GTK_REVEALER(app->site_panel_revealer), TRUE);
+    webkit_web_view_load_uri(WEBKIT_WEB_VIEW(app->site_panel_view), uri);
+    menu_refresh(app);
 }
 
 // ── native side of the chrome.* shim ────────────────────────────────────────
@@ -21957,6 +22117,17 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
     } else if (strcmp(id, "reader") == 0) {
         gboolean want = value == NULL ? !(tab != NULL && tab->reader) : state;
         if (tab != NULL && is_web_uri(tab_url(tab)) && tab->reader != want) toggle_reader(app);
+    } else if (strcmp(id, "side-panel-current") == 0) {
+        const char *uri = tab ? tab_url(tab) : NULL;
+        if (uri != NULL && is_web_uri(uri)) site_panel_open(app, uri);
+    } else if (strcmp(id, "side-panel-claude") == 0) {
+        site_panel_open(app, "https://claude.ai/new");
+    } else if (strcmp(id, "side-panel-chatgpt") == 0) {
+        site_panel_open(app, "https://chatgpt.com/");
+    } else if (strcmp(id, "side-panel-gemini") == 0) {
+        site_panel_open(app, "https://gemini.google.com/app");
+    } else if (strcmp(id, "side-panel-perplexity") == 0) {
+        site_panel_open(app, "https://www.perplexity.ai/");
     } else if (strcmp(id, "page-outline") == 0) {
         menu_set_panel(app, PANEL_OUTLINE, state);
     } else if (strcmp(id, "summarize-page") == 0) {
@@ -22424,6 +22595,11 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
             if (app->ai_panel_revealer != NULL &&
                 gtk_revealer_get_reveal_child(GTK_REVEALER(app->ai_panel_revealer))) {
                 close_ai_panel(app);
+                return TRUE;
+            }
+            if (app->site_panel_revealer != NULL &&
+                gtk_revealer_get_reveal_child(GTK_REVEALER(app->site_panel_revealer))) {
+                site_panel_close(app);
                 return TRUE;
             }
             if (gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer))) {
@@ -23514,6 +23690,52 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_revealer_set_child(GTK_REVEALER(app->translate_revealer), tbar);
     watch_revealer(app->translate_revealer);
     gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->translate_revealer);
+
+    // Website side panel: a website beside the page, with the page scripts
+    // (extension content scripts) a tab gets. Hidden until View › Side Panel.
+    GtkWidget *sitepanel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(sitepanel, "panel");
+    gtk_widget_add_css_class(sitepanel, "site-panel");
+    gtk_widget_set_size_request(sitepanel, 400, -1);
+    gtk_widget_set_vexpand(sitepanel, TRUE);
+    GtkWidget *siteheader = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_add_css_class(siteheader, "panel-header");
+    GtkWidget *sitetop = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    app->site_panel_title = gtk_label_new("Side Panel");
+    gtk_widget_add_css_class(app->site_panel_title, "panel-title");
+    gtk_label_set_xalign(GTK_LABEL(app->site_panel_title), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(app->site_panel_title), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_hexpand(app->site_panel_title, TRUE);
+    GtkWidget *site_open_tab = gtk_button_new_with_label("Open in Tab");
+    gtk_widget_add_css_class(site_open_tab, "site-panel-button");
+    gtk_widget_set_focusable(site_open_tab, FALSE);
+    g_signal_connect(site_open_tab, "clicked", G_CALLBACK(on_site_panel_open_tab_clicked), app);
+    GtkWidget *siteclose = gtk_button_new_with_label("\xe2\x9c\x95");
+    gtk_widget_add_css_class(siteclose, "panel-close");
+    gtk_widget_set_focusable(siteclose, FALSE);
+    gtk_widget_set_tooltip_text(siteclose, "Close panel");
+    g_signal_connect(siteclose, "clicked", G_CALLBACK(on_site_panel_close_clicked), app);
+    gtk_box_append(GTK_BOX(sitetop), app->site_panel_title);
+    gtk_box_append(GTK_BOX(sitetop), site_open_tab);
+    gtk_box_append(GTK_BOX(sitetop), siteclose);
+    app->site_panel_url = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(app->site_panel_url), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(app->site_panel_url), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_widget_add_css_class(app->site_panel_url, "site-panel-url");
+    gtk_box_append(GTK_BOX(siteheader), sitetop);
+    gtk_box_append(GTK_BOX(siteheader), app->site_panel_url);
+    gtk_box_append(GTK_BOX(sitepanel), siteheader);
+    app->site_panel_body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_vexpand(app->site_panel_body, TRUE);
+    gtk_box_append(GTK_BOX(sitepanel), app->site_panel_body);
+    app->site_panel_revealer = gtk_revealer_new();
+    gtk_widget_set_halign(app->site_panel_revealer, GTK_ALIGN_END);
+    gtk_widget_set_valign(app->site_panel_revealer, GTK_ALIGN_FILL);
+    gtk_revealer_set_transition_type(GTK_REVEALER(app->site_panel_revealer),
+                                     GTK_REVEALER_TRANSITION_TYPE_SLIDE_LEFT);
+    gtk_revealer_set_child(GTK_REVEALER(app->site_panel_revealer), sitepanel);
+    watch_revealer(app->site_panel_revealer);
+    gtk_overlay_add_overlay(GTK_OVERLAY(app->content_overlay), app->site_panel_revealer);
 
     // AI side panel: title, status, answer and question field. Hidden until
     // Summarize Page / Ask About This Page / Draft from Page is used.

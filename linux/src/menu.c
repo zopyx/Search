@@ -63,6 +63,8 @@ static const MenuItem menu_table[] = {
     { MENU_VIEW, "hidden-on-site", "Hidden on This Site…", "<Control><Shift>u", MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, "site-settings", "Site Settings…", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
+    { MENU_VIEW, NULL, "Side Panel", NULL, MENU_ITEM_SUBMENU, "side-panel" },
+    { MENU_VIEW, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
     { MENU_VIEW, "summarize-page", "Summarize Page", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, "ask-about-page", "Ask About This Page…", NULL, MENU_ITEM_ACTION, NULL },
     { MENU_VIEW, "draft-from-page", "Draft from Page", NULL, MENU_ITEM_ACTION, NULL },
@@ -81,6 +83,14 @@ static const MenuItem menu_table[] = {
     { MENU_APPEARANCE, "theme", "System", NULL, MENU_ITEM_RADIO, "system" },
     { MENU_APPEARANCE, "theme", "Light", NULL, MENU_ITEM_RADIO, "light" },
     { MENU_APPEARANCE, "theme", "Dark", NULL, MENU_ITEM_RADIO, "dark" },
+
+    // ── View › Side Panel ───────────────────────────────────────────────
+    { MENU_SIDE_PANEL, "side-panel-current", "Open Current Page in Side Panel", "<Control><Shift>e", MENU_ITEM_ACTION, NULL },
+    { MENU_SIDE_PANEL, NULL, NULL, NULL, MENU_ITEM_SEPARATOR, NULL },
+    { MENU_SIDE_PANEL, "side-panel-claude", "Claude", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_SIDE_PANEL, "side-panel-chatgpt", "ChatGPT", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_SIDE_PANEL, "side-panel-gemini", "Gemini", NULL, MENU_ITEM_ACTION, NULL },
+    { MENU_SIDE_PANEL, "side-panel-perplexity", "Perplexity", NULL, MENU_ITEM_ACTION, NULL },
 
     // ── File › Export ───────────────────────────────────────────────────
     { MENU_EXPORT, "export-bookmarks-html", "Bookmarks as HTML (Netscape)…", NULL, MENU_ITEM_ACTION, NULL },
@@ -225,6 +235,8 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
         strcmp(a, "export-all") == 0 || strcmp(a, "whats-new") == 0 || strcmp(a, "welcome") == 0 ||
         strcmp(a, "new-space") == 0 || strcmp(a, "open-file") == 0 || strcmp(a, "import-bookmarks") == 0 ||
         strcmp(a, "close-window") == 0 || strcmp(a, "show-sidebar") == 0 || strcmp(a, "hide-sidebar") == 0 ||
+        strcmp(a, "side-panel-claude") == 0 || strcmp(a, "side-panel-chatgpt") == 0 ||
+        strcmp(a, "side-panel-gemini") == 0 || strcmp(a, "side-panel-perplexity") == 0 ||
         strcmp(a, "compact-sidebar") == 0 || strcmp(a, "tabs-on-top") == 0 ||
         strcmp(a, "full-screen") == 0 || strcmp(a, "block-ads") == 0 || strcmp(a, "restore-session") == 0 ||
         strcmp(a, "show-bookmarks") == 0 || strcmp(a, "bookmarks-bar") == 0 || strcmp(a, "show-history") == 0 ||
@@ -237,6 +249,7 @@ gboolean menu_item_enabled(const MenuItem *item, const MenuContext *ctx) {
     if (strcmp(a, "open-address") == 0 || strcmp(a, "close-tab") == 0 || strcmp(a, "duplicate-tab") == 0 ||
         strcmp(a, "copy-address") == 0 || strcmp(a, "copy-clean-link") == 0)
         return ctx->has_tab;
+    if (strcmp(a, "side-panel-current") == 0) return is_web(ctx) && !ctx->private_tab;
     if (strcmp(a, "print") == 0 || strcmp(a, "undo") == 0 || strcmp(a, "redo") == 0 ||
         strcmp(a, "cut") == 0 || strcmp(a, "copy") == 0 || strcmp(a, "paste") == 0 ||
         strcmp(a, "paste-match") == 0 || strcmp(a, "select-all") == 0 || strcmp(a, "find") == 0 ||
@@ -306,6 +319,7 @@ static MenuSection submenu_section(const char *target) {
     if (g_strcmp0(target, "export") == 0) return MENU_EXPORT;
     if (g_strcmp0(target, "goto-tab") == 0) return MENU_GOTO_TAB;
     if (g_strcmp0(target, "goto-space") == 0) return MENU_GOTO_SPACE;
+    if (g_strcmp0(target, "side-panel") == 0) return MENU_SIDE_PANEL;
     return MENU_NONE;
 }
 
