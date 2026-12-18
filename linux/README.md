@@ -476,10 +476,16 @@ so the frame is rebuilt in GTK.
     data (note WebKit only clears stored cookies when the range is *all time*),
     history is rewritten in `~/.local/share/search-linux/history.jsonl`, so the
     clear survives a restart.
-  - **Popup blocker** (on by default): script-opened popups stop at the
-    WebKit `create` signal; a **Popup blocked** bar over the page offers
-    **Show blocked popups** (opens them as tabs) and dismiss. Links with
-    `target="_blank"` still open as tabs.
+  - **Popup blocker** (on by default): windows a page opens without a click
+    or key stop at the WebKit `create` signal; a **Popup blocked** bar over
+    the page offers **Show blocked popups** (opens them as tabs, without an
+    opener) and dismiss. A window opened for a click or key — Google/Apple
+    sign-in flows such as Claude's — opens at once as a tab, keeping
+    `window.opener` and the tab's session (the opener's view configuration,
+    built with WebKitGTK's `related-view`); `target="_blank"` links still
+    open as tabs (`tests/ui_popups_xvfb.sh`). Limits: popups open as tabs
+    without their own window size, and there is no per-site allow list;
+    disable the switch for sites that keep asking after a page load.
   - **Custom content filters**: add rules or import an Adblock-style list,
     enable/disable or remove each rule, with errors shown in the page
     (saved in `~/.config/search-linux/custom-filters.txt`). A rule is an

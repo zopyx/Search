@@ -583,7 +583,8 @@ static Runtime *app_runtime(App *app) {
 static void app_open_tab(App *app, const char *uri);
 static Tab *app_open_tab_in(App *app, Space *space, const char *uri, gboolean lazy, const char *title);
 static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean lazy, const char *title,
-                            gboolean is_private, gboolean background, WebKitNetworkSession *shared_session);
+                            gboolean is_private, gboolean background, WebKitNetworkSession *shared_session,
+                            WebKitWebView *related);
 static Tab *open_private_tab(App *app, Space *space, const char *uri, WebKitNetworkSession *shared_session);
 static void duplicate_tab(App *app, Tab *tab);
 static void hide_fill_bar(App *app);
@@ -1714,12 +1715,14 @@ static void reopen_closed_tab(App *app) {
 }
 
 static GtkWidget *on_view_create(WebKitWebView *view, WebKitNavigationAction *action, gpointer data) {
-    (void)view;
     Tab *tab = data;
     App *app = tab->app;
-    // Popups opened by a script (not by clicking a link) are stopped while
-    // the blocker is on; the bar over the page says so and can open them.
-    if (app->settings->block_popups &&
+    // A window the page opens for a real click or key is allowed, as on the
+    // Mac (sign-in providers such as Claude's Google/Apple buttons open one);
+    // a window opened by a script with no gesture is stopped while the
+    // blocker is on, and the bar over the page can open it later.
+    gboolean gesture = webkit_navigation_action_is_user_gesture(action);
+    if (app->settings->block_popups && !gesture &&
         webkit_navigation_action_get_navigation_type(action) != WEBKIT_NAVIGATION_TYPE_LINK_CLICKED) {
         WebKitURIRequest *request = webkit_navigation_action_get_request(action);
         const char *uri = request ? webkit_uri_request_get_uri(request) : NULL;
@@ -1728,14 +1731,14 @@ static GtkWidget *on_view_create(WebKitWebView *view, WebKitNavigationAction *ac
         return NULL;
     }
     Space *space = tab->space;
-    // A page opened from a private tab (target=_blank) stays private and
-    // shares the tab's ephemeral session; nothing lands in the regular list.
-    if (tab->is_private) {
-        Tab *newtab = open_private_tab(app, space, NULL, tab->network_session);
-        return newtab->view;
-    }
-    Tab *newtab = app_open_tab_in(app, space, NULL, FALSE, NULL);
-    activate_tab(app, newtab);
+    // The new view is built with "related-view" (see tab_setup_view): WebKit
+    // carries the opener's configuration, session and window features over
+    // to it, and the page keeps its window.opener. A page opened from a
+    // private tab stays private and shares its ephemeral session; nothing
+    // lands in the regular list.
+    Tab *newtab = app_open_tab_ex(app, space, NULL, FALSE, NULL, tab->is_private, FALSE,
+                                  tab->is_private ? tab->network_session : NULL, view);
+    if (app->active != newtab) activate_tab(app, newtab);
     return newtab->view;
 }
 
@@ -2737,7 +2740,7 @@ static void on_link_peek_peek_message(WebKitUserContentManager *manager, JSCValu
 }
 
 static Tab *app_open_tab_in(App *app, Space *space, const char *uri, gboolean lazy, const char *title) {
-    return app_open_tab_ex(app, space, uri, lazy, title, FALSE, FALSE, NULL);
+    return app_open_tab_ex(app, space, uri, lazy, title, FALSE, FALSE, NULL, NULL);
 }
 
 // A download asked for in a private tab is dropped: nothing is written to
@@ -2799,10 +2802,23 @@ static void apply_developer_extras(App *app) {
 
 // Creates the WebKit view for a tab and wires every signal that belongs to
 // it. Used for new tabs and again when a sleeping tab wakes up.
-static void tab_setup_view(App *app, Tab *tab, gboolean is_private, WebKitNetworkSession *shared_session) {
+static void tab_setup_view(App *app, Tab *tab, gboolean is_private, WebKitNetworkSession *shared_session,
+                           WebKitWebView *related) {
     // The page, in the stack under the field. A private tab gets its own
     // ephemeral network session: no cookies, cache or storage it keeps.
-    if (is_private) {
+    if (related != NULL) {
+        // A window the page opened: WebKitGTK expects the new view to be
+        // built from the opener's view ("related-view"), which hands it the
+        // page configuration WebKit prepared for the popup — the same network
+        // session, the window features and the opener relation. A plain
+        // webkit_web_view_new() here crashes WebKit (2.54.5 dereferences an
+        // empty windowFeatures) and loses the opener. "network-session" must
+        // not be passed together with "related-view".
+        tab->view = GTK_WIDGET(g_object_new(WEBKIT_TYPE_WEB_VIEW, "related-view", related, NULL));
+        if (is_private) {
+            tab->network_session = g_object_ref(webkit_web_view_get_network_session(WEBKIT_WEB_VIEW(tab->view)));
+        }
+    } else if (is_private) {
         WebKitNetworkSession *session = shared_session != NULL
                                             ? g_object_ref(shared_session)
                                             : webkit_network_session_new_ephemeral();
@@ -2884,7 +2900,8 @@ static void tab_setup_view(App *app, Tab *tab, gboolean is_private, WebKitNetwor
 }
 
 static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean lazy, const char *title,
-                            gboolean is_private, gboolean background, WebKitNetworkSession *shared_session) {
+                            gboolean is_private, gboolean background, WebKitNetworkSession *shared_session,
+                            WebKitWebView *related) {
     if (space == NULL) space = app->active_space;
     if (space == NULL) space = add_space_ui(app, "Personal", FALSE);
 
@@ -2896,7 +2913,7 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
     tab->name = g_strdup(title && title[0] ? title : privacy_blank_title(is_private));
 
     tab->is_private = is_private;
-    tab_setup_view(app, tab, is_private, shared_session);
+    tab_setup_view(app, tab, is_private, shared_session, related);
     apply_adblock_for_uri(app, tab, uri);
 
     // The row in the column: favicon, title, close.
@@ -3025,7 +3042,7 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
         } else {
             webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), uri);
         }
-    } else {
+    } else if (related == NULL) {
         tab->newtab = TRUE;
         webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), "search://newtab");
     }
@@ -3202,7 +3219,7 @@ static void tab_wake(App *app, Tab *tab) {
     tab->sleep_token++;
     if (app->tabstates != NULL && tab->state_id)
         tabstate_set_sleeping(app->tabstates, (int)tab->state_id, FALSE);
-    tab_setup_view(app, tab, FALSE, NULL);
+    tab_setup_view(app, tab, FALSE, NULL, NULL);
     const char *first = tab->restore_urls->len > 0
                             ? (const char *)g_ptr_array_index(tab->restore_urls, 0)
                             : current;
@@ -3598,7 +3615,7 @@ static void open_link_tab(App *app, Tab *from, const char *uri, gboolean is_priv
     WebKitNetworkSession *shared = stay_private && from != NULL && from->is_private
                                        ? from->network_session
                                        : NULL;
-    Tab *tab = app_open_tab_ex(app, space, uri, FALSE, NULL, stay_private, background, shared);
+    Tab *tab = app_open_tab_ex(app, space, uri, FALSE, NULL, stay_private, background, shared, NULL);
     if (split && from) split_tabs(app, from, tab);
 }
 
@@ -3608,7 +3625,7 @@ static void open_link_tab(App *app, Tab *from, const char *uri, gboolean is_priv
 static Tab *open_private_tab(App *app, Space *space, const char *uri, WebKitNetworkSession *shared_session) {
     if (space == NULL) space = app->active_space;
     if (space == NULL) space = add_space_ui(app, "Personal", TRUE);
-    Tab *tab = app_open_tab_ex(app, space, uri, FALSE, NULL, TRUE, FALSE, shared_session);
+    Tab *tab = app_open_tab_ex(app, space, uri, FALSE, NULL, TRUE, FALSE, shared_session, NULL);
     if (app->active != tab) activate_tab(app, tab);
     return tab;
 }
@@ -5084,7 +5101,7 @@ static void split_active_tab(App *app) {
         }
     }
     if (other == NULL) {
-        other = app_open_tab_ex(app, space, NULL, FALSE, NULL, tab->is_private, TRUE, NULL);
+        other = app_open_tab_ex(app, space, NULL, FALSE, NULL, tab->is_private, TRUE, NULL, NULL);
     }
     if (other != NULL) split_tabs(app, tab, other);
 }
@@ -5138,7 +5155,7 @@ static void on_tab_menu_split(GtkButton *button, gpointer data) {
             }
         }
     }
-    if (other == NULL) other = app_open_tab_ex(app, tab->space, NULL, FALSE, NULL, tab->is_private, TRUE, NULL);
+    if (other == NULL) other = app_open_tab_ex(app, tab->space, NULL, FALSE, NULL, tab->is_private, TRUE, NULL, NULL);
     if (other) split_tabs(app, other, tab);
 }
 
@@ -5225,7 +5242,7 @@ static gboolean on_content_drop(GtkDropTarget *target, const GValue *value, doub
         split_tabs(app, host, tab);
         return TRUE;
     } else if (host == tab && tab->split_id == 0) {
-        Tab *fresh = app_open_tab_ex(app, tab->space, NULL, FALSE, NULL, tab->is_private, TRUE, NULL);
+        Tab *fresh = app_open_tab_ex(app, tab->space, NULL, FALSE, NULL, tab->is_private, TRUE, NULL, NULL);
         if (fresh) split_tabs(app, tab, fresh);
         return TRUE;
     }
@@ -5791,7 +5808,7 @@ static void tab_edit_commit(App *app, gboolean aside, gboolean front) {
             char *url = g_strdup(row->url);
             cancel_tab_edit(app);
             app_open_tab_ex(app, tab->space, url, FALSE, NULL, tab->is_private, !front,
-                            tab->network_session);
+                            tab->network_session, NULL);
             g_free(url);
             return;
         }
@@ -5837,7 +5854,7 @@ static void tab_edit_commit(App *app, gboolean aside, gboolean front) {
     cancel_tab_edit(app);
     if (aside) {
         app_open_tab_ex(app, tab->space, url, FALSE, NULL, tab->is_private, !front,
-                        tab->network_session);
+                        tab->network_session, NULL);
     } else if (tab_still_open(app, tab)) {
         tab->newtab = FALSE;
         if (tab->view != NULL) webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), url);
@@ -6541,7 +6558,7 @@ static void open_folder_in_tabs(App *app, const char *folder) {
         if (app->active_space == NULL) {
             app_open_tab(app, b->url);
         } else {
-            app_open_tab_ex(app, app->active_space, b->url, FALSE, NULL, FALSE, i > 0, NULL);
+            app_open_tab_ex(app, app->active_space, b->url, FALSE, NULL, FALSE, i > 0, NULL, NULL);
         }
     }
     bookmarks_entries_free(marks);
@@ -6565,7 +6582,7 @@ static void on_bm_open_private(GtkButton *button, gpointer data) {
     if (app == NULL || url == NULL) return;
     char *copy = g_strdup(url);
     popdown_from(GTK_WIDGET(button));
-    app_open_tab_ex(app, app->active_space, copy, FALSE, NULL, TRUE, FALSE, NULL);
+    app_open_tab_ex(app, app->active_space, copy, FALSE, NULL, TRUE, FALSE, NULL, NULL);
     g_free(copy);
 }
 

@@ -31,7 +31,7 @@ Tests/SearchTests/BarFolderIconsTests.swift	swift	2		macos-only	AppKit NSMenu ma
 Tests/SearchTests/BenchAuthorizationTests.swift	swift	2		pending	Mac hidden-probe bench token authorization; Linux port has no bench harness
 Tests/SearchTests/BenchOpenStoreTests.swift	swift	1		pending	macOS bench probe harness not present in Linux port
 Tests/SearchTests/BlankAheadTests.swift	swift	4		pending	Space-swipe blank-tab preview not ported
-Tests/SearchTests/BlockedPopupsTests.swift	swift	11		pending	basic popup blocker exists; per-site allow list/private rules missing and untested
+Tests/SearchTests/BlockedPopupsTests.swift	swift	11		pending	basic popup blocker + click/key-gesture popups covered by ui_popups_xvfb.sh; per-site allow list/private rules missing
 Tests/SearchTests/BookmarkAllTabsTests.swift	swift	2		pending	Bookmark All Tabs action not present in Linux port
 Tests/SearchTests/BookmarkExtensionsDoorTests.swift	swift	3		pending	sidebar buttons exist; right-click/double-click door behaviour untested in Linux
 Tests/SearchTests/BookmarkFolderMemoryTests.swift	swift	4		pending	Bookmarks folders exist in Linux; per-profile last-folder memory missing
@@ -316,7 +316,7 @@ Tests/SearchTests/PlayerTests.swift	swift	7		pending	Partial: ui_sidebar_xvfb.sh
 Tests/SearchTests/PointerLockTests.swift	swift	2		pending	ui_polish_xvfb.sh covers grant/Esc; front-tab/input-window refusal gating untested
 Tests/SearchTests/PopoverSideTests.swift	swift	16		macos-only	macOS SwiftUI/NSWindow popover placement vs screen edges
 Tests/SearchTests/PopupGestureRelayTests.swift	swift	3		pending	WKWebExtension popup relay/shared-view handling not in Linux extension loader
-Tests/SearchTests/PopupGestureTests.swift	swift	25		pending	popup gesture/activation model not implemented/tested in Linux port
+Tests/SearchTests/PopupGestureTests.swift	swift	25		pending	click/key popup allowance covered by ui_popups_xvfb.sh (Windows opened for a gesture; script without gesture stays shut); full activation-window model not ported
 Tests/SearchTests/PrintJobTests.swift	swift	1		macos-only	NSPrintInfo/WKWebView print-job settings; Linux uses WebKitPrintOperation default dialog with no shared print-info equivalent
 Tests/SearchTests/PrintOriginTests.swift	swift	1		pending	print exists via WebKitGTK dialog; per-origin print block/reset behaviour missing
 Tests/SearchTests/PrivacyPermissionListTests.swift	swift	1		pending	Per-host permission reset covered by test_sites.c; origin/port spelling boundaries untested

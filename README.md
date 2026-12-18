@@ -25,12 +25,12 @@ The original **Search for macOS** by Office Commun is available at [searchbrowse
 [![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
 [![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
 [![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
-[![Linux tests: 77 files](https://img.shields.io/badge/Linux_tests-77_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Linux-specific tests: 49](https://img.shields.io/badge/Linux--specific_tests-49-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Ported from macOS: 31 test files](https://img.shields.io/badge/Ported_from_macOS-31_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
-[![Tests passing: 77/77](https://img.shields.io/badge/Tests_passing-77%2F77-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![UI tests passing: 26/26](https://img.shields.io/badge/UI_tests_passing-26%2F26-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Parity tracked: 148/986](https://img.shields.io/badge/Parity_tracked-148%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 79 files](https://img.shields.io/badge/Linux_tests-79_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux-specific tests: 50](https://img.shields.io/badge/Linux--specific_tests-50-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Ported from macOS: 32 test files](https://img.shields.io/badge/Ported_from_macOS-32_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 79/79](https://img.shields.io/badge/Tests_passing-79%2F79-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![UI tests passing: 28/28](https://img.shields.io/badge/UI_tests_passing-28%2F28-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Parity tracked: 149/986](https://img.shields.io/badge/Parity_tracked-149%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
 [![Coverage: not measured](https://img.shields.io/badge/Coverage-not_measured-9f9f9f)](linux/tests/TEST_OVERVIEW.md)
 <!-- test-badges:end -->
 
@@ -69,7 +69,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Autofill addresses / payment cards | ✅ | ✅ | Keyring storage, field detection, click-only suggestion bar, Settings › Autofill; no capture prompt yet |
 | Forms hardening / secure input | ✅ SecureInput/Vault | 🟡 | AES-256-GCM (libnettle) at-rest option for history/session/closed tabs with keyring key, 0600/0700 hardening, Settings › Security, password-field hardening; bookmarks/settings stay plaintext mode 0600, no OS secure-input equivalent |
 | Privacy: clear browsing data | ✅ | ✅ | History/cache/cookies/site data/downloads, time ranges, confirmation |
-| Popup blocker | ✅ | ✅ | Toggle + “Popup blocked” bar with show blocked popups |
+| Popup blocker | ✅ | ✅ | Toggle + “Popup blocked” bar with show blocked popups; a window the page asks for on a click or key (Google/Apple sign-in, Claude) opens at once as a tab with its opener and session kept; no per-site allow list |
 | Custom filters / filter lists | ✅ EasyList/uBlock style + updates | ✅ | ABP subset parser → WebKit content rules; local/URL lists, pause per site, diagnostics |
 | Ad blocker (network level) | ✅ pre-network, YouTube/SoundCloud JS | ✅ | ABP lists compiled to content rules, YouTube/SoundCloud rules; per-site pause; no hit counters |
 | Live search suggestions | ✅ opt-in, privacy filtered | ✅ | libsoup async, 8 engines, debounce/cancel, privacy filter, off in private |
