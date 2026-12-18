@@ -98,6 +98,104 @@ static gboolean builtin_lists_block(const char *json, const char *url) {
     return FALSE;
 }
 
+// ── built-in lists keep YouTube's page, player API and video stream (issue #22) ──
+//
+// The macOS app reworks YouTube's player data to take the ads out, which is
+// what costs the quality ladder there. The Linux port only compiles ABP rules
+// into WebKit content rules: they must keep the page, the player API calls,
+// the thumbnails and the googlevideo.com videoplayback stream untouched, and
+// may only block YouTube's own ad paths.
+//
+// Evaluated as a first-party request on www.youtube.com: the rules that do
+// block there are domain-scoped to YouTube (youtube.com##/, $domain=youtube.com)
+// on purpose, so unlike the Sheets check those rules count here.
+static gboolean yt_domain_covers(const char *pattern, const char *host) {
+    const char *p = pattern;
+    if (*p == '*') p++;
+    size_t pl = strlen(p), hl = strlen(host);
+    if (pl == 0 || hl < pl) return FALSE;
+    if (g_ascii_strcasecmp(host + (hl - pl), p) != 0) return FALSE;
+    return hl == pl || host[hl - pl - 1] == '.';
+}
+
+static gboolean json_rule_blocks_youtube(const char *rule, const char *url) {
+    const char *action = strstr(rule, "\"action\":{\"type\":\"");
+    if (action == NULL) return FALSE;
+    action += strlen("\"action\":{\"type\":\"");
+    if (strncmp(action, "block\"", 6) != 0) return FALSE;
+    // First-party requests only: a third-party rule never applies.
+    if (strstr(rule, "\"load-type\":[\"third-party\"]") != NULL) return FALSE;
+    if (strstr(rule, "\"unless-domain\"") != NULL || strstr(rule, "\"unless-top-url\"") != NULL) return FALSE;
+    const char *ifdom = strstr(rule, "\"if-domain\":[");
+    if (ifdom != NULL) {
+        const char *end = strchr(ifdom, ']');
+        if (end == NULL) return FALSE;
+        gboolean covers = FALSE;
+        const char *q = ifdom;
+        while (q < end) {
+            const char *open = strchr(q, '"');
+            if (open == NULL || open > end) break;
+            const char *close = strchr(open + 1, '"');
+            if (close == NULL || close > end) break;
+            char *dom = g_strndup(open + 1, (gsize)(close - open - 1));
+            if (yt_domain_covers(dom, "www.youtube.com")) covers = TRUE;
+            g_free(dom);
+            q = close + 1;
+        }
+        if (!covers) return FALSE;
+    }
+    const char *filter = strstr(rule, "\"url-filter\":\"");
+    if (filter == NULL) return FALSE;
+    filter += strlen("\"url-filter\":\"");
+    GString *pattern = g_string_new(NULL);
+    while (*filter != '\0' && *filter != '"') {
+        if (*filter == '\\' && filter[1] != '\0') filter++;
+        g_string_append_c(pattern, *filter++);
+    }
+    gboolean case_sensitive = strstr(rule, "\"url-filter-is-case-sensitive\":true") != NULL;
+    GError *error = NULL;
+    GRegex *re = g_regex_new(pattern->str, case_sensitive ? 0 : G_REGEX_CASELESS, 0, &error);
+    g_string_free(pattern, TRUE);
+    if (re == NULL) {
+        g_clear_error(&error);
+        return TRUE; // a filter this check cannot compile is not called harmless
+    }
+    gboolean matched = g_regex_match(re, url, 0, NULL);
+    g_regex_unref(re);
+    return matched;
+}
+
+static gboolean builtin_lists_block_youtube(const char *json, const char *url) {
+    if (json == NULL) return FALSE;
+    int depth = 0;
+    gboolean in_string = FALSE, escaped = FALSE;
+    const char *start = NULL;
+    for (const char *p = json; *p != '\0'; p++) {
+        char c = *p;
+        if (in_string) {
+            if (escaped) escaped = FALSE;
+            else if (c == '\\') escaped = TRUE;
+            else if (c == '"') in_string = FALSE;
+            continue;
+        }
+        if (c == '"') in_string = TRUE;
+        else if (c == '{') {
+            if (depth == 0) start = p;
+            depth++;
+        } else if (c == '}') {
+            depth--;
+            if (depth == 0 && start != NULL) {
+                char *rule = g_strndup(start, (gsize)(p - start + 1));
+                gboolean blocked = json_rule_blocks_youtube(rule, url);
+                g_free(rule);
+                if (blocked) return TRUE;
+                start = NULL;
+            }
+        }
+    }
+    return FALSE;
+}
+
 int main(void) {
     // ── parser and compiler: network rules ──────────────────────────────
     AdblockStats st;
@@ -361,6 +459,62 @@ int main(void) {
                 EXPECT(!builtin_lists_block(builtin_json, urls[i]), what);
                 g_free(what);
                 g_free(urls[i]);
+            }
+            g_free(builtin_json);
+            adblock_compiler_free(builtin);
+        }
+        g_free(base_text);
+        g_free(media_text);
+    }
+
+    // ── the built-in lists keep YouTube's player and video stream (issue #22) ──
+    {
+        gchar *base_text = NULL, *media_text = NULL;
+        gsize base_len = 0, media_len = 0;
+        gboolean read_base = g_file_get_contents("data/adblock-base.txt", &base_text, &base_len, NULL);
+        gboolean read_media = g_file_get_contents("data/adblock-media.txt", &media_text, &media_len, NULL);
+        EXPECT(read_base && read_media, "built-in filter lists read for the YouTube check");
+        if (read_base && read_media) {
+            AdblockCompiler *builtin = adblock_compiler_new();
+            AdblockStats bst;
+            adblock_compiler_add(builtin, base_text, &bst);
+            adblock_compiler_add(builtin, media_text, &bst);
+            char *builtin_json = adblock_compiler_to_json(builtin);
+            // What Shorts needs: the page, the player API, the thumbnails and
+            // the videoplayback stream (itag 248 = 1080p VP9 at the time of
+            // the measurement), plus YouTube's normal playback statistics.
+            const char *kept[] = {
+                "https://www.youtube.com/shorts/Cc7fAnCKB9A",
+                "https://www.youtube.com/watch?v=Cc7fAnCKB9A",
+                "https://www.youtube.com/youtubei/v1/player?key=AIzaTest&prettyPrint=false",
+                "https://www.youtube.com/youtubei/v1/next?key=AIzaTest",
+                "https://www.youtube.com/youtubei/v1/reel/reel_item_watch?key=AIzaTest",
+                "https://www.youtube.com/api/stats/qoe?cpn=abc&el=adunit&event=video_format",
+                "https://www.youtube.com/s/player/abc/player_ias.vflset/en_US/base.js",
+                "https://i.ytimg.com/vi/Cc7fAnCKB9A/hq720.jpg",
+                "https://rr1---sn-4g5e6ns6.googlevideo.com/videoplayback?expire=1&itag=248&mime=video%2Fwebm",
+                "https://rr1---sn-4g5e6ns6.googlevideo.com/videoplayback?expire=1&itag=140&mime=audio%2Fmp4",
+                NULL
+            };
+            for (int i = 0; kept[i] != NULL; i++) {
+                char *what = g_strdup_printf("built-in lists do not block %s", kept[i]);
+                EXPECT(!builtin_lists_block_youtube(builtin_json, kept[i]), what);
+                g_free(what);
+            }
+            // The ad paths stay blocked (the guard is not a no-op).
+            const char *blocked[] = {
+                "https://www.youtube.com/api/stats/ads?ad_type=1",
+                "https://www.youtube.com/youtubei/v1/player/ad_break?key=AIzaTest",
+                "https://www.youtube.com/get_midroll_info?cpn=abc",
+                "https://www.youtube.com/pagead/adview?ai=1",
+                "https://www.youtube.com/ptracking?video_id=abc",
+                "https://www.youtube.com/api/stats/qoe?adformat=1&event=m",
+                NULL
+            };
+            for (int i = 0; blocked[i] != NULL; i++) {
+                char *what = g_strdup_printf("built-in lists still block %s", blocked[i]);
+                EXPECT(builtin_lists_block_youtube(builtin_json, blocked[i]), what);
+                g_free(what);
             }
             g_free(builtin_json);
             adblock_compiler_free(builtin);

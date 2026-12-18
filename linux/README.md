@@ -1682,6 +1682,92 @@ lists for rules matching `docs.google.com` (or pause blocking for the site)
 and look at the request in View › Web Inspector (Ctrl+Shift+I) to see whether
 it was blocked or redirected.
 
+## YouTube Shorts and video quality (issue #22)
+
+Checked on the Linux port (GTK 4 + WebKitGTK 2.54.5, GStreamer 1.28) for the
+macOS report "youtube shorts not playing high quality" (upstream
+driceroland/Search#2278): **no port-specific cause found.** Which quality
+level plays is YouTube's own pick; the port decodes and plays every level of
+the ladder, 1080×1920 included, at the video's frame rate with no dropped
+frames.
+
+- **What YouTube serves, and what decides it.** Measured in a bare WebKitGTK
+  2.54.5 window with the port's settings (a `webkit_web_view_new()` default —
+  the port changes only developer extras and
+  `javascript-can-open-windows-automatically`), loading
+  `https://www.youtube.com/shorts/Cc7fAnCKB9A`, clicking the player once to
+  start playback, and sampling `videoWidth`/`videoHeight`, the player box
+  (`clientWidth`/`clientHeight`), `devicePixelRatio` and
+  `getVideoPlaybackQuality()` every 1.5 s. Chrome 158 on the same page and
+  viewport for comparison. The player box × device pixel ratio decides the
+  level, and the two engines agree:
+
+  | Page, window, scale | Player box (CSS px) | Chrome | Linux port (WebKitGTK) |
+  |---|---|---|---|
+  | Shorts, 1280×860, scale 1 | 430×764 | 608×1080 (480p) | 608×1080, 30.0 fps, 0 dropped |
+  | Shorts, 1200×750, scale 2 | 368×654 / 396×704 | 720×1280 | 720×1280, 30.0 fps, 0 dropped |
+  | Shorts, 2400×1500, scale 1 | 790×1404 | – | 720×1280, 30.0 fps, 0 dropped |
+  | Shorts, 3600×2000, scale 1 | 1071×1904 | – | **1080×1920**, 30.0 fps, 0 dropped |
+  | Watch page, 1280×860, scale 1 | 419×744 / 873×744 (aspect differs) | 360×640 | 360×640, 30.0 fps, 0 dropped |
+
+  The ladder YouTube offers this engine (its own `ytInitialPlayerResponse`,
+  fetched with the port's user agent) has 1080×1920 in AVC, VP9 and AV1 plus
+  720p, 480p, 360p, 240p and 144p. The player picks VP9 profile 0 level 5.1
+  (`vp09.00.51.08.01.01.01.01.00`) and Opus in a WebM `MediaSource` (observed
+  by wrapping `addSourceBuffer`); `canPlayType` reports `probably` for
+  avc1, VP9 and AV1. A 430×764 player at scale 1 gets 480p because YouTube
+  picks the level for that box — 608×1080 in Chrome as well — and on a 2×
+  HiDPI display WebKitGTK reports `devicePixelRatio` 2 and YouTube steps up
+  to 720p, again as in Chrome. So 480p/720p for a small player is YouTube's
+  level for that size, not a limit of the port: the same video plays
+  1080×1920 as soon as the player box is 1071×1904.
+- **The port keeps its hands off the player.** The macOS app's ad blocker
+  reworks YouTube's player data to take the ads out (`YouTubeAds.swift`:
+  `adPlacements`/`playerAds`/`adSlots`/`adBreakHeartbeatParams` pruned from
+  the player response, `/youtubei/v1/player` requests rephrased — covered
+  upstream by `Tests/youtube_ads.py` and `Tests/youtube_hold.py`, with the
+  black-on-load regression in `Tests/youtube_black.py`), which is what costs
+  the quality ladder there. The Linux port has no such rewriting: `adblock.c`
+  only compiles Adblock Plus rules into WebKit content rules, the port
+  registers only its own `search://` scheme, and it rewrites no response and
+  adds no request header for `youtube.com` or `googlevideo.com`. The built-in
+  lists (66 compiled rules: `adblock-base.txt` + `adblock-media.txt`) match
+  none of the page, player API, thumbnail or `videoplayback` URLs — only
+  YouTube's ad paths (`/api/stats/ads`, `/pagead/`, `/ptracking`,
+  `/get_midroll_info`, `/youtubei/v1/player/ad_break`, `/pcs/activeview`,
+  `/api/stats/qoe?…adformat=`), Google's ad paths scoped to YouTube, and two
+  CSS hiding rules for ad slots. Guard: `tests/test_adblock.c` ("the built-in
+  lists keep YouTube's player and video stream"). Of the injected page
+  scripts only `data/pip.js` ever calls `play()`/`pause()`/`currentTime` on a
+  page video, and only on the float window's and media keys' commands; the
+  others (`media.js`, `scroll.js`, `find.js`, `peek.js`, …) read the elements
+  and listen to their events without touching playback, `src` or
+  `playbackRate`.
+- **The real app.** Drive `https://www.youtube.com/shorts/Cc7fAnCKB9A` in the
+  app under Xvfb with default settings (ad-block on, every page script
+  injected): after answering Google's EU consent page the Shorts player shows
+  the first frame with a Play button, one click starts playback (progress bar
+  advancing, no black frames) and the down-arrow button moves to the next
+  Short, which plays too — no stall and no "sound but no picture" in that
+  flow. The Play button on arrival is not a port defect: a fresh Chrome
+  profile shows the same button for a `shorts/` URL (unmuted autoplay waits
+  for a user action), and after a click the next Short starts by itself in
+  both. `WEBKIT_GST_DISABLE_GL_SINK=1`, which the port sets for the float
+  window's canvas frames, costs no frames here: the software sink held 30.0
+  fps with 0 dropped frames at every size above.
+- **Codec note.** The WebKitGTK 2.54.5 built next to the port
+  (`../WebKit-deps/install`) is configured with `ENABLE_AV1=OFF` yet answers
+  `MediaSource.isTypeSupported('video/mp4; codecs="av01…"')` with true.
+  YouTube picked VP9 in every measurement above, so nothing is lost today;
+  should YouTube ever pick AV1 for this engine's user agent, the ladder would
+  have to be re-checked.
+- **If a Short really looks blurry on Linux**: check `devicePixelRatio` on a
+  HiDPI display (`GDK_SCALE`, or the X11/Wayland scale setting — WebKitGTK
+  follows it), whether the window is maximised (a bigger player box gets a
+  higher level), and whether a custom filter list, an added list or an
+  extension matches `youtube.com/youtubei/v1/player` or `googlevideo.com`
+  (pause blocking for youtube.com in the site card).
+
 ## Still to port
 
 - Passkeys (WebAuthn): blocked on WebKitGTK — the 2.54.5 GTK build has
