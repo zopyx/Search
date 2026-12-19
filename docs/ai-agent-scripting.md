@@ -2,7 +2,8 @@
 
 This note records what of the macOS AI / AgentControl / scripting side is
 ported to the Linux browser, where it lives, and what is deliberately not
-ported.
+ported. For the consolidated status of AppleScript and the other macOS-only
+services, see [`macos-services.md`](macos-services.md).
 
 ## 1. Local llama.cpp engine ("Run on this device")
 

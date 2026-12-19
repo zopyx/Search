@@ -7,6 +7,8 @@
 This note records which Linux-native sources for verification codes are realistic
 for the port, what was implemented, and what stays out of scope. It is the
 reference for the README parity row "Verification codes / one-time codes".
+The consolidated status of Messages codes and the other macOS-only services is
+in [`macos-services.md`](macos-services.md).
 
 ## Starting point
 

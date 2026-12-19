@@ -3,6 +3,8 @@
 The Linux port checks GitHub Releases (`zopyx/Search`, tags `linux-v*`) and
 never installs or restarts silently. This page documents the update policy,
 the verification chain, the release signing key and the installation paths.
+For the consolidated status of the App Store/notarized updater and the other
+macOS-only services, see [`macos-services.md`](macos-services.md).
 
 ## Update policy (channel and version)
 
