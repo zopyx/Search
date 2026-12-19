@@ -1,0 +1,23 @@
+/* Backdrop blur for the glass surfaces, loaded only when the GTK runtime
+   supports CSS backdrop-filter (GTK 4.22 and newer). It blurs the app's own
+   content behind the translucent panels (the page underneath a panel, find
+   bar, fill bar, link peek or tab switcher). It cannot blur the desktop or
+   other windows behind the browser window: that belongs to the compositor and
+   GTK has no API for it. */
+
+.light.glass .findbar { background-color: rgba(255, 255, 255, 0.78); }
+.dark.glass .findbar { background-color: rgba(38, 38, 38, 0.82); }
+.light.glass .fillbar { background-color: rgba(255, 255, 255, 0.78); }
+.dark.glass .fillbar { background-color: rgba(38, 38, 38, 0.82); }
+.light.glass .switcher-box { background-color: rgba(255, 255, 255, 0.78); }
+.dark.glass .switcher-box { background-color: rgba(38, 38, 38, 0.82); }
+.light.glass .link-peek-panel { background-color: rgba(255, 255, 255, 0.82); }
+.dark.glass .link-peek-panel { background-color: rgba(28, 28, 28, 0.82); }
+
+.glass .panel,
+.glass .findbar,
+.glass .fillbar,
+.glass .switcher-box,
+.glass .link-peek-panel {
+  backdrop-filter: blur(20px);
+}

@@ -161,6 +161,16 @@ forbid_ocr() {
     fi
   fi
 }
+# OCR of the left sidebar column (186 px wide at the window's left edge) to
+# see the Downloads button without opening the Downloads panel.
+side_text() {
+  import -display "$DISPLAY" -window root "$ROOT/shots/$1.png" 2>/dev/null || true
+  convert "$ROOT/shots/$1.png" -crop "186x800+0+0" +repage \
+    -resize 250% "$ROOT/shots/$1_side.png" 2>/dev/null || true
+  if command -v tesseract >/dev/null 2>&1; then
+    tesseract "$ROOT/shots/$1_side.png" stdout --psm 6 2>/dev/null | tr '\n' ' '
+  fi
+}
 # Word position from tesseract's TSV on the upscaled panel crop, mapped back
 # to screen coordinates. word_at <image> <needle> [near-y] → "cx cy".
 word_at() {
@@ -253,20 +263,52 @@ require_ocr 01_empty "Screenshots" "screenshots section heading"
 require_ocr 01_empty "No screenshots yet" "screenshots empty state"
 require_ocr 01_empty "No downloads yet" "downloads empty state"
 
-# 2. A screenshot landing in the desktop screenshot folder appears while the
-#    panel stays open.
+# 1b. Close the panel: with no captures the Downloads button is not shown.
+"$XDO" key Escape
+sleep 0.5
+if command -v tesseract >/dev/null 2>&1; then
+  if side_text 01_closed | grep -qi "Downloads"; then
+    fail "Downloads button shown with an empty list"
+  fi
+fi
+
+# 2. A screenshot landing in the desktop screenshot folder while the panel is
+#    closed updates the sidebar Downloads button (watcher, not panel render).
 DESKTOP_SHOT="$SEARCH_SCREENSHOT_DIR/Screenshot 2099-01-01 at 01.01.01.png"
 convert -size 480x320 xc:steelblue "$DESKTOP_SHOT"
+BUTTON=0
+for _ in $(seq 1 50); do
+  if ! command -v tesseract >/dev/null 2>&1; then BUTTON=1; break; fi
+  if side_text 02_sidebar | grep -qi "Downloads"; then BUTTON=1; break; fi
+  sleep 0.2
+done
+[ "$BUTTON" = "1" ] || fail "desktop screenshot did not update the sidebar Downloads button while the panel was closed"
+
+# 2b. Opening the panel lists the screenshot that arrived while it was closed.
+"$XDO" key ctrl+j
 FOUND=""
 for _ in $(seq 1 30); do
   shot 02_desktop
+  if ! command -v tesseract >/dev/null 2>&1; then FOUND=1; break; fi
   if text 02_desktop | grep -qi "2099"; then FOUND=1; break; fi
   sleep 0.2
 done
-[ -n "$FOUND" ] || fail "new desktop screenshot did not appear in the open panel"
+[ -n "$FOUND" ] || fail "desktop screenshot that arrived while closed is not listed"
 if command -v tesseract >/dev/null 2>&1; then
   text 02_desktop | grep -qi "Show" || fail "screenshot row actions missing"
 fi
+
+# 2c. A second screenshot landing while the panel stays open appears live.
+DESKTOP_SHOT_LIVE="$SEARCH_SCREENSHOT_DIR/Screenshot 2098-01-01 at 01.01.01.png"
+convert -size 480x320 xc:seagreen "$DESKTOP_SHOT_LIVE"
+LIVE=""
+for _ in $(seq 1 30); do
+  shot 02_desktop_live
+  if ! command -v tesseract >/dev/null 2>&1; then LIVE=1; break; fi
+  if text 02_desktop_live | grep -qi "2098"; then LIVE=1; break; fi
+  sleep 0.2
+done
+[ -n "$LIVE" ] || fail "new desktop screenshot did not appear in the open panel"
 
 # 3. Search's own Ctrl+Shift+P capture is listed too.
 "$XDO" key ctrl+shift+p

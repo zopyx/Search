@@ -1,8 +1,8 @@
-// Screenshots in the Downloads panel: the files Search saves with its own
-// screenshot function (screenshot-YYYYMMDD-HHMMSS.png in the downloads
-// folder) and, when the setting is on, the screenshots the desktop's own
-// screenshot tool wrote into the usual picture folder. Plain GLib + GIO, no
-// GTK, so the naming rules, listing and actions are unit tested headless.
+// The screenshots in Downloads (Settings › Downloads): Search's own captures
+// (screenshot-YYYYMMDD-HHMMSS.png in the downloads folder) and, when the
+// setting is on, the screenshots desktop tools write into the usual picture
+// folder. Plain GLib + GIO, no GTK, so the naming rules, listing and actions
+// are unit tested headless.
 #ifndef SEARCH_SCREENSHOTS_H
 #define SEARCH_SCREENSHOTS_H
 
@@ -48,9 +48,14 @@ char *screenshots_download_dir(void);
 
 // Where the desktop's screenshot tool saves its files: SEARCH_SCREENSHOT_DIR
 // when set (tests), else $XDG_PICTURES_DIR/Screenshots if that folder exists,
-// else $XDG_PICTURES_DIR if it exists, else the desktop folder. Newly
-// allocated.
+// else $XDG_PICTURES_DIR if it exists, else the desktop folder, else
+// ~/Desktop. Newly allocated.
 char *screenshots_desktop_dir(void);
+
+// The folder selection above from explicit values (unit tests and
+// screenshots_desktop_dir): override, pictures/{Screenshots,,}, desktop, home.
+char *screenshots_desktop_dir_from(const char *override, const char *pictures,
+                                   const char *desktop, const char *home);
 
 // The three actions on one screenshot. FALSE and @error set when the file is
 // gone or cannot be opened/shown/removed; never crashes on empty paths.

@@ -2,6 +2,7 @@
 <gresources>
   <gresource prefix="/app/search">
     <file>style.css</file>
+    <file>glass-blur.css</file>
     <file>reader.js</file>
     <file>outline.js</file>
     <file>find.js</file>

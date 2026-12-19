@@ -454,8 +454,9 @@ struct App {
     GPtrArray *downloads; // DownloadItem*
     GPtrArray *screenshot_monitors; // GFileMonitor* watching the screenshot folders
     guint screenshot_refresh_source; // pending re-render after a folder change
-    guint screenshots_poll_source; // fallback poll while the Downloads panel is open
+    guint screenshots_poll_source; // listing poll while the setting is on or the Downloads panel is open
     char *screenshots_signature; // listing the panel last drew, for change detection
+    char *screenshot_watch_key; // folders the current monitors were opened for
     char *skip_duplicate_url; // next download-started for this address was approved
     char *preset_destination; // path picked in the save dialog for the next download
 
@@ -7083,10 +7084,12 @@ static GtkListBoxRow *panel_row_new_indented(App *app, const char *title, const 
     gtk_widget_set_hexpand(texts, TRUE);
     GtkWidget *tl = gtk_label_new(title && title[0] ? title : (url ? url : ""));
     gtk_label_set_ellipsize(GTK_LABEL(tl), PANGO_ELLIPSIZE_END);
+    gtk_label_set_max_width_chars(GTK_LABEL(tl), 28);
     gtk_label_set_xalign(GTK_LABEL(tl), 0.0f);
     gtk_widget_add_css_class(tl, "panel-row-title");
     GtkWidget *sl = gtk_label_new(subtitle ? subtitle : "");
     gtk_label_set_ellipsize(GTK_LABEL(sl), PANGO_ELLIPSIZE_END);
+    gtk_label_set_max_width_chars(GTK_LABEL(sl), 36);
     gtk_label_set_xalign(GTK_LABEL(sl), 0.0f);
     gtk_widget_add_css_class(sl, "panel-row-url");
     gtk_box_append(GTK_BOX(texts), tl);
@@ -8464,7 +8467,7 @@ static void close_panel(App *app) {
     if (!gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer))) return;
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->panel_revealer), FALSE);
     app->panel_mode = PANEL_NONE;
-    if (app->screenshots_poll_source != 0) {
+    if (app->screenshots_poll_source != 0 && !app->settings->show_screenshots) {
         g_source_remove(app->screenshots_poll_source);
         app->screenshots_poll_source = 0;
     }
@@ -8730,16 +8733,39 @@ static char *screenshots_listing_signature(gboolean include_desktop) {
     return g_string_free(signature, FALSE);
 }
 
+static char *screenshots_watch_key(gboolean include_desktop) {
+    char *own = screenshots_download_dir();
+    char *desktop = include_desktop ? screenshots_desktop_dir() : NULL;
+    char *key = g_strdup_printf("%s\n%s\n", own != NULL ? own : "", desktop != NULL ? desktop : "");
+    g_free(own);
+    g_free(desktop);
+    return key;
+}
+
 static gboolean on_screenshots_poll(gpointer data) {
     App *app = data;
-    if (app->panel_mode != PANEL_DOWNLOADS || app->panel_revealer == NULL ||
-        !gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer))) {
+    gboolean panel_open = app->panel_mode == PANEL_DOWNLOADS && app->panel_revealer != NULL &&
+                          gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer));
+    if (!panel_open && !app->settings->show_screenshots) {
         app->screenshots_poll_source = 0;
         return G_SOURCE_REMOVE;
     }
+    // A parent folder being created (e.g. ~/Pictures/Screenshots) changes which
+    // folder the desktop screenshots live in: re-arm the monitors there.
+    char *watch_key = screenshots_watch_key(app->settings->show_screenshots);
+    if (g_strcmp0(watch_key, app->screenshot_watch_key) != 0) {
+        g_free(watch_key);
+        screenshots_monitors_restart(app);
+    } else {
+        g_free(watch_key);
+    }
     char *signature = screenshots_listing_signature(app->settings->show_screenshots);
     if (g_strcmp0(signature, app->screenshots_signature) != 0) {
-        render_panel(app);
+        if (panel_open) render_panel(app);
+        else {
+            g_free(app->screenshots_signature);
+            app->screenshots_signature = g_strdup(signature);
+        }
         update_downloads_button(app);
     }
     g_free(signature);
@@ -8778,7 +8804,7 @@ static void on_screenshot_dir_changed(GFileMonitor *monitor, GFile *file, GFile 
 static void screenshots_monitor_add(App *app, const char *dir) {
     if (dir == NULL || dir[0] == '\0') return;
     GFile *folder = g_file_new_for_path(dir);
-    GFileMonitor *monitor = g_file_monitor_directory(folder, G_FILE_MONITOR_NONE, NULL, NULL);
+    GFileMonitor *monitor = g_file_monitor_directory(folder, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
     g_object_unref(folder);
     if (monitor == NULL) return;
     g_signal_connect(monitor, "changed", G_CALLBACK(on_screenshot_dir_changed), app);
@@ -8802,6 +8828,8 @@ static void screenshots_monitors_restart(App *app) {
         screenshots_monitor_add(app, desktop);
         g_free(desktop);
     }
+    g_free(app->screenshot_watch_key);
+    app->screenshot_watch_key = screenshots_watch_key(app->settings->show_screenshots);
 }
 
 static void update_downloads_button(App *app) {
@@ -11186,6 +11214,7 @@ static void on_show_screenshots_switch(GObject *sw, GParamSpec *spec, gpointer d
     app->settings->show_screenshots = gtk_switch_get_active(GTK_SWITCH(sw));
     settings_save(app->settings);
     screenshots_monitors_restart(app);
+    if (app->settings->show_screenshots) screenshots_poll_ensure(app);
     if (app->panel_mode == PANEL_DOWNLOADS) render_panel(app);
     update_downloads_button(app);
 }
@@ -12593,8 +12622,10 @@ static GtkWidget *build_appearance_page(App *app) {
                    settings_label_row("Translucent glass surfaces",
                                       "Tint the window chrome with GTK CSS alpha (rgba surfaces) for a "
                                       "glass-like look. Needs a compositing display (Mutter, KWin, Xfwm4 "
-                                      "with compositing); without a compositor the window stays opaque, "
-                                      "and the page itself is not blurred.",
+                                      "with compositing); without a compositor the window stays opaque. "
+                                      "On GTK 4.22 and newer, glass panels also blur the page behind them "
+                                      "with CSS backdrop-filter; the desktop and other windows behind "
+                                      "the window are never blurred.",
                                       glass));
 
     GtkWidget *sidebar = gtk_switch_new();
@@ -29416,6 +29447,17 @@ static void app_build_window(App *app, gboolean restore) {
         gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
                                                    GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
         g_object_unref(css);
+        // CSS backdrop-filter arrived in GTK 4.22. Loading the blur rules only
+        // there avoids a "Theme parsing error" on older GTK (e.g. 4.14 in CI).
+        if (gtk_get_major_version() > 4 ||
+            (gtk_get_major_version() == 4 && gtk_get_minor_version() >= 22)) {
+            GtkCssProvider *blur = gtk_css_provider_new();
+            gtk_css_provider_load_from_resource(blur, "/app/search/glass-blur.css");
+            gtk_style_context_add_provider_for_display(gdk_display_get_default(),
+                                                       GTK_STYLE_PROVIDER(blur),
+                                                       GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+            g_object_unref(blur);
+        }
         if (rt != NULL) rt->css_loaded = TRUE;
     }
 
@@ -30178,6 +30220,7 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_box_append(GTK_BOX(app->spaces_box), app->add_space_button);
     open_startup_urls(app);
     screenshots_monitors_restart(app);
+    if (app->settings->show_screenshots) screenshots_poll_ensure(app);
     update_downloads_button(app);
     menu_apply_sidebar(app);
     render_bookmarks_bar(app);
