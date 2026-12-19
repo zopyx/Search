@@ -1,6 +1,6 @@
 # WebAuthn / Passkeys on Linux — status note
 
-**Check date:** 2026-12-18
+**Check date:** 2026-12-19 (initial check 2026-12-18, re-checked unchanged)
 **Status:** **not feasible today — watch upstream; no fake implementation**
 
 This note is the reference for the Linux port's passkey/WebAuthn limitation. It records
@@ -40,11 +40,15 @@ change and without a GLib WebAuthn backend or public API.
   `../../WebKit/WebKitBuild/GTK/CMakeCache.txt` (line 812); no Search build script or
   packaging step sets `ENABLE_WEB_AUTHN`.
 - `linux/src` contains **no WebAuthn/Passkey API calls**: the only references are the
-  static "not available on Linux" texts in `linux/src/main.c` and `linux/src/internal.c`.
+  static "not available on Linux" texts in `linux/src/main.c`, `linux/src/internal.c`
+  and their German translation in `linux/src/i18n.c`.
   `webkit_web_context_*` is used only for the default context and the `search://` URI
   scheme.
-- Neither the 2.54.5 headers nor the exported symbols of the local `libwebkitgtk-6.0.so.4`
-  contain `WebAuthn`, `Passkey`, `PublicKeyCredential` or `WebAuthenticator`.
+- Neither the local 2.54.5 headers (87 files in
+  `../../WebKit-deps/install/include/webkitgtk-6.0/webkit/`) nor the `.sysroot` 2.52.6
+  headers (86 files), nor the exported symbols of either local
+  `libwebkitgtk-6.0.so.4`, contain `WebAuthn`, `Passkey`, `PublicKeyCredential` or
+  `WebAuthenticator`.
 
 ## Upstream evidence
 
@@ -142,6 +146,21 @@ WebExtensions engine (no usable public WebExtensions API in WebKitGTK,
 `ENABLE_WK_WEB_EXTENSIONS=OFF`) — still holds and is independent of WebAuthn.
 Password-manager passkey flows would need either that extension engine plus a
 WebAuthn-capable WebKitGTK, or a native browser passkey backend; neither
-exists. Each issue carries a dated comment pointing here and to the README
-row; no issue was reopened and no implementation was started.
+exists. Each issue carries a closure comment from 2026-12-17 naming the
+missing WebExtensions engine and pointing to the README (none links to this
+note directly, none mentions WebAuthn); no issue was reopened and no
+implementation was started. Re-checked 2026-12-19: all three are still closed
+as `not planned` with the same labels.
+
+## Re-checks
+
+- **2026-12-19 — no change.** webkitgtk.org lists 2.54.5 as newest stable and
+  2.55.2 as newest development release (no 2.54.6 or 2.55.3); the WebKit tags
+  stop at `webkitgtk-2.55.2`; 2.55.2 still sets `ENABLE_WEB_AUTHN ON` in
+  `Source/cmake/OptionsGTK.cmake` line 140 and its
+  `WebAuthenticatorCoordinatorProxyGLib.cpp` `performRequest()` still answers
+  `NotSupportedError "Not implemented."`; the GLib API directory still holds
+  only the HTTP `WebKitAuthenticationRequest`/`WebKitCredential` headers; bugs
+  205350 and 320957 are still `NEW`; issues #8/#9/#23 remain closed as
+  `not planned`.
 

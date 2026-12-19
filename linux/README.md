@@ -1019,7 +1019,7 @@ tesseract; set `EVIDENCE_DIR=…` to keep screenshots and the app log.
 ### WebKitGTK 2.54.5: no WebAuthn API
 
 Status note with the checked versions, upstream evidence and re-check triggers:
-[`docs/webauthn-status.md`](../docs/webauthn-status.md) (checked 2026-12-18;
+[`docs/webauthn-status.md`](../docs/webauthn-status.md) (checked 2026-12-19;
 stable 2.54.5 is built with `ENABLE_WEB_AUTHN=OFF`; the 2.55 development
 series builds the stack but its GLib entry still rejects every request with
 `NotSupportedError` and there is no public GTK/GLib API). README, `search://about`
@@ -1027,8 +1027,8 @@ and Settings › Passwords carry the same statement and the password / clipboard
 one-time-code fallback; no fake passkey implementation is built.
 
 Checked before writing any code, against the headers the build uses
-(`.sysroot/usr/include/webkitgtk-6.0/webkit/` and
-`../../WebKit-deps/install/include/webkitgtk-6.0/webkit/`, all 86 headers)
+(`.sysroot/usr/include/webkitgtk-6.0/webkit/` — 86 files, 2.52.6 — and
+`../../WebKit-deps/install/include/webkitgtk-6.0/webkit/` — 87 files, 2.54.5)
 and the WebKit sources in `../WebKit`:
 
 - **No public GTK API.** Searching the installed headers for
