@@ -2112,8 +2112,62 @@ covers it.
   new-tab field itself (⌘T over a page with the field, Return opens it in a
   tab, Escape / Ctrl+W / click outside puts it away) is ported.
 
+## Window without pins for dragged-out tabs (issue #32)
+
+Checked on the Linux port (GTK 4 + WebKitGTK 2.54.5) for the feature
+request mirrored from upstream driceroland/Search#2627: an option, off by
+default, so that a tab dragged out to its own window (or Window › Move to
+New Window) opens a window without pins (pinned squares, pinned rows, pin
+folders), together with Window › Hide Pins in This Window / Show Pins in
+This Window and a per-window pin choice kept in windows.json. The proposal
+builds on #734 (tabs dragged into their own window) and #2180 (Same tabs in
+every window), and is not implemented upstream either (`Pinless.swift` does
+not exist in `Sources/Search`).
+
+- **The triggering features are not in the Linux port.** Tab rows can only
+  be dragged to reorder within their own space: `on_row_drag_prepare`
+  publishes the `Tab *` pointer as a string and `on_row_drop` inserts it
+  before/after another row of the same `Space`; there is no drag-end
+  handler or window drop target that opens a window. The Window menu holds
+  only **Minimize** and **Zoom**, and the tab row's right-click menu
+  (Pin Tab, Keep Awake, Duplicate Tab, Duplicate in Private Tab, Open in
+  Split View, New Group…, Mute Tab, Close Tab) has no **Move to New
+  Window** and no **Hide Pins**. There is no windows.json and no "Same tabs
+  in every window" setting.
+- **No settings entry.** Settings › Tabs holds only **Restore tabs and
+  spaces**. Settings search for "pins", "dragged out" and "same tabs" each
+  reports *No settings match* (with the query in quotes);
+  `linux/src/settings.c` has no key for per-window pin visibility, and the
+  port has no pinned rows (pins are square tiles and pin folders only).
+- **Every window is its own browser already.** Pins live in the window's
+  session state (`app->pins`), restored from `session.ini` only by the
+  owning window (`restore_session`, `owns_session`); `Ctrl+N`
+  (`open_new_window` → `app_new_window(..., FALSE)`) starts a fresh
+  `Personal` space with a single **New Tab** row and an empty pin list.
+  Windows do not share spaces, tabs or pins, so a new window never shows
+  another window's pins in the first place.
+- **Verified in the real app under Xvfb** (private config, English,
+  session with two pins, one in folder "News"): the first window shows the
+  pin squares H (top row) and E in the "News" folder above the Issue 32
+  Page row; `Ctrl+N` opens a second window with the P (Personal) space
+  chip, one **New Tab** row and no pins or folder; dragging the tab row out
+  of the window to the desktop creates no window and leaves the row in
+  place.
+- **Consequence.** There is nothing to hide on Linux until tab tear-off /
+  Move to New Window and shared tabs between windows (#734, #2180) are
+  ported; a per-window "Hide Pins" toggle would then be the follow-up for
+  the same issue. See the `TEST_PARITY.tsv` notes for `TabTearOffTests`,
+  `RowCarryTests`, `MovePickedTests`, `WindowMoveDraftTests`, `TwinsTests`
+  and `PinKeyTests`.
+
 ## Still to port
 
+- Window without pins for tabs dragged out to their own window (issue #32,
+  upstream driceroland/Search#2627, a proposal not yet in upstream): the
+  port has no tab tear-off / Window › Move to New Window (#734) and no
+  shared tabs or pins between windows (#2180); extra windows (`Ctrl+N`)
+  start fresh with one New Tab and no pins. See "Window without pins for
+  dragged-out tabs (issue #32)".
 - Floating new-tab field and its placeholder after the last tab closes
   (issue #31, upstream driceroland/Search#2642 / `28173577`): the port has
   no **New tab in a floating field** setting (`newtab.floating`); `Ctrl+T`
