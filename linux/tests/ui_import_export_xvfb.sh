@@ -158,8 +158,8 @@ expect_ocr 01_welcome "Welcome to Search" "Bring your browsing over" "What's New
   "Import from Another Browser" "1.0.29"
 geometry_of "$WELCOME_WIN"
 WX=$X; WY=$Y
-# "Import from Another Browser…" sits at (137, 215) in the 660x700 dialog.
-click $((WX + 137)) $((WY + 215)) 0.8
+# "Import from Another Browser…" sits at (137, 232) in the 660x700 dialog.
+click $((WX + 137)) $((WY + 232)) 0.8
 wait_gone '^Welcome to Search$' || fail "Welcome panel did not close after Import shortcut"
 
 IMPORT_WIN="$(wait_win '^Import$')" || fail "Import dialog did not open from Welcome"
@@ -214,10 +214,56 @@ else
   sleep 1.2
   grep -q 'https://chrome.example/' "$HISTORY" || fail "Chrome History SQLite import missing"
   shot 05_import_sqlite
+
+  # 5b. Safari History.db (SQLite, history_items/history_visits), detected by
+  # its tables.
+  click $((IX + 180)) $((IY + 212)) 0.2
+  "$XDO" key ctrl+a
+  "$XDO" type --delay 5 "$FIXTURES/safari_history.sqlite"
+  "$XDO" key Return
+  sleep 1.2
+  grep -q 'https://safari-history.example/old' "$HISTORY" || fail "Safari History.db import missing"
+  shot 05b_import_safari_history
 fi
 
+# 5c. Safari Bookmarks.plist saved as a binary plist (bplist00).
+click $((IX + 180)) $((IY + 212)) 0.2
+"$XDO" key ctrl+a
+"$XDO" type --delay 5 "$FIXTURES/safari_bookmarks_binary.plist"
+"$XDO" key Return
+sleep 1.0
+shot 05c_import_safari_bplist
+grep -q 'https://safari.example/binary' "$BOOKMARKS" || fail "Safari binary plist import missing"
+grep -q 'https://safari.example/deep' "$BOOKMARKS" || fail "Safari nested binary plist bookmark missing"
+grep -q 'folder=Favorites/' "$BOOKMARKS" || fail "Safari binary plist folder missing"
+
+# 5d. Open tabs from a Chrome session file (SNSS): a new space with the tabs.
+click $((IX + 180)) $((IY + 212)) 0.2
+"$XDO" key ctrl+a
+"$XDO" type --delay 5 "$FIXTURES/chrome_session.snss"
+"$XDO" key Return
+sleep 1.5
+shot 05d_import_session_tabs
+grep -q 'Imported 6 tabs' "$ROOT/app.log" || fail "session open-tab import not logged"
+SESSION_FILE="$(grep -rl 'Imported tabs' "$XDG_CONFIG_HOME/search-linux" 2>/dev/null | head -1 || true)"
+[ -n "$SESSION_FILE" ] || fail "Imported tabs space not saved"
+grep -q 'chrome-session.example/grouped' "$SESSION_FILE" || fail "session tab URL not saved"
+
+# 5e. Unpacked extensions folder (a browser's Extensions/<id>/<version>/ tree).
+click $((IX + 180)) $((IY + 212)) 0.2
+"$XDO" key ctrl+a
+"$XDO" type --delay 5 "$FIXTURES/extensions_tree"
+"$XDO" key Return
+sleep 1.2
+shot 05e_import_extensions
+grep -q 'Imported 2 extensions' "$ROOT/app.log" || fail "extension folder import not logged"
+grep -q 'abcabcabcabcabcabcabcabcabcabcab/1.10.0_0' "$XDG_CONFIG_HOME/search-linux/extensions.ini" ||
+  fail "extension folder not stored"
+grep -q 'defdefdefdefdefdefdefdefdefdefde/2.0.0_0' "$XDG_CONFIG_HOME/search-linux/extensions.ini" ||
+  fail "second extension folder not stored"
+
 # Close the Import dialog and verify the Welcome does not appear again.
-click $((IX + 502)) $((IY + 337)) 0.4
+click $((IX + 502)) $((IY + 352)) 0.4
 wait_gone '^Import$' || fail "Import dialog did not close"
 stop_app
 sleep 0.4

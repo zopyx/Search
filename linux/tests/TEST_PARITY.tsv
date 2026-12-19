@@ -201,7 +201,7 @@ Tests/SearchTests/IPhoneAskTests.swift	swift	4		pending	iPhone beta opt-in promp
 Tests/SearchTests/IconBackdropTests.swift	swift	6		pending	pinned icon contrast plate missing in Linux port
 Tests/SearchTests/IconColumnTests.swift	swift	9		pending	Icons-only strip fold and corner close covered by ui_sidebar_xvfb.sh/ui_icons_only_close_xvfb.sh; drag/split gestures untested
 Tests/SearchTests/ImageBackdropTests.swift	swift	2		pending	standalone picture neutral-grey backdrop not tested in Linux
-Tests/SearchTests/ImportFileTests.swift	swift	13		pending	test_migration.c/ui_import_export cover core formats; encrypted Chromium, folder scan/progress/merge, Arc, Safari ZIP missing
+Tests/SearchTests/ImportFileTests.swift	swift	13		pending	test_migration.c/ui_import_export cover core formats incl. Safari binary plist, Safari History.db/export JSON/CSV history and extension folders; encrypted Chromium, folder scan/progress/merge, Arc, Safari ZIP missing
 Tests/SearchTests/ImportSidebarsTests.swift	swift	5		pending	Arc/Dia/Yab sidebar import not ported (Linux importer handles Netscape/JSON/XML)
 Tests/SearchTests/IncreasedContrastTests.swift	swift	6		pending	increased-contrast setting exists; tab-edge contrast rendering untested/missing
 Tests/SearchTests/InspectorDockTests.swift	swift	3		macos-only	WKInspector docking classes are part of macOS WKWebView engine
@@ -354,7 +354,7 @@ Tests/SearchTests/ScrollbarsTests.swift	swift	3	linux/tests/test_settings.c,linu
 Tests/SearchTests/SecureInputReleaseTests.swift	swift	5		macos-only	macOS Secure Event Input/Carbon first-responder refcounting
 Tests/SearchTests/SelectedAddressTests.swift	swift	7		pending	Go to Selection absent in Linux port
 Tests/SearchTests/SessionCookiesTests.swift	swift	19		pending	session cookie persistence/restore/backoff not implemented or untested in Linux
-Tests/SearchTests/SessionImportTests.swift	swift	11		pending	Chromium session-file tab/group import not ported
+Tests/SearchTests/SessionImportTests.swift	swift	11		pending	Chromium session-file tab/group parser ported (migration_tabs_chromium_session, test_migration.c); encrypted sessions, caps UI and Arc/other session formats not in Linux
 Tests/SearchTests/SettingsFindTimingTests.swift	swift	3		pending	Settings index search covered by test_settings_index.c; per-key timing assertion missing
 Tests/SearchTests/SettingsIndexTests.swift	swift	45	linux/tests/test_settings_index.c, linux/tests/test_settings.c	ported	Settings index rows/pages/keyword search and defaults/partial-file behaviour covered
 Tests/SearchTests/SettingsScrollKeptTests.swift	swift	3		pending	Linux Settings is a dialog; settings-tab scroll memory not ported
@@ -466,7 +466,7 @@ Tests/SearchTests/VaultAndUpdaterTests.swift	swift	19		pending	test_password_too
 Tests/SearchTests/VaultMatchingTests.swift	swift	1		macos-only	macOS Keychain Vault account matching
 Tests/SearchTests/VeilingTabSwitchTests.swift	swift	2		pending	Tab picker/veil dismissal behaviour not ported/tested in Linux
 Tests/SearchTests/WakeLatencyTests.swift	swift	3		pending	tab wake latency/draw handoff untested on Linux
-Tests/SearchTests/WebKitImportTests.swift	swift	6		pending	Partial: Safari plist parsing covered by test_migration.c; Orion import and direct ~/Library/Safari file access not in Linux
+Tests/SearchTests/WebKitImportTests.swift	swift	6		pending	Partial: Safari plist parsing (XML and binary) covered by test_migration.c; Orion import and direct ~/Library/Safari file access not in Linux
 Tests/SearchTests/WebmailTests.swift	swift	14		pending	mailto/webmail compose handlers only documented, not implemented
 Tests/SearchTests/WebsitePopupTests.swift	swift	4		pending	Website popup window sizing/capture/notification rules not implemented/tested in Linux
 Tests/SearchTests/WhatsNewTests.swift	swift	14		pending	Linux What's New dialog exists (main.c); changelog counts, settings-row checks and update dot tests missing

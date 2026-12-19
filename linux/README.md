@@ -526,16 +526,31 @@ so the frame is rebuilt in GTK.
   File…** button. It detects the kind automatically and reads files locally
   only: Netscape bookmark HTML; Chrome/Chromium/Edge/Brave Bookmarks JSON
   (`roots` structure); Firefox `bookmarks.json`; Safari `Bookmarks.plist` (XML
-  plist subset); Chrome/Chromium/Edge/Brave History SQLite (`urls`, WebKit
-  timestamps converted to Unix); Firefox `places.sqlite`; Search-style history
-  JSON (`data_type: history`, `time_usec`); password CSV (the Chrome/Edge/
-  Brave/Arc importer from Settings › Passwords, stored only in the keyring);
-  Search spaces JSON; and Search settings/shortcuts transfer `.ini`. SQLite
-  files are opened through the system's `libsqlite3.so.0` at runtime (no
-  development headers or build dependency; the dialog reports when the library
-  is missing). Imported history lands in `history.jsonl` for address-field
-  suggestions, imported bookmarks keep their folders, and errors/status are
-  shown in the dialog and logged without secrets.
+  plist or binary `bplist00` plist, with folders and non-ASCII titles);
+  Chrome/Chromium/Edge/Brave History SQLite (`urls`, WebKit timestamps
+  converted to Unix); Firefox `places.sqlite`; Safari `History.db`
+  (`history_items`/`history_visits`, newest visit per page, Mac absolute time
+  converted); Search history JSON and Safari's "Export Browsing Data" history
+  JSON (`data_type: history`, `time_usec`; redirect steps and failed loads
+  skipped); password CSV (Chrome/Edge/Brave/Arc and Safari exports, from
+  Settings › Passwords, stored only in the keyring); Search spaces JSON;
+  Search settings/shortcuts transfer `.ini`; open tabs from a
+  Chrome/Chromium/Edge/Brave session file (`Current Session`/`Session_*` in a
+  profile's `Sessions/` folder, SNSS format: the tabs, their order, pins and
+  tab-group names land in a new space **Imported tabs**, at most 300 tabs);
+  and unpacked Chrome-style extension folders (a browser's
+  `Extensions/<id>/<version>/` tree, highest version per id, or one extension
+  folder with `manifest.json`; added to Settings › Extensions). A folder path
+  in the field is treated as an extension folder. SQLite files are opened
+  through the system's `libsqlite3.so.0` at runtime (no development headers or
+  build dependency; the dialog reports when the library is missing). Imported
+  history lands in `history.jsonl` for address-field suggestions, imported
+  bookmarks keep their folders, and errors/status are shown in the dialog and
+  logged without secrets. Not possible or not ported on Linux: keychain
+  extraction (Chromium Safe Storage / Safari keychain — use the CSV exports),
+  Safari extensions and the Chrome Web Store, Safari's iCloud open tabs, the
+  Safari export ZIP as a single file (unpack it), and Arc/Zen session formats;
+  see [`../docs/import-export.md`](../docs/import-export.md).
 - **Unified Export menu** (File › **Export**): **Bookmarks as HTML
   (Netscape)…**, **Bookmarks as Bookmark File (.ini)…**, **History as HTML…**,
   **History as JSON…**, **Spaces (JSON)…**, **Settings and Shortcuts…**, and
@@ -1566,7 +1581,7 @@ WebKit libraries to the helpers.
 | `src/hides.c` | Per-host hidden-element rules |
 | `src/adblock.c` | Adblock Plus syntax parser → WebKit content-rule JSON, filter lists, per-site exceptions (`FilterRules.swift`, `Shield.swift`) |
 | `src/importer.c` | Netscape bookmark HTML parser (links and folder hierarchy) |
-| `src/migration.c` | Other-browser import: Chrome/Firefox bookmark JSON, Safari plist, history SQLite (runtime libsqlite3) and JSON, detection and What's New notes parser |
+| `src/migration.c` | Other-browser import: Chrome/Firefox bookmark JSON, Safari plist (XML and binary bplist00), history SQLite (Chrome/Firefox/Safari, runtime libsqlite3) and JSON (Search and Safari export), Chromium open tabs (SNSS session files), unpacked extension folder scan, detection and What's New notes parser |
 | `data/whatsnew.txt` | Bundled release notes for the Welcome panel and Help › What's New |
 | `src/sites.c` | Per-site permissions, tracker-blocking overrides and the Reach Servers switch (`sites.ini`) |
 | `src/reach_local.c` | Reach Servers on This Computer rules: local target/host checks, `searchlocal://` URL rewrite and parse, token validation, CORS preflight decision, header filtering, same-server redirect check |
@@ -2262,12 +2277,18 @@ not exist in `Sources/Search`).
   GitHub Releases, shows a banner, optionally downloads and SHA-256-verifies
   the x86_64 tarball, and offers Relaunch; it never installs automatically.
 - Import extras not ported: automatic discovery of installed browsers' live
-  profile folders (files are chosen explicitly in File › Import…), Safari
-  binary `Bookmarks.plist` (only the XML plist subset is read), Safari
-  history/reading-list import, password keychain extraction from Chrome/Firefox
-  (use the CSV export), open-tab/session import, and extension import. The Mac
-  four-page welcome wizard is a single Welcome panel plus What's New dialog
-  here; default-browser registration is under Settings › Integration and
+  profile folders (files are chosen explicitly in File › Import…), password
+  keychain extraction from Chrome/Firefox/Safari (use the CSV export), Safari
+  extension import and the Chrome Web Store, Safari's iCloud open tabs, the
+  Safari "Export Browsing Data" ZIP as one file (unpack it and import
+  `Bookmarks.html`, the history JSON and `Passwords.csv`), Arc/Zen session
+  formats and Safari's reading list as its own source (Reading List entries in
+  `Bookmarks.plist` come over with the other bookmarks). Safari binary
+  `Bookmarks.plist`, Safari `History.db`/history JSON, Chromium open tabs
+  (SNSS session files) and unpacked Chrome-style extension folders are
+  supported; the matrix is in [`../docs/import-export.md`](../docs/import-export.md).
+  The Mac four-page welcome wizard is a single Welcome panel plus What's New
+  dialog here; default-browser registration is under Settings › Integration and
   e-mail opt-in is not included.
 - AI gaps: the bundled llama.cpp engine (`Engine/search-ai-engine.cpp`,
   `engine.sh`, model download/pinning) is macOS-only (codesign, Metal); Linux

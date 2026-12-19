@@ -1,0 +1,13 @@
+{
+  "metadata": { "data_type": "history", "version": 1 },
+  "history": [
+    { "url": "https://safari-export.example/page", "title": "Safari Export Page",
+      "time_usec": 1700000400000000, "visits_count": 3 },
+    { "url": "https://safari-export.example/redirect", "title": "Redirect step",
+      "time_usec": 1700000300000000, "destination_url": "https://safari-export.example/page" },
+    { "url": "https://safari-export.example/broken", "title": "Broken",
+      "time_usec": 1700000200000000, "latest_visit_was_load_failure": true },
+    { "url": "https://safari-export.example/older", "title": "Older Page",
+      "time_usec": 1700000100000000 }
+  ]
+}

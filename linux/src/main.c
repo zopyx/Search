@@ -17567,8 +17567,8 @@ static void open_welcome(App *app) {
     gtk_box_append(GTK_BOX(box), bring);
     GtkWidget *bring_hint = gtk_label_new(
         "Import bookmarks (Netscape HTML, Chrome/Edge/Brave/Firefox JSON, Safari plist), history "
-        "(Chrome/Firefox SQLite or JSON), passwords (CSV) or settings. Everything is read locally; "
-        "nothing is uploaded.");
+        "(Chrome/Firefox/Safari SQLite or JSON), passwords (CSV), open tabs, extensions or settings. "
+        "Everything is read locally; nothing is uploaded.");
     gtk_label_set_wrap(GTK_LABEL(bring_hint), TRUE);
     gtk_label_set_xalign(GTK_LABEL(bring_hint), 0.0f);
     gtk_widget_add_css_class(bring_hint, "welcome-hint");
@@ -17708,6 +17708,49 @@ static void import_set_status(ImportUi *ui, const char *text) {
         gtk_label_set_text(GTK_LABEL(ui->status), text != NULL ? text : "");
 }
 
+// Adds every unpacked Chrome-style extension found in `path` (a single
+// extension folder, or a browser's Extensions folder with <id>/<version>/)
+// to the extension registry.
+static void import_extensions_path(App *app, ImportUi *ui, const char *path) {
+    char **dirs = migration_extension_dirs(path);
+    guint found = 0, added = 0, failed = 0;
+    for (guint i = 0; dirs != NULL && dirs[i] != NULL; i++) {
+        found++;
+        Extension *ext = NULL;
+        GError *error = NULL;
+        if (!extension_manifest_parse(dirs[i], &ext, &error)) {
+            failed++;
+            g_message("search: import extension: %s: %s", dirs[i],
+                      error != NULL ? error->message : "invalid manifest.json");
+            if (error != NULL) g_error_free(error);
+            continue;
+        }
+        error = NULL;
+        if (app->extensions == NULL || !extensions_store_add(app->extensions, ext, &error)) {
+            failed++;
+            g_message("search: import extension: could not store %s: %s", dirs[i],
+                      error != NULL ? error->message : "no registry");
+            if (error != NULL) g_error_free(error);
+            continue;
+        }
+        added++;
+    }
+    g_strfreev(dirs);
+    if (added > 0) extensions_after_change(app);
+    char *msg = NULL;
+    if (found == 0) {
+        msg = g_strdup("No extension (manifest.json) found in this folder.");
+    } else if (added == found) {
+        msg = g_strdup_printf("Imported %u %s.", added, added == 1 ? "extension" : "extensions");
+    } else {
+        msg = g_strdup_printf("Imported %u of %u %s (%u skipped).", added, found,
+                              found == 1 ? "extension" : "extensions", failed);
+    }
+    import_set_status(ui, msg);
+    g_message("search: import: %s (%s)", msg, path);
+    g_free(msg);
+}
+
 static void import_dialog_run(ImportUi *ui) {
     App *app = ui->app;
     char *path = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(ui->path_entry))));
@@ -17719,6 +17762,15 @@ static void import_dialog_run(ImportUi *ui) {
     GtkStringObject *selected = gtk_drop_down_get_selected_item(GTK_DROP_DOWN(ui->kind_drop));
     const char *selected_id = selected != NULL ? gtk_string_object_get_string(selected) : NULL;
     MigrationKind kind = migration_kind_from_id(selected_id);
+    // A folder is an extension import (a browser's Extensions folder or one
+    // unpacked extension folder); everything else is a file.
+    if (g_file_test(path, G_FILE_TEST_IS_DIR) &&
+        (kind == MIGRATION_AUTO || kind == MIGRATION_EXTENSIONS_DIR)) {
+        import_extensions_path(app, ui, path);
+        menu_refresh(app);
+        g_free(path);
+        return;
+    }
     char *data = NULL;
     gsize len = 0;
     GError *read_error = NULL;
@@ -17855,6 +17907,50 @@ static void import_dialog_run(ImportUi *ui) {
             import_set_status(ui, "Imported settings and shortcuts.");
             g_message("search: import: settings and shortcuts from %s", path);
         }
+    } else if (migration_kind_is_tabs(kind)) {
+        GPtrArray *tabs = migration_tabs_chromium_session(data, len);
+        if (tabs->len == 0) {
+            import_set_status(ui, "No open tabs found in this session file.");
+            g_message("search: import: no open tabs in %s", path);
+        } else {
+            Space *space = add_space_ui(app, "Imported tabs", FALSE);
+            GHashTable *group_ids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+            guint added = 0;
+            for (guint i = 0; i < tabs->len; i++) {
+                ImportedTab *it = g_ptr_array_index(tabs, i);
+                Tab *tab = app_open_tab_in(app, space, it->url, TRUE, it->title);
+                if (tab != NULL && it->group != NULL) {
+                    gpointer gid = g_hash_table_lookup(group_ids, it->group);
+                    if (gid == NULL) {
+                        Group *group = g_new0(Group, 1);
+                        group->space = space;
+                        group->id = ++space->next_group;
+                        group->name = g_strdup(it->group);
+                        group->color = (group->id - 1) % 8;
+                        group->collapsed = FALSE;
+                        g_ptr_array_add(space->groups, group);
+                        gid = GINT_TO_POINTER(group->id);
+                        g_hash_table_insert(group_ids, g_strdup(it->group), gid);
+                    }
+                    tab->group = GPOINTER_TO_INT(gid);
+                }
+                if (it->pinned) pin_add_ex(app, it->url, it->title, FALSE);
+                added++;
+            }
+            g_hash_table_unref(group_ids);
+            rebuild_pins(app);
+            rebuild_sidebar(app);
+            schedule_save(app);
+            switch_space(app, space);
+            char *msg = g_strdup_printf("Imported %u %s into space “%s”.", added,
+                                        added == 1 ? "tab" : "tabs", space->name);
+            import_set_status(ui, msg);
+            g_message("search: import: %s (%s)", msg, path);
+            g_free(msg);
+        }
+        migration_tabs_free(tabs);
+    } else if (migration_kind_is_extensions(kind)) {
+        import_extensions_path(app, ui, path);
     } else {
         import_set_status(ui, "That source is not supported here.");
     }
@@ -17903,8 +17999,8 @@ static void open_import_dialog(App *app, MigrationKind initial_kind) {
     gtk_widget_add_css_class(title, "import-title");
     gtk_box_append(GTK_BOX(box), title);
     GtkWidget *hint = gtk_label_new(
-        "Read bookmarks, history, passwords or settings from another browser or a Search export. "
-        "The file is read locally only; nothing is uploaded.");
+        "Read bookmarks, history, passwords, open tabs, extensions or settings from another browser "
+        "or a Search export. Everything is read locally only; nothing is uploaded.");
     gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
     gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
     gtk_widget_add_css_class(hint, "import-hint");
@@ -17943,8 +18039,8 @@ static void open_import_dialog(App *app, MigrationKind initial_kind) {
 
     GtkWidget *examples = gtk_label_new(
         "Examples: bookmarks.html, Chrome/Edge/Brave Bookmarks, Firefox bookmarks.json, "
-        "Safari Bookmarks.plist, Chrome History, Firefox places.sqlite, passwords.csv, "
-        "search-settings.ini.");
+        "Safari Bookmarks.plist (XML or binary), Chrome History, Firefox places.sqlite, "
+        "Safari History.db, passwords.csv, Current Session, Extensions folder, search-settings.ini.");
     gtk_label_set_wrap(GTK_LABEL(examples), TRUE);
     gtk_label_set_xalign(GTK_LABEL(examples), 0.0f);
     gtk_widget_add_css_class(examples, "import-hint");
