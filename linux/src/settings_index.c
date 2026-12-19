@@ -193,6 +193,9 @@ static const SettingsEntry entries[] = {
     {"downloads.always-show-button", "downloads", "Always show downloads button",
      "Keep the Downloads button in the sidebar even with an empty list.",
      "downloads button sidebar panel always"},
+    {"downloads.screenshots", "downloads", "Show screenshots in Downloads",
+     "List screenshots from your desktop's screenshot folder at the top of the Downloads panel.",
+     "screenshots screenshot capture desktop folder downloads list"},
 
     {"updates.check", "updates", "Check for updates automatically",
      "Ask GitHub Releases for a newer linux-v* release at startup and on the interval.",

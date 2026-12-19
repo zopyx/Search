@@ -346,7 +346,7 @@ Tests/SearchTests/SameSiteFrameSignInTests.swift	swift	4		macos-only	Apple ID sa
 Tests/SearchTests/SavedCardsTests.swift	swift	16		pending	autofill address/card tests exist; Luhn/shelf/context/one-minute rules partial/untested
 Tests/SearchTests/SceneSlotSizingTests.swift	swift	2		macos-only	SwiftUI window slot sizing is macOS-only
 Tests/SearchTests/ScreenPermissionTests.swift	swift	27		pending	Linux site permission storage covered (test_sites.c); WebKit permission-request card lifecycle (screen/camera/notifications) not covered
-Tests/SearchTests/ScreenshotsTests.swift	swift	4		macos-only	macOS screenshot naming/location detection
+Tests/SearchTests/ScreenshotsTests.swift	swift	4	linux/tests/test_screenshots.c,linux/tests/ui_downloads_xvfb.sh	ported	Naming rules (Mac and desktop names), newest-first listing, open/show/remove actions, empty state and desktop folder updates covered; no macOS xattr mark
 Tests/SearchTests/ScriptLittleWindowTests.swift	swift	1		macos-only	macOS Scripting/AppleScript API and little windows not ported
 Tests/SearchTests/ScriptProfilesTests.swift	swift	3		macos-only	AppleScript scripting profiles
 Tests/SearchTests/ScrollRelayTests.swift	swift	1		pending	Reading-progress scroll relay setting not ported
@@ -495,7 +495,7 @@ Tests/agent_pages.py	python	1		pending	Fixture server for Mac agent token tests;
 Tests/agent_tasks.py	python	1		pending	Mac agent/control API not ported; Linux test_search_mcp.py only tests the local MCP server
 Tests/agent_tokens.py	python	1		pending	search-mcp exists (test_search_mcp.py); agent token/round-trip measurement probe not ported
 Tests/apple_open_passwords.py	python	1		macos-only	Apple Passwords app / Apple helper pairing is macOS-only
-Tests/arc_extras.py	python	1		pending	Partially covered: test_devmode.c and ui_polish_xvfb.sh cover Dev Mode and screenshot to Downloads; pin hover glance is not ported
+Tests/arc_extras.py	python	1		pending	Partially covered: test_devmode.c, test_screenshots.c and ui_downloads_xvfb.sh cover Dev Mode and screenshots in Downloads; pin hover glance is not ported
 Tests/arc_folders.py	python	1		pending	Arc spaces/folders import not implemented in Linux importer
 Tests/arc_icons.py	python	1		pending	Arc sidebar/icon import not ported
 Tests/arc_pins.py	python	1		pending	Arc profile import/pin dedupe missing in Linux port

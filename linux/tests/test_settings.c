@@ -55,6 +55,7 @@ int main(void) {
     EXPECT(s->ask_where_to_save == FALSE, "ask where to save off by default");
     EXPECT(s->remember_download_folder == FALSE, "remember last folder off by default");
     EXPECT(s->always_show_downloads == FALSE, "always show downloads button off by default");
+    EXPECT(s->show_screenshots == FALSE, "screenshots in downloads off by default");
     EXPECT(s->download_notifications == TRUE, "download notifications on by default");
     EXPECT(s->last_download_dir != NULL && s->last_download_dir[0] == '\0', "no last folder by default");
     EXPECT(s->block_popups == TRUE, "popup blocker on by default");
@@ -120,6 +121,7 @@ int main(void) {
     s->ask_where_to_save = TRUE;
     s->remember_download_folder = TRUE;
     s->always_show_downloads = TRUE;
+    s->show_screenshots = TRUE;
     s->download_notifications = FALSE;
     g_free(s->last_download_dir);
     s->last_download_dir = g_strdup("/home/someone/Downloads/saved");
@@ -188,6 +190,7 @@ int main(void) {
     EXPECT(again->ask_where_to_save == TRUE, "ask where saved");
     EXPECT(again->remember_download_folder == TRUE, "remember folder saved");
     EXPECT(again->always_show_downloads == TRUE, "always show downloads saved");
+    EXPECT(again->show_screenshots == TRUE, "screenshots in downloads saved");
     EXPECT(again->download_notifications == FALSE, "download notifications saved");
     EXPECT(g_strcmp0(again->last_download_dir, "/home/someone/Downloads/saved") == 0, "last folder saved");
     EXPECT(again->translate_enabled == FALSE, "translate toggle saved");
@@ -451,6 +454,7 @@ int main(void) {
     source->ask_where_to_save = TRUE;
     source->remember_download_folder = TRUE;
     source->always_show_downloads = TRUE;
+    source->show_screenshots = TRUE;
     source->download_notifications = FALSE;
     source->translate_enabled = FALSE;
     g_free(source->proxy);
@@ -489,6 +493,7 @@ int main(void) {
     EXPECT(dest->ask_where_to_save == TRUE, "import ask where");
     EXPECT(dest->remember_download_folder == TRUE, "import remember folder");
     EXPECT(dest->always_show_downloads == TRUE, "import always show downloads");
+    EXPECT(dest->show_screenshots == TRUE, "import screenshots in downloads");
     EXPECT(dest->download_notifications == FALSE, "import download notifications");
     EXPECT(dest->translate_enabled == FALSE, "import translate enabled");
     EXPECT(g_strcmp0(dest->proxy, "http://127.0.0.1:8080") == 0, "import proxy");

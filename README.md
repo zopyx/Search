@@ -25,11 +25,11 @@ The original **Search for macOS** by Office Commun is available at [searchbrowse
 [![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
 [![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
 [![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
-[![Linux tests: 90 files](https://img.shields.io/badge/Linux_tests-90_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 92 files](https://img.shields.io/badge/Linux_tests-92_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Linux-specific tests: 61](https://img.shields.io/badge/Linux--specific_tests-61-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Ported from macOS: 32 test files](https://img.shields.io/badge/Ported_from_macOS-32_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
-[![Tests passing: 90/90](https://img.shields.io/badge/Tests_passing-90%2F90-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![UI tests passing: 33/33](https://img.shields.io/badge/UI_tests_passing-33%2F33-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Ported from macOS: 33 test files](https://img.shields.io/badge/Ported_from_macOS-33_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 92/92](https://img.shields.io/badge/Tests_passing-92%2F92-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![UI tests passing: 34/34](https://img.shields.io/badge/UI_tests_passing-34%2F34-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Parity tracked: 149/986](https://img.shields.io/badge/Parity_tracked-149%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
 [![Coverage: not measured](https://img.shields.io/badge/Coverage-not_measured-9f9f9f)](linux/tests/TEST_OVERVIEW.md)
 <!-- test-badges:end -->
@@ -62,7 +62,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Bookmarks bar + folders + manager | ✅ | ✅ | Bar (titles/icons), folders, context menus, manager, HTML/INI export/import; drag a bookmark to reorder it on the bar or in the manager, drop it onto a folder to move it in, ↑/↓ buttons too (`test_bookmarks.c`, `ui_bookmarks_reorder_xvfb.sh`) |
 | Bookmarks import from browsers | ✅ Chrome/Arc/Firefox/Zen/Safari etc. | 🟡 | Netscape HTML + folders; Chrome/Edge/Brave `Bookmarks` JSON, Firefox `bookmarks.json`, Safari `Bookmarks.plist` (XML or binary plist); Arc/Zen native formats not read (`test_migration.c`, [`docs/import-export.md`](docs/import-export.md)) |
 | History panel / cleanup / export | ✅ searchable, export, clear | ✅ | Delete entry/host/all, HTML/JSON export, time-range clear |
-| Downloads panel | ✅ speed, ask-save, duplicate warn, open/show, screenshots | ✅ | Speed, cancel/resume/retry, open/show/remove, duplicate warn, save dialogs; screenshot list missing |
+| Downloads panel | ✅ speed, ask-save, duplicate warn, open/show, screenshots | ✅ | Speed, cancel/resume/retry, open/show/remove, duplicate warn, save dialogs; Screenshots section at the top of the panel listing Search's own captures and, with Settings › Downloads › Show screenshots in Downloads, the desktop screenshot folder (newest first, Open/Show/remove, live folder monitor + listing poll; drag onto a page not ported; `test_screenshots.c`, `ui_downloads_xvfb.sh`) |
 | Site card / per-site settings | ✅ | ✅ | ⓘ button/View › Site Settings: per-site adblock, permissions, hide rules, clear site data |
 | Site permissions management | ✅ | ✅ | Camera/mic/notifications remembered per host; geolocation uses generic dialog |
 | Passwords: save/fill keyring | ✅ macOS Keychain/Apple Passwords | ✅ | libsecret Secret Service, click-only “Sign in as”, save dialog, keyring store |
@@ -105,7 +105,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | HTTP auth / proxy auth / client certificates | ✅ | ✅ | Basic/Digest/Proxy auth dialog + libsecret remember, PEM/PKCS#12 client certs + PIN; cert choice session-only, no keyring enumeration |
 | Per-space proxy (issue #26) | 🟡 browser-wide only; per-space asked for in upstream #2619 | ✅ | Space Settings › Proxy: Use browser setting / Direct / Custom (`http://host:port`, `socks5://host:port`); an overridden space keeps its own `WebKitNetworkSession` (own cookies/sign-ins under `<profile data>/spaces/<space-id>`), fails closed when the proxy is unreachable or the stored value is invalid, and rebinds live tabs on change; `test_spaceproxy.c`, `ui_space_proxy_xvfb.sh`; see "Per-space proxy" in [`linux/README.md`](linux/README.md) |
 | DNS retry / captive portal | ✅ | ✅ | Friendly error page + native Retry, DNS retries 1/3/8 s, captive-portal probe + banner/Open Login Page; always on after failed loads |
-| Fullscreen / motion / scrollbar / transparency polish | ✅ | ✅ | F11/Esc fullscreen + sidebar hide, reduce motion, scrollbar system/overlay/hidden, glass CSS when composited, pointer lock, screenshot to Downloads + notification; no backdrop blur/desktop screenshot watcher |
+| Fullscreen / motion / scrollbar / transparency polish | ✅ | ✅ | F11/Esc fullscreen + sidebar hide, reduce motion, scrollbar system/overlay/hidden, glass CSS when composited, pointer lock, screenshot to Downloads + notification, desktop screenshots listable in Downloads (Settings › Downloads › Show screenshots in Downloads); no backdrop blur |
 | Default browser / `.desktop` / desktop notifications / single instance | ✅ system integration | ✅ | `search.desktop` + installer/`make install-desktop`, xdg-mime/xdg-settings, Settings › Integration, GApplication single instance + URL forwarding, download notifications; mailto/webmail handler only documented |
 | Accessibility / high contrast / i18n / TidyTitles | ✅ | 🟡 | Settings › Accessibility (contrast, larger tabs, reduced motion, focus rings, TidyTitles), accessible labels/focus; i18n scaffolding + German catalogue only for Settings frame/Accessibility, rest English |
 | iCloud sync | ✅ | ➖ | No Linux counterpart; folder-sync alternative documented in integration card |

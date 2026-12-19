@@ -86,6 +86,7 @@ int main(void) {
     hits = settings_index_search("download");
     EXPECT(results_contain(hits, "downloads.warn-duplicates"), "search download duplicate");
     EXPECT(results_contain(hits, "downloads.always-show-button"), "search download button");
+    EXPECT(settings_index_matches("downloads.screenshots", "screenshots"), "search downloads screenshots");
     g_ptr_array_unref(hits);
 
     hits = settings_index_search("export settings");

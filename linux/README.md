@@ -255,9 +255,21 @@ so the frame is rebuilt in GTK.
     `WEBKIT_SNAPSHOT_REGION_VISIBLE`) and writes `screenshot-YYYYMMDD-HHMMSS.png`
     into the Downloads folder (`g_get_user_special_dir(DOWNLOAD)`, falling back
     to `~/Downloads` if no XDG user directory is configured). The file is
-    added to the downloads panel as a finished row with **Open**, **Show** and
-    remove buttons, and a desktop notification says where it went. It is the
-    visible viewport, not a full-document capture.
+    listed in the **Screenshots** section at the top of the downloads panel
+    with **Open**, **Show** (file manager) and remove (deletes the file)
+    buttons, newest first, and a desktop notification says where it went. It
+    is the visible viewport, not a full-document capture. The section always
+    shows Search's own captures from the downloads folder (so they survive a
+    restart and Clear List); with Settings › Downloads › **Show screenshots
+    in Downloads** it also lists screenshots written by the desktop's
+    screenshot tool into `$XDG_PICTURES_DIR/Screenshots` (else
+    `$XDG_PICTURES_DIR`, else the desktop folder; `SEARCH_SCREENSHOT_DIR`
+    overrides it for tests). Files are matched by image kind and the
+    multilingual screenshot names (Mac, GNOME `Screenshot from …`, KDE/xfce
+    `Screenshot_…`, `Bildschirmfoto vom …`, …), sorted newest first. A
+    folder monitor plus a once-a-second listing check while the panel is open
+    updates the list without reopening it. The Settings switch is off by
+    default because it reads a folder of yours, as on the Mac.
   * **Pointer lock**: WebKitGTK has `WebKitPointerLockPermissionRequest`.
     A page's `requestPointerLock()` from its own user gesture is allowed only
     for the active tab; background tabs are denied. No allow/deny dialog is
@@ -656,7 +668,8 @@ so the frame is rebuilt in GTK.
   in `keywords.ini`); *Tabs* — session restore and tab memory (**Put
   inactive tabs to sleep**, sleep after minutes, most loaded tabs);
   *Downloads* — warn before downloading again, ask where to save each file,
-  remember last folder, always show downloads button; *Updates* — automatic
+  remember last folder, always show downloads button, show screenshots in
+  Downloads; *Updates* — automatic
   GitHub Releases check toggle, interval in hours, **Check Now**, releases
   link, optional verified tarball download, **Relaunch** and update status;
   *Privacy* — clear
@@ -1213,7 +1226,7 @@ Settings › Keyboard & Mouse › Shortcuts (stored in
 | `Ctrl+Alt+N` | Split / add the active tab to a split view |
 | `Ctrl+Alt+Shift+N` | Separate Split Tabs (dissolve the split view) |
 | `Ctrl+P` | Print |
-| `Ctrl+Shift+P` | Take Screenshot (PNG in Downloads, listed in the downloads panel) |
+| `Ctrl+Shift+P` | Take Screenshot (PNG in Downloads, listed in the Screenshots section of the downloads panel) |
 | `F10` / `Alt` | Open the main menu |
 | `F11` | Full screen (Esc leaves when in full screen) |
 | `Ctrl+Shift+P` | Float Video (Picture in Picture) |
@@ -1377,6 +1390,7 @@ make               # ./search.bin, started by ./search
 ./tests/ui_pip_xvfb.sh         # Picture-in-Picture, MPRIS and video fullscreen UI test (display :61)
 ./tests/ui_import_export_xvfb.sh # welcome + unified Import UI test (display :58)
 ./tests/ui_polish_xvfb.sh      # optional Xvfb UI test (fullscreen, screenshot, pointer lock, settings, display :56)
+./tests/ui_downloads_xvfb.sh   # screenshots list in the Downloads panel (empty state, live folder update, open/show/remove, display :137)
 ./tests/ui_http_auth_xvfb.sh   # HTTP/proxy auth, keyring, captive portal, DNS retry (display :55)
 ./tests/ui_integration_xvfb.sh # optional Xvfb UI test (Settings › Integration, single instance, notification, display :53)
 ./search           # start it
@@ -1618,7 +1632,7 @@ WebKit libraries to the helpers.
 | `search-mcp` | Stdio MCP server for AI tools (stdlib Python) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), `test_media_js.js` (What's playing watcher: cached media scan and state), `test_spaceproxy.c` and `ui_space_proxy_xvfb.sh` (per-space proxy parsing/routing; Work/Home/Direct routes, invalid address refused, unreachable proxy fails closed; display `:246`), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), `test_media_js.js` (What's playing watcher: cached media scan and state), `test_spaceproxy.c` and `ui_space_proxy_xvfb.sh` (per-space proxy parsing/routing; Work/Home/Direct routes, invalid address refused, unreachable proxy fails closed; display `:246`), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `test_screenshots.c` and `ui_downloads_xvfb.sh` (screenshots list in Downloads: naming rules, newest-first listing, open/show/remove, empty state, live desktop folder update; display `:137`), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
 
 ## Memory and CPU
 
@@ -2254,10 +2268,12 @@ not exist in `Sources/Search`).
   new-tab background presets).
 - Liquid Glass extras (backdrop blur, clearness/grain sliders and glass style
   presets); the Linux glass option is GTK CSS alpha only and needs a
-  compositor. Screenshots taken by other desktop tools are not watched into
-  Downloads (the Mac `Screenshots.swift` folder watcher); Search's own
-  Ctrl+Shift+P snapshot is saved there and listed. Pointer lock has no saved
-  per-site permission rule — only the active tab is granted.
+  compositor. Screenshots from the desktop's own tool are listed in Downloads
+  with Settings › Downloads › Show screenshots in Downloads on, as on the Mac
+  `Screenshots.swift` folder watcher, but without the macOS
+  `kMDItemIsScreenCapture` mark (the folder and the multilingual names decide)
+  and without dragging a row from the list onto a page. Pointer lock has no
+  saved per-site permission rule — only the active tab is granted.
 - Client certificate identities from the system keyring: WebKitGTK exposes the
   per-challenge `WebKitCredential` API (used here with a file picker for PEM /
   PKCS#12) but no public identity enumeration/issuer filtering or per-site

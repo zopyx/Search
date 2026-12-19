@@ -33,6 +33,7 @@
 #include "shortcuts.h"
 #include "privacy.h"
 #include "downloads.h"
+#include "screenshots.h"
 #include "filters.h"
 #include "adblock.h"
 #include "suggest.h"
@@ -429,6 +430,10 @@ struct App {
     GPtrArray *pins;    // Pin*
     GPtrArray *closed;  // ClosedTab*
     GPtrArray *downloads; // DownloadItem*
+    GPtrArray *screenshot_monitors; // GFileMonitor* watching the screenshot folders
+    guint screenshot_refresh_source; // pending re-render after a folder change
+    guint screenshots_poll_source; // fallback poll while the Downloads panel is open
+    char *screenshots_signature; // listing the panel last drew, for change detection
     char *skip_duplicate_url; // next download-started for this address was approved
     char *preset_destination; // path picked in the save dialog for the next download
 
@@ -636,6 +641,8 @@ static void rebuild_panel_actions(App *app);
 static void update_downloads_button(App *app);
 static void open_download_file(DownloadItem *item);
 static void show_download_in_folder(DownloadItem *item);
+static void screenshots_monitors_restart(App *app);
+static void screenshots_poll_ensure(App *app);
 static void close_panel(App *app);
 static void on_counted_matches(WebKitFindController *fc, guint count, gpointer data);
 static void apply_hide_rules(Tab *tab);
@@ -6834,6 +6841,19 @@ static void panel_add_empty(App *app, const char *text) {
     gtk_list_box_append(app->panel_rows, label);
 }
 
+static void panel_set_status(App *app, const char *text);
+
+static void panel_add_section(App *app, const char *title) {
+    GtkWidget *row = gtk_list_box_row_new();
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), FALSE);
+    gtk_list_box_row_set_selectable(GTK_LIST_BOX_ROW(row), FALSE);
+    GtkWidget *label = gtk_label_new(title);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_widget_add_css_class(label, "panel-section");
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), label);
+    gtk_list_box_append(app->panel_rows, row);
+}
+
 static void on_panel_row_activated(GtkListBox *list, GtkListBoxRow *row, gpointer data) {
     (void)list;
     App *app = data;
@@ -6853,6 +6873,15 @@ static void on_panel_row_activated(GtkListBox *list, GtkListBoxRow *row, gpointe
     DownloadItem *item = g_object_get_data(G_OBJECT(row), "download");
     if (item != NULL) {
         if (item->info.done) open_download_file(item);
+        return;
+    }
+    const char *shot = g_object_get_data(G_OBJECT(row), "screenshot");
+    if (shot != NULL) {
+        GError *error = NULL;
+        if (!screenshots_open(shot, &error)) {
+            if (error != NULL) g_error_free(error);
+            panel_set_status(app, "Could not open screenshot");
+        }
         return;
     }
     const char *url = g_object_get_data(G_OBJECT(row), "url");
@@ -7885,6 +7914,9 @@ static void on_download_remove_clicked(GtkButton *button, gpointer data);
 static void on_download_open_clicked(GtkButton *button, gpointer data);
 static void on_download_show_clicked(GtkButton *button, gpointer data);
 static void on_downloads_clear_clicked(GtkButton *button, gpointer data);
+static void on_screenshot_open_clicked(GtkButton *button, gpointer data);
+static void on_screenshot_show_clicked(GtkButton *button, gpointer data);
+static void on_screenshot_remove_clicked(GtkButton *button, gpointer data);
 
 static void rebuild_panel_actions(App *app) {
     if (app->panel_actions == NULL) return;
@@ -8026,6 +8058,34 @@ static void render_panel(App *app) {
         }
         history_entries_free(rows);
     } else if (app->panel_mode == PANEL_DOWNLOADS) {
+        GPtrArray *shots = screenshots_list(app->settings->show_screenshots);
+        GString *signature = g_string_new(NULL);
+        panel_add_section(app, "Screenshots");
+        if (shots->len == 0) panel_add_empty(app, "No screenshots yet");
+        for (guint i = 0; i < shots->len; i++) {
+            ScreenshotEntry *shot = g_ptr_array_index(shots, i);
+            g_string_append_printf(signature, "%s\t%" G_GINT64_FORMAT "\n", shot->path, shot->mtime_us);
+            GtkListBoxRow *row = panel_row_new(app, shot->name, shot->path, NULL);
+            gtk_list_box_row_set_activatable(row, TRUE);
+            g_object_set_data_full(G_OBJECT(row), "screenshot", g_strdup(shot->path), g_free);
+            GtkWidget *open = panel_row_button(row, "Open", "Open the screenshot", "panel-row-action");
+            g_object_set_data(G_OBJECT(open), "app", app);
+            g_object_set_data_full(G_OBJECT(open), "screenshot", g_strdup(shot->path), g_free);
+            g_signal_connect(open, "clicked", G_CALLBACK(on_screenshot_open_clicked), NULL);
+            GtkWidget *show = panel_row_button(row, "Show", "Show in file manager", "panel-row-action");
+            g_object_set_data(G_OBJECT(show), "app", app);
+            g_object_set_data_full(G_OBJECT(show), "screenshot", g_strdup(shot->path), g_free);
+            g_signal_connect(show, "clicked", G_CALLBACK(on_screenshot_show_clicked), NULL);
+            GtkWidget *remove = panel_row_button(row, "\xe2\x9c\x95", "Delete this screenshot",
+                                                 "panel-row-remove");
+            g_object_set_data(G_OBJECT(remove), "app", app);
+            g_object_set_data_full(G_OBJECT(remove), "screenshot", g_strdup(shot->path), g_free);
+            g_signal_connect(remove, "clicked", G_CALLBACK(on_screenshot_remove_clicked), NULL);
+        }
+        g_ptr_array_unref(shots);
+        g_free(app->screenshots_signature);
+        app->screenshots_signature = g_string_free(signature, FALSE);
+        panel_add_section(app, "Downloads");
         if (app->downloads->len == 0) panel_add_empty(app, "No downloads yet");
         for (guint i = 0; i < app->downloads->len; i++) {
             DownloadItem *item = g_ptr_array_index(app->downloads, i);
@@ -8119,6 +8179,7 @@ static void toggle_panel(App *app, enum PanelMode mode) {
     gtk_editable_set_text(GTK_EDITABLE(app->panel_filter), "");
     rebuild_panel_actions(app);
     if (mode == PANEL_OUTLINE) request_outline(app);
+    if (mode == PANEL_DOWNLOADS) screenshots_poll_ensure(app);
     render_panel(app);
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->panel_revealer), TRUE);
     menu_refresh(app);
@@ -8128,6 +8189,10 @@ static void close_panel(App *app) {
     if (!gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer))) return;
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->panel_revealer), FALSE);
     app->panel_mode = PANEL_NONE;
+    if (app->screenshots_poll_source != 0) {
+        g_source_remove(app->screenshots_poll_source);
+        app->screenshots_poll_source = 0;
+    }
     if (app->active) gtk_widget_grab_focus(app->active->view);
     menu_refresh(app);
 }
@@ -8379,6 +8444,91 @@ static void download_item_free(gpointer data) {
     g_free(item);
 }
 
+static char *screenshots_listing_signature(gboolean include_desktop) {
+    GPtrArray *entries = screenshots_list(include_desktop);
+    GString *signature = g_string_new(NULL);
+    for (guint i = 0; i < entries->len; i++) {
+        ScreenshotEntry *entry = g_ptr_array_index(entries, i);
+        g_string_append_printf(signature, "%s\t%" G_GINT64_FORMAT "\n", entry->path, entry->mtime_us);
+    }
+    g_ptr_array_unref(entries);
+    return g_string_free(signature, FALSE);
+}
+
+static gboolean on_screenshots_poll(gpointer data) {
+    App *app = data;
+    if (app->panel_mode != PANEL_DOWNLOADS || app->panel_revealer == NULL ||
+        !gtk_revealer_get_reveal_child(GTK_REVEALER(app->panel_revealer))) {
+        app->screenshots_poll_source = 0;
+        return G_SOURCE_REMOVE;
+    }
+    char *signature = screenshots_listing_signature(app->settings->show_screenshots);
+    if (g_strcmp0(signature, app->screenshots_signature) != 0) {
+        render_panel(app);
+        update_downloads_button(app);
+    }
+    g_free(signature);
+    return G_SOURCE_CONTINUE;
+}
+
+static void screenshots_poll_ensure(App *app) {
+    if (app == NULL || app->screenshots_poll_source != 0) return;
+    app->screenshots_poll_source = g_timeout_add(1000, on_screenshots_poll, app);
+}
+
+static gboolean on_screenshots_refresh_timeout(gpointer data) {
+    App *app = data;
+    app->screenshot_refresh_source = 0;
+    if (app->panel_mode == PANEL_DOWNLOADS) render_panel(app);
+    update_downloads_button(app);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_screenshot_dir_changed(GFileMonitor *monitor, GFile *file, GFile *other,
+                                      GFileMonitorEvent event, gpointer data) {
+    (void)monitor;
+    (void)file;
+    (void)other;
+    App *app = data;
+    if (app == NULL || app->screenshot_refresh_source != 0) return;
+    if (event != G_FILE_MONITOR_EVENT_CREATED && event != G_FILE_MONITOR_EVENT_DELETED &&
+        event != G_FILE_MONITOR_EVENT_MOVED_IN && event != G_FILE_MONITOR_EVENT_MOVED_OUT &&
+        event != G_FILE_MONITOR_EVENT_RENAMED && event != G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT)
+        return;
+    // Screenshot tools write under a temporary name and rename: read the
+    // folder once the short burst of changes has settled.
+    app->screenshot_refresh_source = g_timeout_add(200, on_screenshots_refresh_timeout, app);
+}
+
+static void screenshots_monitor_add(App *app, const char *dir) {
+    if (dir == NULL || dir[0] == '\0') return;
+    GFile *folder = g_file_new_for_path(dir);
+    GFileMonitor *monitor = g_file_monitor_directory(folder, G_FILE_MONITOR_NONE, NULL, NULL);
+    g_object_unref(folder);
+    if (monitor == NULL) return;
+    g_signal_connect(monitor, "changed", G_CALLBACK(on_screenshot_dir_changed), app);
+    g_ptr_array_add(app->screenshot_monitors, monitor);
+}
+
+static void screenshots_monitors_restart(App *app) {
+    if (app == NULL) return;
+    if (app->screenshot_monitors == NULL)
+        app->screenshot_monitors = g_ptr_array_new_with_free_func(g_object_unref);
+    for (guint i = 0; i < app->screenshot_monitors->len; i++) {
+        GFileMonitor *monitor = g_ptr_array_index(app->screenshot_monitors, i);
+        g_file_monitor_cancel(monitor);
+    }
+    g_ptr_array_set_size(app->screenshot_monitors, 0);
+    char *own = screenshots_download_dir();
+    screenshots_monitor_add(app, own);
+    g_free(own);
+    if (app->settings->show_screenshots) {
+        char *desktop = screenshots_desktop_dir();
+        screenshots_monitor_add(app, desktop);
+        g_free(desktop);
+    }
+}
+
 static void update_downloads_button(App *app) {
     if (app->downloads_button == NULL) return;
     if (!app->settings->sidebar_show_downloads) {
@@ -8386,6 +8536,7 @@ static void update_downloads_button(App *app) {
         return;
     }
     guint total = app->downloads ? app->downloads->len : 0;
+    total += screenshots_count(app->settings->show_screenshots);
     guint active = 0;
     for (guint i = 0; app->downloads && i < app->downloads->len; i++) {
         DownloadItem *item = g_ptr_array_index(app->downloads, i);
@@ -8454,6 +8605,44 @@ static void on_download_open_clicked(GtkButton *button, gpointer data) {
 static void on_download_show_clicked(GtkButton *button, gpointer data) {
     (void)data;
     show_download_in_folder(g_object_get_data(G_OBJECT(button), "download"));
+}
+
+static void on_screenshot_open_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "app");
+    const char *path = g_object_get_data(G_OBJECT(button), "screenshot");
+    if (app == NULL || path == NULL) return;
+    GError *error = NULL;
+    if (!screenshots_open(path, &error)) {
+        if (error != NULL) g_error_free(error);
+        panel_set_status(app, "Could not open screenshot");
+    }
+}
+
+static void on_screenshot_show_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "app");
+    const char *path = g_object_get_data(G_OBJECT(button), "screenshot");
+    if (app == NULL || path == NULL) return;
+    GError *error = NULL;
+    if (!screenshots_reveal(path, &error)) {
+        if (error != NULL) g_error_free(error);
+        panel_set_status(app, "Could not show screenshot");
+    }
+}
+
+static void on_screenshot_remove_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    App *app = g_object_get_data(G_OBJECT(button), "app");
+    const char *path = g_object_get_data(G_OBJECT(button), "screenshot");
+    if (app == NULL || path == NULL) return;
+    GError *error = NULL;
+    if (!screenshots_remove(path, &error)) {
+        if (error != NULL) g_error_free(error);
+        panel_set_status(app, "Could not remove screenshot");
+    }
+    if (app->panel_mode == PANEL_DOWNLOADS) render_panel(app);
+    update_downloads_button(app);
 }
 
 static void detach_and_cancel(DownloadItem *item) {
@@ -8530,20 +8719,17 @@ static void on_downloads_clear_clicked(GtkButton *button, gpointer data) {
 typedef struct {
     App *app;
     char *path;
-    char *name;
-    char *url;
 } ScreenshotCtx;
 
 static void screenshot_ctx_free(ScreenshotCtx *ctx) {
     if (ctx == NULL) return;
     g_free(ctx->path);
-    g_free(ctx->name);
-    g_free(ctx->url);
     g_free(ctx);
 }
 
-// The visible snapshot of the active page, saved as a PNG in Downloads and
-// listed as a finished download row (the same list the downloads panel shows).
+// The visible snapshot of the active page, saved as a PNG in Downloads; the
+// downloads panel lists it in its Screenshots section like every other
+// screenshot file in the downloads folder.
 static void on_screenshot_ready(GObject *source, GAsyncResult *res, gpointer data) {
     ScreenshotCtx *ctx = data;
     App *app = ctx->app;
@@ -8562,20 +8748,11 @@ static void on_screenshot_ready(GObject *source, GAsyncResult *res, gpointer dat
         screenshot_ctx_free(ctx);
         return;
     }
-    DownloadItem *item = g_new0(DownloadItem, 1);
-    item->app = app;
-    item->info.url = g_strdup(ctx->url);
-    item->info.name = g_strdup(ctx->name);
-    item->info.path = g_strdup(ctx->path);
-    item->info.progress = 1.0;
-    item->info.shown_percent = 100;
-    item->info.done = TRUE;
-    g_ptr_array_add(app->downloads, item);
     char *msg = g_strdup_printf("Screenshot saved to %s", ctx->path);
     panel_set_status(app, msg);
     g_free(msg);
-    update_downloads_button(app);
     if (app->panel_mode == PANEL_DOWNLOADS) render_panel(app);
+    update_downloads_button(app);
     if (app->gapp != NULL) {
         GNotification *notice = g_notification_new("Screenshot saved");
         g_notification_set_body(notice, ctx->path);
@@ -8605,12 +8782,10 @@ static void take_screenshot(App *app) {
     g_free(stamp);
     char *path = downloads_unique_path(dir, base);
     g_free(dir);
+    g_free(base);
     ScreenshotCtx *ctx = g_new0(ScreenshotCtx, 1);
     ctx->app = app;
     ctx->path = path;
-    ctx->name = base;
-    const char *uri = tab_url(app->active);
-    ctx->url = g_strdup(uri ? uri : "");
     webkit_web_view_get_snapshot(WEBKIT_WEB_VIEW(app->active->view), WEBKIT_SNAPSHOT_REGION_VISIBLE,
                                  WEBKIT_SNAPSHOT_OPTIONS_NONE, NULL, on_screenshot_ready, ctx);
 }
@@ -10311,6 +10486,16 @@ static void on_download_notifications_switch(GObject *sw, GParamSpec *spec, gpoi
     settings_save(app->settings);
 }
 
+static void on_show_screenshots_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->show_screenshots = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    screenshots_monitors_restart(app);
+    if (app->panel_mode == PANEL_DOWNLOADS) render_panel(app);
+    update_downloads_button(app);
+}
+
 static void on_suggest_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     (void)spec;
     App *app = data;
@@ -11914,6 +12099,15 @@ static GtkWidget *build_downloads_page(App *app) {
     gtk_box_append(GTK_BOX(box),
                    settings_label_row("Always show downloads button",
                                       "Keep the Downloads button in the sidebar even with an empty list.", always_dl));
+
+    GtkWidget *screenshots = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(screenshots), app->settings->show_screenshots);
+    g_signal_connect(screenshots, "notify::active", G_CALLBACK(on_show_screenshots_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Show screenshots in Downloads",
+                                      "List screenshots from your desktop's screenshot folder at the top of the "
+                                      "Downloads panel.",
+                                      screenshots));
 
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
     return scroll;
@@ -25059,6 +25253,7 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_widget_add_css_class(app->panel_status, "panel-status");
     gtk_label_set_xalign(GTK_LABEL(app->panel_status), 0.0f);
     gtk_label_set_ellipsize(GTK_LABEL(app->panel_status), PANGO_ELLIPSIZE_END);
+    gtk_label_set_max_width_chars(GTK_LABEL(app->panel_status), 42);
     gtk_widget_set_visible(app->panel_status, FALSE);
     gtk_box_append(GTK_BOX(panel), app->panel_status);
 
@@ -25431,6 +25626,7 @@ static void app_build_window(App *app, gboolean restore) {
     g_signal_connect(app->add_space_button, "clicked", G_CALLBACK(on_add_space_clicked), app);
     gtk_box_append(GTK_BOX(app->spaces_box), app->add_space_button);
     open_startup_urls(app);
+    screenshots_monitors_restart(app);
     update_downloads_button(app);
     menu_apply_sidebar(app);
     render_bookmarks_bar(app);

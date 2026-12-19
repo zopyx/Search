@@ -268,6 +268,9 @@ row.tab-row:hover .tab-close, row.tab-row.active:hover .tab-close { opacity: 1; 
 .panel-empty { padding: 14px; font-size: 12px; }
 .light .panel-empty { color: #8c8c8c; }
 .dark .panel-empty { color: #949494; }
+.panel-section { padding: 10px 14px 4px; font-size: 11px; font-weight: 600; }
+.light .panel-section { color: #8c8c8c; }
+.dark .panel-section { color: #949494; }
 
 /* Outline headings in the panel: level 2/3 sit slightly smaller than h1. */
 .outline-row .panel-row { padding-top: 5px; padding-bottom: 5px; }
