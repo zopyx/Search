@@ -292,6 +292,9 @@ static const SettingsEntry entries[] = {
      "Modified click or middle-click that opens a link in a panel over the page; Escape closes it.",
      "keyboard mouse link peek panel preview shift-click ctrl-click alt-click "
      "alt+shift-click alt+ctrl-click option-shift option-command middle-click"},
+    {"keyboard.peek-mission", "keyboard", "Mission Control for peeks",
+     "Show every peek in a whole-window overview grouped by owner tab.",
+     "keyboard mouse link peek mission control overview every peek"},
     {"keyboard.shortcuts", "keyboard", "Shortcuts",
      "Click a shortcut to record a new one, or reset it to its default key.",
      "keyboard shortcuts keys commands record reset"},

@@ -749,7 +749,7 @@ so the frame is rebuilt in GTK.
   Esc cancels); Reset and Reset All to Defaults put the defaults back. Only
   changes are saved, in `~/.config/search-linux/shortcuts.ini` (`[shortcuts]`
   `new-tab=Ctrl+Shift+Y`, `close-tab=none` for a cleared key; `[general]`
-  `peek-modifier=`, `peek-click=` and `space-numbers-on-ctrl=`). The menu
+  `peek-modifier=`, `peek-click=`, `peek-mission=` and `space-numbers-on-ctrl=`). The menu
   entries print the key in force and the handler matches the same table, so a
   recorded key works at once.
 - **Space number keys**: `Alt+1`…`Alt+9` jump to spaces and `Ctrl+1`…`Ctrl+9`
@@ -760,7 +760,26 @@ so the frame is rebuilt in GTK.
   (`data/peek.js`). **Peek at a link** (Settings › Keyboard & Mouse, default
   Shift-click; also Ctrl/Alt-click, middle-click or Off) opens the link's page
   in a panel over the current page: Escape, a click beside the panel or its
-  cross closes it; **Keep as Tab** puts it in the tab column.
+  cross closes it; **Keep as Tab** puts it in the tab column. Nested peeks stay
+  with their owner tab and only the active top plays media.
+- **Mission Control for peeks** (opt-in, Settings › Keyboard & Mouse ›
+  **Mission Control for peeks**, saved as `[general] peek-mission=true` in
+  `shortcuts.ini`) adds **Every Peek** before **Keep as Tab**. The whole-window
+  overview groups top-first cards by owner tab (active owner first), with
+  asynchronous WebKit snapshot thumbnails and textual title/URL fallbacks.
+  Picking a card activates its owner and promotes that peek without reordering
+  its neighbours; origins are repaired after promotion or arbitrary removal.
+  **Back to peek**, Escape, Ctrl+W or the dimmed background closes only the
+  overview. Unmodified keys are swallowed while it is open; recognized modified
+  app shortcuts close it first and then follow their normal path, while
+  unrecognized modified keys are swallowed. Disabling, resetting or importing
+  the setting closes an open overview and synchronizes button visibility. All
+  peek media pauses until only the active top resumes on close. Each card's
+  accessible close button removes just that peek (including parked/non-top
+  entries); **Close all peeks** removes every peek but leaves owner tabs open.
+  `tests/ui_link_peek_xvfb.sh` covers the setting, grouping/snapshots,
+  promotion order, all dismissal paths, arbitrary and parked closes, Close All,
+  and media pause/resume through mandatory AT-SPI assertions (not optional OCR).
 - **Passwords in the keyring** (libsecret / Secret Service, system keyring):
   clicking into a login form shows a small "Sign in as" bar with saved
   accounts for the site; picking one fills the form (through the page's own

@@ -144,6 +144,7 @@ int main(void) {
     EXPECT(shortcuts_peek_click(s) == PEEK_CLICK_SHIFT, "peek click defaults to Shift-click");
     EXPECT(!shortcuts_peek_alt_shift(s), "Alt+Shift-click peek defaults to off");
     EXPECT(!shortcuts_peek_alt_ctrl(s), "Alt+Ctrl-click peek defaults to off");
+    EXPECT(!shortcuts_peek_mission(s), "Mission Control for peeks defaults to off");
     EXPECT(!shortcuts_space_numbers_on_ctrl(s), "tabs on Ctrl+1–9 by default");
     EXPECT(shortcuts_spec_find("does-not-exist") == NULL, "unknown action is not in the table");
 
@@ -303,6 +304,7 @@ int main(void) {
     shortcuts_set_peek_click(s, PEEK_CLICK_MIDDLE);
     shortcuts_set_peek_alt_shift(s, TRUE);
     shortcuts_set_peek_alt_ctrl(s, TRUE);
+    shortcuts_set_peek_mission(s, TRUE);
     shortcuts_set_space_numbers_on_ctrl(s, TRUE);
     shortcuts_save(s);
 
@@ -316,6 +318,7 @@ int main(void) {
            "Alt+Shift-click peek option written");
     EXPECT(data != NULL && strstr(data, "peek-click-alt-ctrl=true") != NULL,
            "Alt+Ctrl-click peek option written");
+    EXPECT(data != NULL && strstr(data, "peek-mission=true") != NULL, "Mission Control option written");
     EXPECT(data != NULL && strstr(data, "space-numbers-on-ctrl=true") != NULL, "numbers option written");
     g_free(data);
     data = NULL;
@@ -326,6 +329,7 @@ int main(void) {
     EXPECT(shortcuts_peek_click(again) == PEEK_CLICK_MIDDLE, "peek click read back");
     EXPECT(shortcuts_peek_alt_shift(again), "Alt+Shift-click peek read back");
     EXPECT(shortcuts_peek_alt_ctrl(again), "Alt+Ctrl-click peek read back");
+    EXPECT(shortcuts_peek_mission(again), "Mission Control read back");
     EXPECT(shortcuts_space_numbers_on_ctrl(again), "numbers option read back");
     expect_default(again, "goto-space-1", "Ctrl+1");
     expect_default(again, "reload", "Ctrl+R");
@@ -356,6 +360,7 @@ int main(void) {
     // Settings transfer: export/import the shortcut key file data.
     shortcuts_set_peek_alt_shift(again, TRUE);
     shortcuts_set_peek_alt_ctrl(again, TRUE);
+    shortcuts_set_peek_mission(again, TRUE);
     gsize sc_len = 0;
     char *sc_data = shortcuts_export_data(again, &sc_len);
     EXPECT(sc_data != NULL && strstr(sc_data, "close-tab=none") != NULL, "export has cleared key");
@@ -364,6 +369,8 @@ int main(void) {
            "export has Alt+Shift-click peek option");
     EXPECT(sc_data != NULL && strstr(sc_data, "peek-click-alt-ctrl=true") != NULL,
            "export has Alt+Ctrl-click peek option");
+    EXPECT(sc_data != NULL && strstr(sc_data, "peek-mission=true") != NULL,
+           "export has Mission Control option");
     Shortcuts *imported = shortcuts_open(NULL);
     GError *sc_error = NULL;
     EXPECT(shortcuts_import_data(imported, sc_data, sc_len, &sc_error), "shortcuts import succeeds");
@@ -375,6 +382,7 @@ int main(void) {
     EXPECT(shortcuts_peek_modifier(imported) == PEEK_SUPER, "import restores peek option");
     EXPECT(shortcuts_peek_alt_shift(imported), "import restores Alt+Shift-click peek option");
     EXPECT(shortcuts_peek_alt_ctrl(imported), "import restores Alt+Ctrl-click peek option");
+    EXPECT(shortcuts_peek_mission(imported), "import restores Mission Control option");
     const char *bad_sc = "[other]\nx=1\n";
     EXPECT(!shortcuts_import_data(imported, bad_sc, strlen(bad_sc), &sc_error),
            "shortcuts import rejects foreign file");
@@ -389,6 +397,7 @@ int main(void) {
     EXPECT(shortcuts_peek_click(again) == PEEK_CLICK_SHIFT, "reset all restores the peek click default");
     EXPECT(!shortcuts_peek_alt_shift(again), "reset all turns Alt+Shift-click peek off");
     EXPECT(!shortcuts_peek_alt_ctrl(again), "reset all turns Alt+Ctrl-click peek off");
+    EXPECT(!shortcuts_peek_mission(again), "reset all turns Mission Control off");
     EXPECT(!shortcuts_space_numbers_on_ctrl(again), "reset all restores the number defaults");
     shortcuts_free(again);
 

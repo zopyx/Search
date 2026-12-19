@@ -385,6 +385,7 @@ struct Shortcuts {
     PeekClick peek_click;
     gboolean peek_alt_shift;
     gboolean peek_alt_ctrl;
+    gboolean peek_mission;
     gboolean space_numbers_ctrl;
 };
 
@@ -482,6 +483,14 @@ void shortcuts_set_peek_alt_ctrl(Shortcuts *shortcuts, gboolean enabled) {
     if (shortcuts != NULL) shortcuts->peek_alt_ctrl = enabled;
 }
 
+gboolean shortcuts_peek_mission(const Shortcuts *shortcuts) {
+    return shortcuts != NULL && shortcuts->peek_mission;
+}
+
+void shortcuts_set_peek_mission(Shortcuts *shortcuts, gboolean enabled) {
+    if (shortcuts != NULL) shortcuts->peek_mission = enabled;
+}
+
 KeyCombo shortcuts_default_combo(const Shortcuts *shortcuts, const ShortcutSpec *spec) {
     KeyCombo empty = {0};
     if (spec == NULL) return empty;
@@ -559,6 +568,10 @@ static void shortcuts_apply_file(Shortcuts *shortcuts, GKeyFile *file) {
     if (e != NULL) g_error_free(e);
     else shortcuts->peek_alt_ctrl = alt_ctrl;
     e = NULL;
+    gboolean mission = g_key_file_get_boolean(file, "general", "peek-mission", &e);
+    if (e != NULL) g_error_free(e);
+    else shortcuts->peek_mission = mission;
+    e = NULL;
     gboolean on_ctrl = g_key_file_get_boolean(file, "general", "space-numbers-on-ctrl", &e);
     if (e != NULL) g_error_free(e);
     else shortcuts->space_numbers_ctrl = on_ctrl;
@@ -597,6 +610,7 @@ Shortcuts *shortcuts_open(const char *path) {
     shortcuts->peek_click = PEEK_CLICK_SHIFT;
     shortcuts->peek_alt_shift = FALSE;
     shortcuts->peek_alt_ctrl = FALSE;
+    shortcuts->peek_mission = FALSE;
     shortcuts->space_numbers_ctrl = FALSE;
 
     GKeyFile *file = g_key_file_new();
@@ -622,6 +636,7 @@ static void shortcuts_fill_file(const Shortcuts *shortcuts, GKeyFile *file) {
     g_key_file_set_string(file, "general", "peek-click", shortcuts_peek_click_name(shortcuts->peek_click));
     g_key_file_set_boolean(file, "general", "peek-click-alt-shift", shortcuts->peek_alt_shift);
     g_key_file_set_boolean(file, "general", "peek-click-alt-ctrl", shortcuts->peek_alt_ctrl);
+    g_key_file_set_boolean(file, "general", "peek-mission", shortcuts->peek_mission);
     g_key_file_set_boolean(file, "general", "space-numbers-on-ctrl", shortcuts->space_numbers_ctrl);
 
     // Only what differs from the defaults: a default that changes later still
@@ -674,6 +689,7 @@ gboolean shortcuts_import_data(Shortcuts *shortcuts, const char *data, gsize len
     shortcuts->peek_click = PEEK_CLICK_SHIFT;
     shortcuts->peek_alt_shift = FALSE;
     shortcuts->peek_alt_ctrl = FALSE;
+    shortcuts->peek_mission = FALSE;
     shortcuts->space_numbers_ctrl = FALSE;
     shortcuts_apply_file(shortcuts, file);
     g_key_file_free(file);
@@ -743,5 +759,6 @@ void shortcuts_reset_all(Shortcuts *shortcuts) {
     shortcuts->peek_click = PEEK_CLICK_SHIFT;
     shortcuts->peek_alt_shift = FALSE;
     shortcuts->peek_alt_ctrl = FALSE;
+    shortcuts->peek_mission = FALSE;
     shortcuts->space_numbers_ctrl = FALSE;
 }

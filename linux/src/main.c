@@ -221,8 +221,10 @@ struct Peek {
     GtkWidget *title;        // title label in the panel header
     GtkWidget *url_label;    // URL label in the panel header
     GtkWidget *keep;         // "Keep as Tab"
+    GtkWidget *mission;      // "Every Peek" (opt-in)
     GtkWidget *close;        // "x"
     gboolean visible;        // TRUE while shown on screen
+    gboolean media_playing;  // last requested media state
     guint id;                // monotonic id of this peek
 };
 
@@ -296,6 +298,7 @@ struct App {
     Profiles *profiles;
     GtkWidget *profile_button;
     GtkWidget *window;
+    GtkWidget *window_overlay;
     GtkWidget *window_shell;
     GtkWidget *menubar;            // standard menu bar (optional, Settings › Appearance)
     GtkWidget *root;
@@ -364,6 +367,12 @@ struct App {
     // Each stack is bound to its originating tab through Tab.peek_top.
     GPtrArray *peeks;
     GtkWidget *link_peek_scrim; // shared dim layer under the visible panel
+    GtkWidget *peek_mission_overlay;
+    GtkWidget *peek_mission_groups;
+    GtkWidget *peek_mission_back;
+    gboolean peek_mission_open;
+    gboolean peek_mission_dirty;
+    guint peek_mission_generation;
     guint next_peek_id;
     gboolean restoring;
 
@@ -751,6 +760,10 @@ static void link_peek_open_from_peek(App *app, Peek *parent, const char *uri);
 static gboolean link_peek_dismiss_active(App *app);
 static void link_peek_close_for_tab(App *app, Tab *tab);
 static void link_peek_sync_visibility(App *app);
+static void link_peek_destroy_entry(App *app, Peek *peek);
+static void link_peek_mission_open(App *app);
+static void link_peek_mission_close(App *app);
+static void link_peek_sync_mission_buttons(App *app);
 static void pip_open(App *app, Tab *tab);
 static void pip_close(App *app, gboolean return_to_tab);
 static void pip_toggle(App *app);
@@ -1254,6 +1267,7 @@ static void tab_rename(App *app, Tab *tab, const char *title) {
 
 static void activate_tab(App *app, Tab *tab) {
     if (tab == NULL) return;
+    if (app->peek_mission_open) link_peek_mission_close(app);
     if (app->editing_tab != NULL && app->editing_tab != tab) cancel_tab_edit(app);
     suggest_reset(app);
     peek_hide(tab);
@@ -2431,6 +2445,358 @@ WebKitWebView *link_peek_origin(const Peek *peek) { return peek != NULL ? peek->
 const char *link_peek_url(const Peek *peek) { return peek != NULL ? peek->url : NULL; }
 gboolean link_peek_is_visible(const Peek *peek) { return peek != NULL && peek->visible; }
 
+// ── Mission Control: every peek, grouped by its owner tab ───────────────────
+
+static void on_link_peek_mission_back(GtkButton *button, gpointer data) {
+    (void)button;
+    link_peek_mission_close(data);
+}
+
+static void on_link_peek_mission_back_mapped(GtkWidget *widget, gpointer data) {
+    App *app = data;
+    if (app->peek_mission_open && app->peek_mission_back == widget)
+        gtk_widget_grab_focus(widget);
+}
+
+static void on_link_peek_mission_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    link_peek_mission_open(data);
+}
+
+static void on_link_peek_mission_close_all(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    if (app == NULL) return;
+    while (app->peeks != NULL && app->peeks->len > 0) {
+        Peek *peek = g_ptr_array_index(app->peeks, app->peeks->len - 1);
+        link_peek_destroy_entry(app, peek);
+    }
+    link_peek_sync_visibility(app);
+}
+
+static const char *link_peek_title(const Peek *peek) {
+    if (peek == NULL) return "Peek";
+    const char *title = peek->view != NULL
+                            ? webkit_web_view_get_title(WEBKIT_WEB_VIEW(peek->view))
+                            : NULL;
+    return title != NULL && title[0] != '\0' ? title : (peek->url != NULL ? peek->url : "Peek");
+}
+
+static void link_peek_repair_origins(Tab *tab) {
+    if (tab == NULL || tab->peek_top == NULL) return;
+    Peek *bottom = tab->peek_top;
+    while (bottom->parent != NULL) bottom = bottom->parent;
+    Peek *parent = NULL;
+    for (Peek *peek = bottom; peek != NULL; peek = peek->child) {
+        peek->parent = parent;
+        peek->origin = parent != NULL ? (WebKitWebView *)parent->view : (WebKitWebView *)tab->view;
+        if (parent != NULL) parent->child = peek;
+        parent = peek;
+    }
+    tab->peek_top = parent;
+}
+
+static void link_peek_mission_select(GtkButton *button, gpointer data) {
+    (void)button;
+    Peek *picked = data;
+    if (picked == NULL || picked->app == NULL || picked->tab == NULL) return;
+    App *app = picked->app;
+    if (app->peeks == NULL || !g_ptr_array_find(app->peeks, picked, NULL)) {
+        link_peek_mission_close(app);
+        return;
+    }
+    Tab *owner = picked->tab;
+    GPtrArray *top_first = g_ptr_array_new();
+    for (Peek *peek = owner->peek_top; peek != NULL; peek = peek->parent)
+        g_ptr_array_add(top_first, peek);
+    guint at = 0;
+    while (at < top_first->len && g_ptr_array_index(top_first, at) != picked) at++;
+    if (at == top_first->len) {
+        g_ptr_array_free(top_first, TRUE);
+        link_peek_mission_close(app);
+        return;
+    }
+    link_peek_mission_close(app);
+    if (app->active != owner) activate_tab(app, owner);
+    g_ptr_array_remove_index(top_first, at);
+    g_ptr_array_insert(top_first, 0, picked);
+    Peek *parent = NULL;
+    for (guint i = top_first->len; i > 0; i--) {
+        Peek *peek = g_ptr_array_index(top_first, i - 1);
+        peek->parent = parent;
+        peek->child = NULL;
+        if (parent != NULL) parent->child = peek;
+        parent = peek;
+    }
+    owner->peek_top = parent;
+    link_peek_repair_origins(owner);
+    g_ptr_array_free(top_first, TRUE);
+    link_peek_sync_visibility(app);
+    if (picked->view != NULL) gtk_widget_grab_focus(picked->view);
+}
+
+static void link_peek_mission_close_one(GtkButton *button, gpointer data) {
+    (void)button;
+    Peek *peek = data;
+    if (peek == NULL || peek->app == NULL) return;
+    App *app = peek->app;
+    if (app->peeks == NULL || !g_ptr_array_find(app->peeks, peek, NULL)) return;
+    link_peek_destroy_entry(app, peek);
+    link_peek_sync_visibility(app);
+}
+
+typedef struct {
+    App *app;
+    guint peek_id;
+    guint generation;
+    GtkWidget *picture;
+    GtkWidget *fallback;
+} MissionSnapshotCtx;
+
+static void on_link_peek_mission_snapshot(GObject *source, GAsyncResult *result, gpointer data) {
+    MissionSnapshotCtx *ctx = data;
+    GError *error = NULL;
+    GdkTexture *texture = webkit_web_view_get_snapshot_finish(WEBKIT_WEB_VIEW(source), result, &error);
+    if (error != NULL) g_error_free(error);
+    Peek *alive = NULL;
+    if (ctx->app->peek_mission_open && ctx->app->peek_mission_generation == ctx->generation) {
+        for (guint i = 0; ctx->app->peeks != NULL && i < ctx->app->peeks->len; i++) {
+            Peek *peek = g_ptr_array_index(ctx->app->peeks, i);
+            if (peek != NULL && peek->id == ctx->peek_id) {
+                alive = peek;
+                break;
+            }
+        }
+    }
+    if (alive != NULL && texture != NULL && ctx->picture != NULL && ctx->fallback != NULL) {
+        gtk_picture_set_paintable(GTK_PICTURE(ctx->picture), GDK_PAINTABLE(texture));
+        char *label = g_strdup_printf("Snapshot of %s", link_peek_title(alive));
+        widget_set_accessible_label(ctx->picture, label);
+        g_free(label);
+        gtk_widget_set_visible(ctx->picture, TRUE);
+        gtk_widget_set_visible(ctx->fallback, FALSE);
+    }
+    if (texture != NULL) g_object_unref(texture);
+    g_free(ctx);
+}
+
+static GtkWidget *link_peek_mission_card(App *app, Peek *peek) {
+    GtkWidget *card = gtk_button_new();
+    gtk_widget_add_css_class(card, "peek-mission-card");
+    char *accessible = g_strdup_printf("Bring %s to front", link_peek_title(peek));
+    widget_set_accessible_label(card, accessible);
+    g_free(accessible);
+    g_signal_connect(card, "clicked", G_CALLBACK(link_peek_mission_select), peek);
+    if (peek->tab == app->active && peek->tab->peek_top == peek)
+        widget_set_accessible_description(card, "In front");
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_add_css_class(box, "peek-mission-card-box");
+    GtkWidget *preview = gtk_overlay_new();
+    gtk_widget_add_css_class(preview, "peek-mission-snapshot");
+    GtkWidget *fallback = gtk_label_new(link_peek_title(peek));
+    gtk_widget_add_css_class(fallback, "peek-mission-fallback");
+    gtk_label_set_wrap(GTK_LABEL(fallback), TRUE);
+    gtk_overlay_set_child(GTK_OVERLAY(preview), fallback);
+    GtkWidget *picture = gtk_picture_new();
+    gtk_widget_add_css_class(picture, "peek-mission-snapshot");
+    gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_CONTAIN);
+    gtk_widget_set_hexpand(picture, TRUE);
+    gtk_widget_set_vexpand(picture, TRUE);
+    gtk_widget_set_visible(picture, FALSE);
+    gtk_overlay_add_overlay(GTK_OVERLAY(preview), picture);
+    gtk_box_append(GTK_BOX(box), preview);
+    if (peek->view != NULL) {
+        MissionSnapshotCtx *ctx = g_new0(MissionSnapshotCtx, 1);
+        ctx->app = app;
+        ctx->peek_id = peek->id;
+        ctx->generation = app->peek_mission_generation;
+        ctx->picture = picture;
+        ctx->fallback = fallback;
+        webkit_web_view_get_snapshot(WEBKIT_WEB_VIEW(peek->view), WEBKIT_SNAPSHOT_REGION_VISIBLE,
+                                     WEBKIT_SNAPSHOT_OPTIONS_NONE, NULL,
+                                     on_link_peek_mission_snapshot, ctx);
+    }
+    GtkWidget *title = gtk_label_new(link_peek_title(peek));
+    gtk_widget_add_css_class(title, "peek-mission-card-title");
+    gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_END);
+    gtk_box_append(GTK_BOX(box), title);
+    GtkWidget *url = gtk_label_new(peek->url != NULL ? peek->url : "");
+    gtk_widget_add_css_class(url, "peek-mission-card-url");
+    gtk_label_set_ellipsize(GTK_LABEL(url), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_box_append(GTK_BOX(box), url);
+    if (peek->tab == app->active && peek->tab->peek_top == peek) {
+        GtkWidget *front = gtk_label_new("In front");
+        gtk_widget_add_css_class(front, "peek-mission-in-front");
+        gtk_box_append(GTK_BOX(box), front);
+    }
+    gtk_button_set_child(GTK_BUTTON(card), box);
+
+    GtkWidget *shell = gtk_overlay_new();
+    gtk_widget_add_css_class(shell, "peek-mission-card-shell");
+    gtk_overlay_set_child(GTK_OVERLAY(shell), card);
+    GtkWidget *close = gtk_button_new_with_label("✕");
+    gtk_widget_add_css_class(close, "peek-mission-card-close");
+    gtk_widget_set_halign(close, GTK_ALIGN_END);
+    gtk_widget_set_valign(close, GTK_ALIGN_START);
+    char *close_label = g_strdup_printf("Close %s", link_peek_title(peek));
+    widget_set_accessible_label(close, close_label);
+    gtk_widget_set_tooltip_text(close, close_label);
+    g_free(close_label);
+    g_signal_connect(close, "clicked", G_CALLBACK(link_peek_mission_close_one), peek);
+    gtk_overlay_add_overlay(GTK_OVERLAY(shell), close);
+    return shell;
+}
+
+static void link_peek_mission_add_group(App *app, Tab *owner) {
+    if (owner == NULL || owner->peek_top == NULL) return;
+    guint count = link_peek_stack_depth(app, owner);
+    GtkWidget *group = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_add_css_class(group, "peek-mission-group");
+    char *heading = g_strdup_printf("%s — %u %s", owner->name != NULL ? owner->name : "Tab",
+                                    count, count == 1 ? "peek" : "peeks");
+    widget_set_accessible_label(group, heading);
+    GtkWidget *label = gtk_label_new(heading);
+    gtk_widget_add_css_class(label, "peek-mission-group-title");
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_box_append(GTK_BOX(group), label);
+    g_free(heading);
+
+    GtkWidget *cards = gtk_flow_box_new();
+    gtk_widget_add_css_class(cards, "peek-mission-cards");
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(cards), GTK_SELECTION_NONE);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(cards), 3);
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(cards), 12);
+    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(cards), 12);
+    for (Peek *peek = owner->peek_top; peek != NULL; peek = peek->parent)
+        gtk_flow_box_append(GTK_FLOW_BOX(cards), link_peek_mission_card(app, peek));
+    gtk_box_append(GTK_BOX(group), cards);
+    gtk_flow_box_append(GTK_FLOW_BOX(app->peek_mission_groups), group);
+}
+
+static void link_peek_mission_rebuild(App *app) {
+    if (app == NULL || !app->peek_mission_open) return;
+    if (link_peek_count(app) == 0) {
+        link_peek_mission_close(app);
+        return;
+    }
+    app->peek_mission_generation++;
+    GtkWidget *child = NULL;
+    while ((child = gtk_widget_get_first_child(app->peek_mission_groups)) != NULL)
+        gtk_flow_box_remove(GTK_FLOW_BOX(app->peek_mission_groups), child);
+    if (app->active != NULL) link_peek_mission_add_group(app, app->active);
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *owner = g_ptr_array_index(space->tabs, j);
+            if (owner != app->active) link_peek_mission_add_group(app, owner);
+        }
+    }
+    app->peek_mission_dirty = FALSE;
+    if (app->peek_mission_back != NULL) gtk_widget_grab_focus(app->peek_mission_back);
+}
+
+static void link_peek_mission_open(App *app) {
+    if (app == NULL || app->peek_mission_open || !shortcuts_peek_mission(app->shortcuts) ||
+        link_peek_count(app) == 0 || app->window_overlay == NULL) return;
+    app->peek_mission_open = TRUE;
+    app->peek_mission_generation++;
+
+    GtkWidget *overlay = gtk_overlay_new();
+    gtk_widget_add_css_class(overlay, "peek-mission-overlay");
+    app->peek_mission_overlay = overlay;
+    GtkWidget *scrim = gtk_button_new();
+    gtk_widget_add_css_class(scrim, "peek-mission-scrim");
+    widget_set_accessible_label(scrim, "Close Mission Control overview");
+    gtk_widget_set_hexpand(scrim, TRUE);
+    gtk_widget_set_vexpand(scrim, TRUE);
+    g_signal_connect(scrim, "clicked", G_CALLBACK(on_link_peek_mission_back), app);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), scrim);
+
+    GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_add_css_class(content, "peek-mission-content");
+    gtk_widget_set_can_target(content, FALSE);
+    GtkWidget *controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(controls, "peek-mission-controls");
+    gtk_widget_set_halign(controls, GTK_ALIGN_CENTER);
+    GtkWidget *back = gtk_button_new_with_label("Back to peek");
+    gtk_widget_add_css_class(back, "peek-mission-button");
+    widget_set_accessible_label(back, "Back to peek");
+    gtk_widget_set_tooltip_text(back, "Back to peek (Esc)");
+    app->peek_mission_back = back;
+    g_signal_connect(back, "clicked", G_CALLBACK(on_link_peek_mission_back), app);
+    g_signal_connect(back, "map", G_CALLBACK(on_link_peek_mission_back_mapped), app);
+    gtk_box_append(GTK_BOX(controls), back);
+    GtkWidget *close_all = gtk_button_new_with_label("Close all peeks");
+    gtk_widget_add_css_class(close_all, "peek-mission-button");
+    widget_set_accessible_label(close_all, "Close all peeks");
+    g_signal_connect(close_all, "clicked", G_CALLBACK(on_link_peek_mission_close_all), app);
+    gtk_box_append(GTK_BOX(controls), close_all);
+    gtk_box_append(GTK_BOX(content), controls);
+
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_widget_add_css_class(scroll, "peek-mission-scroll");
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    app->peek_mission_groups = gtk_flow_box_new();
+    gtk_widget_add_css_class(app->peek_mission_groups, "peek-mission-groups");
+    gtk_widget_set_halign(app->peek_mission_groups, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(app->peek_mission_groups, GTK_ALIGN_CENTER);
+    gtk_widget_set_hexpand(app->peek_mission_groups, TRUE);
+    gtk_widget_set_vexpand(app->peek_mission_groups, TRUE);
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(app->peek_mission_groups), GTK_SELECTION_NONE);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(app->peek_mission_groups), 3);
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(app->peek_mission_groups), 20);
+    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(app->peek_mission_groups), 20);
+    link_peek_mission_rebuild(app);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), app->peek_mission_groups);
+    gtk_box_append(GTK_BOX(content), scroll);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), content);
+    gtk_overlay_add_overlay(GTK_OVERLAY(app->window_overlay), overlay);
+    link_peek_sync_visibility(app);
+    gtk_widget_grab_focus(back);
+}
+
+static void link_peek_mission_close(App *app) {
+    if (app == NULL || !app->peek_mission_open) return;
+    GtkWidget *overlay = app->peek_mission_overlay;
+    app->peek_mission_open = FALSE;
+    app->peek_mission_overlay = NULL;
+    app->peek_mission_groups = NULL;
+    app->peek_mission_back = NULL;
+    app->peek_mission_dirty = FALSE;
+    app->peek_mission_generation++;
+    if (overlay != NULL && gtk_widget_get_parent(overlay) == app->window_overlay)
+        gtk_overlay_remove_overlay(GTK_OVERLAY(app->window_overlay), overlay);
+    link_peek_sync_visibility(app);
+    Peek *top = link_peek_active_top(app);
+    if (top != NULL && top->view != NULL) gtk_widget_grab_focus(top->view);
+}
+
+static void link_peek_sync_mission_buttons(App *app) {
+    if (app == NULL) return;
+    gboolean enabled = shortcuts_peek_mission(app->shortcuts);
+    for (guint i = 0; app->peeks != NULL && i < app->peeks->len; i++) {
+        Peek *peek = g_ptr_array_index(app->peeks, i);
+        if (peek != NULL && peek->mission != NULL)
+            gtk_widget_set_visible(peek->mission, enabled && peek->child == NULL);
+    }
+}
+
+static void link_peek_mission_setting_changed(App *app) {
+    if (app == NULL) return;
+    if (!shortcuts_peek_mission(app->shortcuts)) link_peek_mission_close(app);
+    link_peek_sync_mission_buttons(app);
+    Runtime *rt = app_runtime(app);
+    if (rt == NULL) return;
+    for (guint i = 0; i < rt->apps->len; i++) {
+        App *other = g_ptr_array_index(rt->apps, i);
+        if (other == app || other->shortcuts != app->shortcuts) continue;
+        if (!shortcuts_peek_mission(other->shortcuts)) link_peek_mission_close(other);
+        link_peek_sync_mission_buttons(other);
+    }
+}
+
 // ── panel and stack bookkeeping ────────────────────────────────────────────
 
 // Lets an entry go for good: pauses its page, tears down its panel and
@@ -2457,7 +2823,12 @@ static void link_peek_destroy_entry(App *app, Peek *peek) {
     if (peek->child != NULL) peek->child->parent = peek->parent;
     Tab *tab = peek->tab;
     if (tab != NULL && tab->peek_top == peek) tab->peek_top = peek->parent;
+    link_peek_repair_origins(tab);
     if (app->peeks != NULL) g_ptr_array_remove(app->peeks, peek);
+    if (app->peek_mission_open) {
+        app->peek_mission_dirty = TRUE;
+        app->peek_mission_generation++;
+    }
     peek->visible = FALSE;
     g_free(peek->url);
     g_free(peek);
@@ -2597,6 +2968,14 @@ static Peek *link_peek_create(App *app, Tab *tab, Peek *parent, WebKitWebView *o
     gtk_box_append(GTK_BOX(titles), peek->url_label);
     gtk_box_append(GTK_BOX(header), titles);
 
+    peek->mission = gtk_button_new_with_label("Every Peek");
+    gtk_widget_add_css_class(peek->mission, "link-peek-button");
+    gtk_widget_set_tooltip_text(peek->mission, "Every peek (Mission Control)");
+    widget_set_accessible_label(peek->mission, "Every peek (Mission Control)");
+    gtk_widget_set_visible(peek->mission, shortcuts_peek_mission(app->shortcuts));
+    g_signal_connect(peek->mission, "clicked", G_CALLBACK(on_link_peek_mission_clicked), app);
+    gtk_box_append(GTK_BOX(header), peek->mission);
+
     peek->keep = gtk_button_new_with_label("Keep as Tab");
     gtk_widget_add_css_class(peek->keep, "link-peek-button");
     gtk_widget_set_tooltip_text(peek->keep, "Open the peeked page as a tab");
@@ -2645,6 +3024,10 @@ static Peek *link_peek_create(App *app, Tab *tab, Peek *parent, WebKitWebView *o
     g_ptr_array_add(app->peeks, peek);
     if (parent != NULL) parent->child = peek;
     tab->peek_top = peek;
+    if (app->peek_mission_open) {
+        app->peek_mission_dirty = TRUE;
+        app->peek_mission_generation++;
+    }
     webkit_web_view_load_uri(WEBKIT_WEB_VIEW(peek->view), uri);
     return peek;
 }
@@ -2660,12 +3043,19 @@ static void link_peek_sync_visibility(App *app) {
         gboolean should_show =
             app->active != NULL && peek->tab == app->active && peek->child == NULL;
         if (should_show) any_visible = TRUE;
-        if (should_show == peek->visible) continue;
-        peek->visible = should_show;
-        if (peek->panel != NULL) gtk_widget_set_visible(peek->panel, should_show);
-        link_peek_set_media_playing(peek, should_show);
+        if (should_show != peek->visible) {
+            peek->visible = should_show;
+            if (peek->panel != NULL) gtk_widget_set_visible(peek->panel, should_show);
+        }
+        gboolean should_play = should_show && !app->peek_mission_open;
+        if (should_play != peek->media_playing) {
+            peek->media_playing = should_play;
+            link_peek_set_media_playing(peek, should_play);
+        }
     }
     if (app->link_peek_scrim != NULL) gtk_widget_set_visible(app->link_peek_scrim, any_visible);
+    link_peek_sync_mission_buttons(app);
+    if (app->peek_mission_dirty) link_peek_mission_rebuild(app);
 }
 
 // A modified click in a tab's page opens a fresh stack over that tab. Any
@@ -2685,7 +3075,7 @@ static void link_peek_open_from_peek(App *app, Peek *parent, const char *uri) {
     Tab *tab = parent->tab;
     if (tab == NULL) return;
     Peek *top = tab->peek_top != NULL ? tab->peek_top : parent;
-    Peek *peek = link_peek_create(app, tab, top, (WebKitWebView *)parent->view, uri);
+    Peek *peek = link_peek_create(app, tab, top, (WebKitWebView *)top->view, uri);
     link_peek_sync_visibility(app);
     if (peek != NULL && peek->visible && peek->view != NULL) gtk_widget_grab_focus(peek->view);
 }
@@ -10059,6 +10449,7 @@ typedef struct {
     GtkWidget *peek_click_drop;
     GtkWidget *peek_alt_shift_check;
     GtkWidget *peek_alt_ctrl_check;
+    GtkWidget *peek_mission_check;
     GtkWidget *sites_box; // rows in Settings › Site permissions
     GArray *rows; // ShortcutRow
     gboolean updating; // set while refresh() fills the widgets back in
@@ -10173,6 +10564,15 @@ static void on_peek_alt_ctrl_toggled(GtkCheckButton *button, gpointer data) {
     apply_peek_modifier(ui->app);
 }
 
+static void on_peek_mission_toggled(GtkCheckButton *button, gpointer data) {
+    SettingsUi *ui = data;
+    if (ui->updating) return;
+    gboolean enabled = gtk_check_button_get_active(button);
+    shortcuts_set_peek_mission(ui->app->shortcuts, enabled);
+    shortcuts_save(ui->app->shortcuts);
+    link_peek_mission_setting_changed(ui->app);
+}
+
 static void on_shortcuts_reset_all(GtkButton *button, gpointer data) {
     (void)button;
     SettingsUi *ui = data;
@@ -10241,7 +10641,11 @@ static void settings_ui_refresh(SettingsUi *ui) {
     if (ui->peek_alt_ctrl_check != NULL)
         gtk_check_button_set_active(GTK_CHECK_BUTTON(ui->peek_alt_ctrl_check),
                                     shortcuts_peek_alt_ctrl(ui->app->shortcuts));
+    if (ui->peek_mission_check != NULL)
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(ui->peek_mission_check),
+                                    shortcuts_peek_mission(ui->app->shortcuts));
     ui->updating = FALSE;
+    link_peek_mission_setting_changed(ui->app);
 }
 
 // Recording a key: the dialog takes the next combo, checks it against the
@@ -11084,6 +11488,7 @@ static void apply_all_settings(App *app) {
     update_downloads_button(app);
     shortcuts_apply_accels(app);
     apply_peek_modifier(app);
+    link_peek_mission_setting_changed(app);
     menu_refresh(app);
     if (app->entry != NULL)
         refresh_suggestions(app, gtk_editable_get_text(GTK_EDITABLE(app->entry)));
@@ -12487,6 +12892,16 @@ static GtkWidget *build_keyboard_page(SettingsUi *ui) {
     gtk_widget_set_margin_top(reset_all, 14);
     g_signal_connect(reset_all, "clicked", G_CALLBACK(on_shortcuts_reset_all), ui);
     gtk_box_append(GTK_BOX(box), reset_all);
+
+    GtkWidget *mission_check = gtk_check_button_new_with_label("Mission Control for peeks");
+    gtk_widget_add_css_class(mission_check, "settings-row");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(mission_check),
+                                shortcuts_peek_mission(app->shortcuts));
+    widget_set_accessible_label(mission_check, "Mission Control for peeks");
+    gtk_widget_set_tooltip_text(mission_check, "Show an Every Peek button and a whole-window overview of all peeks.");
+    g_signal_connect(mission_check, "toggled", G_CALLBACK(on_peek_mission_toggled), ui);
+    ui->peek_mission_check = mission_check;
+    gtk_box_append(GTK_BOX(box), mission_check);
 
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
     return scroll;
@@ -23420,18 +23835,34 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
     gboolean alt = (state & GDK_ALT_MASK) != 0;
     gboolean shift = (state & GDK_SHIFT_MASK) != 0;
     gboolean super = (state & GDK_SUPER_MASK) != 0;
+    gboolean mission_open = app->peek_mission_open;
+
+    if (mission_open) {
+        app->alt_alone = FALSE;
+        if (keyval == GDK_KEY_Escape && !ctrl && !alt && !super && !shift) {
+            link_peek_mission_close(app);
+            return TRUE;
+        }
+        if (ctrl && !alt && !super && !shift && (keyval == GDK_KEY_w || keyval == GDK_KEY_W)) {
+            link_peek_mission_close(app);
+            return TRUE;
+        }
+        if (!ctrl && !alt && !super && !shift) return TRUE;
+    }
 
     if (keyval == GDK_KEY_F10 && !ctrl && !alt && !super) {
+        if (mission_open) link_peek_mission_close(app);
         menu_toggle_from_key(app);
         return TRUE;
     }
     if (keyval == GDK_KEY_Alt_L || keyval == GDK_KEY_Alt_R) {
+        if (mission_open) return TRUE;
         if (!ctrl && !shift && !super) app->alt_alone = TRUE;
         return FALSE;
     }
     app->alt_alone = FALSE;
 
-    if (!ctrl && !alt && !super) {
+    if (!mission_open && !ctrl && !alt && !super) {
         if (keyval == GDK_KEY_Escape) {
             // While a page holds pointer lock, Escape is the page's: WebKit
             // releases the pointer on it, before Search's own Escape jobs.
@@ -23479,6 +23910,7 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
     // sidebar, and reaches the page controller while the textarea has focus.
     if (ctrl && !alt && !super && !shift && (keyval == GDK_KEY_s || keyval == GDK_KEY_S) &&
         app->active != NULL && app->active->doc_mode == DOC_MD_LOCAL) {
+        if (mission_open) link_peek_mission_close(app);
         doc_request_save(app->active);
         return TRUE;
     }
@@ -23489,6 +23921,7 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
     if (shortcut_combo_from_event(keyval, state, &combo)) {
         const ShortcutSpec *spec = shortcuts_lookup(app->shortcuts, combo);
         if (spec != NULL) {
+            if (mission_open) link_peek_mission_close(app);
             // Cut, Copy, Paste … stay with the field while the caret is in one.
             if (spec->role == SHORTCUT_ROLE_TEXT_EDIT && focus_is_text(app)) return FALSE;
             // Ctrl+Shift+P floats media when the page has some; on any other
@@ -23513,23 +23946,26 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
         // combo: Mac's ⌥←/→ and ⌃Tab, which were here before the table.
         if (!ctrl && alt && !super && !shift) {
             if (keyval == GDK_KEY_Left) {
+                if (mission_open) link_peek_mission_close(app);
                 menu_perform(app, "back", NULL);
                 menu_refresh(app);
                 return TRUE;
             }
             if (keyval == GDK_KEY_Right) {
+                if (mission_open) link_peek_mission_close(app);
                 menu_perform(app, "forward", NULL);
                 menu_refresh(app);
                 return TRUE;
             }
         }
         if (ctrl && !alt && !super && (keyval == GDK_KEY_Tab || keyval == GDK_KEY_ISO_Left_Tab)) {
+            if (mission_open) link_peek_mission_close(app);
             menu_perform(app, shift ? "previous-tab" : "next-tab", NULL);
             menu_refresh(app);
             return TRUE;
         }
     }
-    return FALSE;
+    return mission_open ? TRUE : FALSE;
 }
 
 // Alt pressed and released on its own opens the menu; any other key in
@@ -23625,6 +24061,7 @@ static App *app_first_for_profile(Runtime *rt, const char *profile_id) {
 static gboolean on_window_close(GtkWindow *window, gpointer data) {
     (void)window;
     App *app = data;
+    link_peek_mission_close(app);
     if (app->ai_chat != NULL) close_ai_panel(app);
     Runtime *rt = app_runtime(app);
     if (app->owns_session) save_session_now(app);
@@ -24723,7 +25160,9 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_box_append(GTK_BOX(app->root), mainbox);
     gtk_widget_set_vexpand(app->root, TRUE);
     gtk_box_append(GTK_BOX(app->window_shell), app->root);
-    gtk_window_set_child(GTK_WINDOW(app->window), app->window_shell);
+    app->window_overlay = gtk_overlay_new();
+    gtk_overlay_set_child(GTK_OVERLAY(app->window_overlay), app->window_shell);
+    gtk_window_set_child(GTK_WINDOW(app->window), app->window_overlay);
 
     GtkEventController *keys = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);

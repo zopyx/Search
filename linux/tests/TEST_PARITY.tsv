@@ -284,7 +284,7 @@ Tests/SearchTests/PasswordOfferShapesTests.swift	swift	20		pending	Basic login.j
 Tests/SearchTests/PasteAndGoTests.swift	swift	6		pending	Paste and Go menu item exists/tested in test_menu.c; native field-editor/clipboard behavior untested
 Tests/SearchTests/PeekAddressTests.swift	swift	12		pending	address field over peek preview untested on Linux
 Tests/SearchTests/PeekBeyondTests.swift	swift	2		pending	cross-profile swipe peek pictures not in Linux port
-Tests/SearchTests/PeekMissionTests.swift	swift	13		pending	Peek Mission Control grid/stacks not in Linux (single hover peek only)
+Tests/SearchTests/PeekMissionTests.swift	swift	13		pending	Mission Control UI covered by ui_link_peek_xvfb.sh; Mac live-page flight animations, exact grid metrics and restoration timing not ported
 Tests/SearchTests/PeekReloadTests.swift	swift	1		pending	peek full-page reload commands not implemented in Linux (link badge only)
 Tests/SearchTests/PeekSkeletonTests.swift	swift	2		pending	SwiftUI peek skeleton animation not ported; Linux peek thumbnail exists
 Tests/SearchTests/PeekStackTests.swift	swift	5		pending	peek previews exist; stacked peeks for target=_blank missing in Linux

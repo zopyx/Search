@@ -262,6 +262,7 @@ test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)
 	node tests/test_login_js.js
 	node tests/test_peek_js.js
 	node tests/test_reach_local_js.js
+	python3 tests/test_peek_mission_source.py
 	$(BUILD)/test_devmode
 	$(BUILD)/test_internal
 	$(BUILD)/test_zoom

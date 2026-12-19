@@ -135,6 +135,10 @@ void shortcuts_set_peek_alt_shift(Shortcuts *shortcuts, gboolean enabled);
 gboolean shortcuts_peek_alt_ctrl(const Shortcuts *shortcuts);
 void shortcuts_set_peek_alt_ctrl(Shortcuts *shortcuts, gboolean enabled);
 
+// Opt-in whole-window Mission Control overview for every peek. Default FALSE.
+gboolean shortcuts_peek_mission(const Shortcuts *shortcuts);
+void shortcuts_set_peek_mission(Shortcuts *shortcuts, gboolean enabled);
+
 // FALSE (the default): Alt+1–9 jump to spaces, Ctrl+1–9 to tabs.
 // TRUE: swapped, Ctrl+1–9 jump to spaces and Alt+1–9 to tabs.
 gboolean shortcuts_space_numbers_on_ctrl(const Shortcuts *shortcuts);

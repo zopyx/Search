@@ -1086,3 +1086,50 @@ window.glass { background-color: transparent; }
 .dark .link-peek-button, .dark .link-peek-close { color: #ededed; }
 .light .link-peek-button:hover, .light .link-peek-close:hover { background-color: #efefef; }
 .dark .link-peek-button:hover, .dark .link-peek-close:hover { background-color: #2d2d2d; }
+
+/* Mission Control for peeks: a whole-window, scrollable card overview. */
+.peek-mission-scrim {
+  border: none; box-shadow: none; border-radius: 0;
+  background-color: rgba(0, 0, 0, 0.58); background-image: none;
+}
+.peek-mission-content { background-color: transparent; }
+.peek-mission-controls { padding: 14px; }
+.peek-mission-button, .peek-mission-card-close {
+  border: 1px solid #d0d0d0; box-shadow: 0 3px 12px rgba(0, 0, 0, 0.24);
+  background-color: #ffffff; background-image: none; color: #171717;
+  border-radius: 14px; padding: 7px 12px; font-size: 12px;
+}
+.dark .peek-mission-button, .dark .peek-mission-card-close {
+  background-color: #262626; border-color: #444444; color: #ededed;
+}
+.peek-mission-scroll { background-color: transparent; }
+.peek-mission-groups, .peek-mission-cards { background-color: transparent; padding: 18px; }
+.peek-mission-group {
+  background-color: rgba(255, 255, 255, 0.96); border: 1px solid #d0d0d0;
+  border-radius: 14px; padding: 12px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+}
+.dark .peek-mission-group { background-color: rgba(28, 28, 28, 0.97); border-color: #444444; }
+.peek-mission-group-title { font-size: 13px; font-weight: 600; }
+.light .peek-mission-group-title { color: #171717; }
+.dark .peek-mission-group-title { color: #ededed; }
+.peek-mission-card {
+  min-width: 240px; min-height: 190px; padding: 0; border-radius: 10px;
+  border: 1px solid #d0d0d0; background-color: #ffffff; background-image: none;
+  box-shadow: 0 5px 18px rgba(0, 0, 0, 0.24);
+}
+.dark .peek-mission-card { background-color: #262626; border-color: #444444; }
+.peek-mission-card-box { padding: 10px; }
+.peek-mission-fallback {
+  min-height: 112px; padding: 12px; border-radius: 6px;
+  background-color: #eef6ff; color: #52606d; font-size: 15px;
+}
+.dark .peek-mission-fallback { background-color: #1c1c1c; color: #b8b8b8; }
+.peek-mission-card-title { font-size: 13px; font-weight: 600; }
+.light .peek-mission-card-title { color: #171717; }
+.dark .peek-mission-card-title { color: #ededed; }
+.peek-mission-card-url { font-size: 10px; }
+.light .peek-mission-card-url { color: #8c8c8c; }
+.dark .peek-mission-card-url { color: #949494; }
+.peek-mission-in-front { font-size: 10px; font-weight: 700; color: #18794e; }
+.peek-mission-snapshot { min-height: 112px; border-radius: 6px; background-color: #eef6ff; }
+.dark .peek-mission-snapshot { background-color: #1c1c1c; }
