@@ -72,6 +72,8 @@ int main(void) {
     EXPECT(s->always_show_downloads == FALSE, "always show downloads button off by default");
     EXPECT(s->show_screenshots == FALSE, "screenshots in downloads off by default");
     EXPECT(s->download_notifications == TRUE, "download notifications on by default");
+    EXPECT(s->mailto_handler_enabled == FALSE, "mailto handler off by default");
+    EXPECT(g_strcmp0(s->webmail_url, "") == 0, "webmail URL empty by default");
     EXPECT(s->last_download_dir != NULL && s->last_download_dir[0] == '\0', "no last folder by default");
     EXPECT(s->block_popups == TRUE, "popup blocker on by default");
     EXPECT(s->custom_filters == TRUE, "custom filters on by default");
@@ -148,6 +150,9 @@ int main(void) {
     s->always_show_downloads = TRUE;
     s->show_screenshots = TRUE;
     s->download_notifications = FALSE;
+    s->mailto_handler_enabled = TRUE;
+    g_free(s->webmail_url);
+    s->webmail_url = g_strdup("https://mail.example.com/compose?to={to}&subject={subject}");
     g_free(s->last_download_dir);
     s->last_download_dir = g_strdup("/home/someone/Downloads/saved");
     s->translate_enabled = FALSE;
@@ -228,6 +233,9 @@ int main(void) {
     EXPECT(again->always_show_downloads == TRUE, "always show downloads saved");
     EXPECT(again->show_screenshots == TRUE, "screenshots in downloads saved");
     EXPECT(again->download_notifications == FALSE, "download notifications saved");
+    EXPECT(again->mailto_handler_enabled == TRUE, "mailto handler saved");
+    EXPECT(g_strcmp0(again->webmail_url, "https://mail.example.com/compose?to={to}&subject={subject}") == 0,
+           "webmail URL saved");
     EXPECT(g_strcmp0(again->last_download_dir, "/home/someone/Downloads/saved") == 0, "last folder saved");
     EXPECT(again->translate_enabled == FALSE, "translate toggle saved");
     EXPECT(strcmp(again->translate_target, "de") == 0, "translate target saved");
@@ -531,6 +539,8 @@ int main(void) {
     EXPECT(reset->sidebar == TRUE, "reset restores sidebar");
     EXPECT(reset->restore_session == TRUE, "reset restores session option");
     EXPECT(reset->suggest == FALSE, "reset restores suggestions");
+    EXPECT(reset->mailto_handler_enabled == FALSE, "reset restores mailto handler off");
+    EXPECT(g_strcmp0(reset->webmail_url, "") == 0, "reset clears webmail URL");
     EXPECT(reset->ask_where_to_save == FALSE, "reset restores download dialog");
     EXPECT(reset->web_inspector == TRUE, "reset restores web inspector");
     EXPECT(reset->fullscreen_hide_sidebar == TRUE, "reset restores fullscreen sidebar option");
@@ -568,6 +578,9 @@ int main(void) {
     source->always_show_downloads = TRUE;
     source->show_screenshots = TRUE;
     source->download_notifications = FALSE;
+    source->mailto_handler_enabled = TRUE;
+    g_free(source->webmail_url);
+    source->webmail_url = g_strdup("https://mail.example.com/c?to={to}");
     source->translate_enabled = FALSE;
     source->newtab_bg = NEWTAB_BG_STICKERS;
     g_free(source->newtab_pack);
@@ -615,6 +628,9 @@ int main(void) {
     EXPECT(dest->always_show_downloads == TRUE, "import always show downloads");
     EXPECT(dest->show_screenshots == TRUE, "import screenshots in downloads");
     EXPECT(dest->download_notifications == FALSE, "import download notifications");
+    EXPECT(dest->mailto_handler_enabled == TRUE, "import mailto handler");
+    EXPECT(g_strcmp0(dest->webmail_url, "https://mail.example.com/c?to={to}") == 0,
+           "import webmail URL");
     EXPECT(dest->translate_enabled == FALSE, "import translate enabled");
     EXPECT(dest->newtab_bg == NEWTAB_BG_STICKERS, "import stickers background");
     EXPECT(g_strcmp0(dest->newtab_pack, "jungle") == 0, "import sticker pack");

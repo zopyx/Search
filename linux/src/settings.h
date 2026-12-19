@@ -114,6 +114,11 @@ typedef struct {
     gboolean always_show_downloads;    // keep the sidebar's Downloads button (off)
     gboolean show_screenshots;         // list desktop screenshots in Downloads (off)
     gboolean download_notifications;   // desktop notification when a download finishes (on)
+    // Mailto links / webmail handler (Settings › Integration). Opt-in, off by
+    // default so installing the entry cannot hijack the desktop's mail client;
+    // webmail-url is the compose URL template (empty = external xdg-email).
+    gboolean mailto_handler_enabled;
+    char *webmail_url;
     char *last_download_dir;           // the folder picked last, empty for none
     gboolean translate_enabled; // page context menu offers Translate to …
     char *translate_target;     // target language code, "en" by default

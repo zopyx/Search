@@ -383,6 +383,9 @@ static void settings_defaults(Settings *s) {
     s->always_show_downloads = FALSE;
     s->show_screenshots = FALSE;
     s->download_notifications = TRUE;
+    s->mailto_handler_enabled = FALSE;
+    g_free(s->webmail_url);
+    s->webmail_url = g_strdup("");
     g_free(s->last_download_dir);
     s->last_download_dir = g_strdup("");
     s->translate_enabled = TRUE;
@@ -611,6 +614,9 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
     s->show_screenshots = read_bool(file, "show-screenshots", s->show_screenshots);
     s->download_notifications =
         read_bool(file, "download-notifications", s->download_notifications);
+    s->mailto_handler_enabled =
+        read_bool(file, "mailto-handler", s->mailto_handler_enabled);
+    read_string(file, "webmail-url", &s->webmail_url);
     read_string(file, "last-download-dir", &s->last_download_dir);
     s->block_popups = read_bool(file, "block-popups", s->block_popups);
     s->custom_filters = read_bool(file, "custom-filters", s->custom_filters);
@@ -785,6 +791,8 @@ static void settings_fill_file(const Settings *s, GKeyFile *file) {
     g_key_file_set_boolean(file, "general", "always-show-downloads", s->always_show_downloads);
     g_key_file_set_boolean(file, "general", "show-screenshots", s->show_screenshots);
     g_key_file_set_boolean(file, "general", "download-notifications", s->download_notifications);
+    g_key_file_set_boolean(file, "general", "mailto-handler", s->mailto_handler_enabled);
+    g_key_file_set_string(file, "general", "webmail-url", s->webmail_url ? s->webmail_url : "");
     g_key_file_set_string(file, "general", "last-download-dir",
                           s->last_download_dir ? s->last_download_dir : "");
     g_key_file_set_boolean(file, "general", "block-popups", s->block_popups);
@@ -909,6 +917,7 @@ void settings_free(Settings *s) {
     g_free(s->newtab_image);
     g_free(s->proxy);
     g_free(s->last_download_dir);
+    g_free(s->webmail_url);
     g_free(s->translate_target);
     g_free(s->translate_endpoint);
     g_free(s->ai_endpoint);
