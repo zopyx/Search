@@ -41,6 +41,8 @@ int main(void) {
     session_pin_set_folder(s, "https://www.onkopedia.com/de", "Medical");
     session_pin_add(s, "https://news.ycombinator.com/", "Hacker News");
     session_closed_push(s, "https://www.google.com/", "Google");
+    session_window_add(s, 120, 80, 900, 640, TRUE);
+    session_window_add(s, 0, 0, 700, 500, FALSE);
 
     char *text = session_to_text(s);
     session_free(s);
@@ -97,6 +99,37 @@ int main(void) {
     EXPECT(pin1->keep_awake == FALSE, "pin sleep default kept");
     EXPECT(pin1->folder != NULL && pin1->folder[0] == '\0', "pin folder empty default");
     EXPECT(back->closed->len == 1, "closed kept");
+    EXPECT(back->windows->len == 2, "two windows kept");
+    SessionWindow *win0 = g_ptr_array_index(back->windows, 0);
+    SessionWindow *win1 = g_ptr_array_index(back->windows, 1);
+    EXPECT(win0->has_position == TRUE, "window position flag kept");
+    EXPECT(win0->x == 120 && win0->y == 80, "window position kept");
+    EXPECT(win0->width == 900 && win0->height == 640, "window size kept");
+    EXPECT(win1->has_position == FALSE, "window without position flag kept");
+    EXPECT(win1->width == 700 && win1->height == 500, "second window size kept");
+
+    // Clamping and fallbacks: saved geometry may point off-screen or be
+    // smaller/larger than the display.
+    SessionWindow fit = { -50, -40, 300, 200, TRUE };
+    session_window_fit(&fit, 0, 0, 1400, 900);
+    EXPECT(fit.width == 400 && fit.height == 300, "tiny window grows to minimum");
+    EXPECT(fit.x == 0 && fit.y == 0, "negative position clamps to area origin");
+    fit = (SessionWindow){ 5000, 4000, 5000, 4000, TRUE };
+    session_window_fit(&fit, 0, 0, 1400, 900);
+    EXPECT(fit.width == 1400 && fit.height == 900, "oversized window shrinks to area");
+    EXPECT(fit.x == 0 && fit.y == 0, "far off-screen position clamps inside");
+    fit = (SessionWindow){ 1300, 850, 600, 500, TRUE };
+    session_window_fit(&fit, 0, 0, 1400, 900);
+    EXPECT(fit.x == 800 && fit.y == 400, "partly off-screen window moves inside");
+    fit = (SessionWindow){ -20, -10, 800, 600, TRUE };
+    session_window_fit(&fit, 100, 50, 1000, 700);
+    EXPECT(fit.x == 100 && fit.y == 50, "monitor origin offsets respected");
+    fit = (SessionWindow){ 0, 0, 0, 0, FALSE };
+    session_window_fit(&fit, 0, 0, 1400, 900);
+    EXPECT(fit.width == 1200 && fit.height == 800, "missing size falls back to default");
+    fit = (SessionWindow){ -100, -100, 50, 40, FALSE };
+    session_window_fit(&fit, 0, 0, 1400, 900);
+    EXPECT(fit.width == 400 && fit.height == 300, "tiny window grows even without position");
 
     session_pin_remove(back, "https://www.onkopedia.com/de");
     EXPECT(back->pins->len == 1, "pin removed");

@@ -28,6 +28,10 @@ static void split_free(gpointer data) {
     g_free(data);
 }
 
+static void window_free(gpointer data) {
+    g_free(data);
+}
+
 static void space_free(gpointer data) {
     SessionSpace *s = data;
     g_free(s->name);
@@ -46,6 +50,7 @@ Session *session_new(void) {
     s->spaces = g_ptr_array_new_with_free_func(space_free);
     s->pins = g_ptr_array_new_with_free_func(page_free);
     s->closed = g_ptr_array_new_with_free_func(page_free);
+    s->windows = g_ptr_array_new_with_free_func(window_free);
     return s;
 }
 
@@ -54,6 +59,7 @@ void session_free(Session *session) {
     g_ptr_array_unref(session->spaces);
     g_ptr_array_unref(session->pins);
     g_ptr_array_unref(session->closed);
+    g_ptr_array_unref(session->windows);
     g_free(session);
 }
 
@@ -233,12 +239,70 @@ void session_closed_push(Session *session, const char *url, const char *title) {
     if (session->closed->len > 20) g_ptr_array_remove_index(session->closed, 0);
 }
 
+guint session_window_add(Session *session, int x, int y, int width, int height, gboolean has_position) {
+    SessionWindow *w = g_new0(SessionWindow, 1);
+    w->x = x;
+    w->y = y;
+    w->width = width;
+    w->height = height;
+    w->has_position = has_position;
+    g_ptr_array_add(session->windows, w);
+    return session->windows->len - 1;
+}
+
+void session_window_fit(SessionWindow *window, int area_x, int area_y, int area_width, int area_height) {
+    if (window == NULL) return;
+    const int default_width = 1200;
+    const int default_height = 800;
+    const int min_width = 400;
+    const int min_height = 300;
+    if (window->width <= 0) window->width = default_width;
+    if (window->height <= 0) window->height = default_height;
+    if (window->width < min_width) window->width = min_width;
+    if (window->height < min_height) window->height = min_height;
+    if (area_width <= 0 || area_height <= 0) return;
+    if (window->width > area_width) window->width = area_width;
+    if (window->height > area_height) window->height = area_height;
+    // Also turn a too-small area into a sane window: never larger than the
+    // area, even when the area is below the normal minimum.
+    if (window->width < 1) window->width = 1;
+    if (window->height < 1) window->height = 1;
+    if (!window->has_position) return;
+    gint64 ax = area_x;
+    gint64 ay = area_y;
+    gint64 aw = area_width;
+    gint64 ah = area_height;
+    gint64 x = window->x;
+    gint64 y = window->y;
+    if (x < ax) x = ax;
+    if (y < ay) y = ay;
+    if (x + window->width > ax + aw) x = ax + aw - window->width;
+    if (y + window->height > ay + ah) y = ay + ah - window->height;
+    if (x < ax) x = ax;
+    if (y < ay) y = ay;
+    window->x = (int)x;
+    window->y = (int)y;
+}
+
 char *session_to_text(Session *session) {
     GKeyFile *file = g_key_file_new();
     g_key_file_set_integer(file, "session", "active-space", session->active_space);
     g_key_file_set_integer(file, "session", "space-count", (gint)session->spaces->len);
     g_key_file_set_integer(file, "session", "pin-count", (gint)session->pins->len);
     g_key_file_set_integer(file, "session", "closed-count", (gint)session->closed->len);
+    g_key_file_set_integer(file, "session", "window-count", (gint)session->windows->len);
+
+    for (guint i = 0; i < session->windows->len; i++) {
+        SessionWindow *w = g_ptr_array_index(session->windows, i);
+        char *group = g_strdup_printf("window%u", i);
+        g_key_file_set_integer(file, group, "width", w->width);
+        g_key_file_set_integer(file, group, "height", w->height);
+        if (w->has_position) {
+            g_key_file_set_integer(file, group, "x", w->x);
+            g_key_file_set_integer(file, group, "y", w->y);
+        }
+        g_free(group);
+    }
 
     for (guint i = 0; i < session->spaces->len; i++) {
         SessionSpace *s = g_ptr_array_index(session->spaces, i);
@@ -443,6 +507,19 @@ Session *session_from_text(const char *text) {
         session_closed_push(session, url, title);
         g_free(url);
         g_free(title);
+        g_free(group);
+    }
+    gint window_count = g_key_file_get_integer(file, "session", "window-count", NULL);
+    if (window_count < 0) window_count = 0;
+    for (gint i = 0; i < window_count; i++) {
+        char *group = g_strdup_printf("window%d", i);
+        gint width = g_key_file_get_integer(file, group, "width", NULL);
+        gint height = g_key_file_get_integer(file, group, "height", NULL);
+        gboolean has_position = g_key_file_has_key(file, group, "x", NULL) &&
+                                g_key_file_has_key(file, group, "y", NULL);
+        gint x = has_position ? g_key_file_get_integer(file, group, "x", NULL) : 0;
+        gint y = has_position ? g_key_file_get_integer(file, group, "y", NULL) : 0;
+        session_window_add(session, x, y, width, height, has_position);
         g_free(group);
     }
     gint active_space = g_key_file_get_integer(file, "session", "active-space", NULL);

@@ -784,8 +784,13 @@ so the frame is rebuilt in GTK.
   into shared spaces). The oldest open window of each profile owns
   `session.ini`; extra windows start fresh and never overwrite it. Closing a
   window with many tabs does not prompt (the optional confirmation is not
-  ported). Multiple windows and their geometry are not restored across
-  restarts; only the owning window's session is.
+  ported). Each window's size and position are saved in its profile's
+  `session.ini` (`[session] window-count`, `[windowN] width=`, `height=`,
+  `x=`, `y=`, oldest window first), clamped to a monitor on restore (400x300
+  minimum, 1200x800 fallback for missing sizes) and restored at startup: the
+  owning window restores its tabs while the profile's other windows reopen
+  with their geometry and a fresh tab stack. On Wayland the compositor chooses
+  the position, so only the size is restored there.
 - **Profiles** (`src/profiles.c`): File › New Profile…, Manage Profiles…, the
   Profile button at the bottom of the sidebar, and Settings › Profiles.
   `Personal` keeps the legacy directories `~/.config/search-linux` and
@@ -1565,6 +1570,7 @@ make               # ./search.bin, started by ./search
 ./tests/ui_goto_selection_xvfb.sh # Go to selected address in the page right-click menu (display :76)
 ./tests/ui_pip_xvfb.sh         # Picture-in-Picture, MPRIS and video fullscreen UI test (display :61)
 ./tests/ui_import_export_xvfb.sh # welcome + unified Import UI test (display :58)
+./tests/ui_window_geometry_xvfb.sh # per-window/profile geometry save, restore and clamp (display :203)
 ./tests/ui_polish_xvfb.sh      # optional Xvfb UI test (fullscreen, screenshot, pointer lock, settings, display :56)
 ./tests/ui_downloads_xvfb.sh   # screenshots list in the Downloads panel (empty state, live folder update, open/show/remove, display :137)
 ./tests/ui_http_auth_xvfb.sh   # HTTP/proxy auth, keyring, captive portal, DNS retry (display :55)
@@ -1840,7 +1846,7 @@ WebKit libraries to the helpers.
 | `search-mcp` | Stdio MCP server for AI tools (stdlib Python) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_gotoselection.c`/`test_selection_js.js` (Go to selected address rules), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), `test_media_js.js` (What's playing watcher: cached media scan and state), `test_spaceproxy.c` and `ui_space_proxy_xvfb.sh` (per-space proxy parsing/routing; Work/Home/Direct routes, invalid address refused, unreachable proxy fails closed; display `:246`), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `test_screenshots.c` and `ui_downloads_xvfb.sh` (screenshots list in Downloads: naming rules, newest-first listing, open/show/remove, empty state, live desktop folder update; display `:137`), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_gotoselection.c`/`test_selection_js.js` (Go to selected address rules), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), `test_media_js.js` (What's playing watcher: cached media scan and state), `test_spaceproxy.c` and `ui_space_proxy_xvfb.sh` (per-space proxy parsing/routing; Work/Home/Direct routes, invalid address refused, unreachable proxy fails closed; display `:246`), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `test_screenshots.c` and `ui_downloads_xvfb.sh` (screenshots list in Downloads: naming rules, newest-first listing, open/show/remove, empty state, live desktop folder update; display `:137`), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh`, `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`) and `ui_window_geometry_xvfb.sh` (per-window/per-profile geometry save, restore and clamp, display `:203`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
 
 ## Memory and CPU
 
@@ -2466,8 +2472,7 @@ not exist in `Sources/Search`).
   not exposed); right-click Inspect Element inspects the clicked element.
   Inspector colour skinning (Chrome/dark colours) and the floating Dev Mode
   bar are not ported; the Developer Mode setting and per-site state are.
-- Space swipe/wheel gestures and window restore with saved geometry for
-  multiple windows (only the owning window's session is restored).
+- Space swipe/wheel gestures.
 - macOS system Picture-in-Picture / Meet PiP: replaced by the float window
   above (the Mac's own float and a page's native video panel are the same
   feature here). On Wayland there is no always-on-top protocol, so the float
