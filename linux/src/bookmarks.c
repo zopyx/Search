@@ -1,6 +1,8 @@
 #include "bookmarks.h"
+#include "atrest.h"
 #include "omnibox.h"
 
+#include <gio/gio.h>
 #include <glib/gstdio.h>
 #include <string.h>
 
@@ -8,6 +10,8 @@ struct Bookmarks {
     char *path;
     GPtrArray *entries; // Bookmark*, file order
     GPtrArray *folders; // char*, folder paths
+    guint8 *key;        // 32-byte at-rest key when encrypt is on
+    gboolean encrypt;
 };
 
 static void bookmark_free(gpointer data) {
@@ -121,28 +125,61 @@ static char *ini_data(Bookmarks *bookmarks, gsize *len) {
 static void save(Bookmarks *bookmarks) {
     gsize len = 0;
     char *data = ini_data(bookmarks, &len);
-    char *dir = g_path_get_dirname(bookmarks->path);
-    g_mkdir_with_parents(dir, 0700);
-    g_free(dir);
     GError *error = NULL;
-    if (!g_file_set_contents(bookmarks->path, data, (gssize)len, &error)) {
-        g_warning("search: could not save bookmarks to %s: %s", bookmarks->path, error->message);
-        g_error_free(error);
-    } else {
-        g_chmod(bookmarks->path, 0600);
+    if (!atrest_write_text(bookmarks->path, data, (gssize)len, bookmarks->key, bookmarks->encrypt, &error)) {
+        g_warning("search: could not save bookmarks to %s: %s", bookmarks->path,
+                  error != NULL ? error->message : "unknown error");
+        if (error != NULL) g_error_free(error);
     }
     g_free(data);
 }
 
+void bookmarks_set_encryption(Bookmarks *bookmarks, const guint8 key[32], gboolean encrypt) {
+    if (bookmarks == NULL) return;
+    if (bookmarks->key != NULL) {
+        memset(bookmarks->key, 0, ATREST_KEY_SIZE);
+        g_free(bookmarks->key);
+        bookmarks->key = NULL;
+    }
+    bookmarks->encrypt = FALSE;
+    if (encrypt && key != NULL) {
+        bookmarks->key = g_malloc(ATREST_KEY_SIZE);
+        memcpy(bookmarks->key, key, ATREST_KEY_SIZE);
+        bookmarks->encrypt = TRUE;
+    }
+    save(bookmarks);
+}
+
 Bookmarks *bookmarks_open(const char *path) {
+    return bookmarks_open_ex(path, NULL, FALSE);
+}
+
+Bookmarks *bookmarks_open_ex(const char *path, const guint8 key[32], gboolean encrypt) {
     Bookmarks *bookmarks = g_new0(Bookmarks, 1);
     bookmarks->path = g_strdup(path);
     bookmarks->entries = g_ptr_array_new_with_free_func(bookmark_free);
     bookmarks->folders = g_ptr_array_new_with_free_func(g_free);
+    if (encrypt && key != NULL) {
+        bookmarks->key = g_malloc(ATREST_KEY_SIZE);
+        memcpy(bookmarks->key, key, ATREST_KEY_SIZE);
+        bookmarks->encrypt = TRUE;
+    }
+
+    char *contents = NULL;
+    GError *read_error = NULL;
+    if (!atrest_read_text(path, bookmarks->key, bookmarks->encrypt, &contents, NULL, &read_error)) {
+        if (read_error != NULL) {
+            if (!g_error_matches(read_error, G_FILE_ERROR, G_FILE_ERROR_NOENT) &&
+                !g_error_matches(read_error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
+                g_warning("search: could not read bookmarks from %s: %s", path, read_error->message);
+            g_error_free(read_error);
+        }
+        return bookmarks;
+    }
 
     GKeyFile *file = g_key_file_new();
     GError *error = NULL;
-    if (g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, &error)) {
+    if (contents != NULL && g_key_file_load_from_data(file, contents, strlen(contents), G_KEY_FILE_NONE, &error)) {
         gint folder_count = g_key_file_get_integer(file, "folders", "count", NULL);
         for (gint i = 0; i < folder_count; i++) {
             char *group = g_strdup_printf("folder%d", i);
@@ -170,11 +207,16 @@ Bookmarks *bookmarks_open(const char *path) {
     }
     if (error) g_error_free(error);
     g_key_file_free(file);
+    g_free(contents);
     return bookmarks;
 }
 
 void bookmarks_free(Bookmarks *bookmarks) {
     if (bookmarks == NULL) return;
+    if (bookmarks->key != NULL) {
+        memset(bookmarks->key, 0, ATREST_KEY_SIZE);
+        g_free(bookmarks->key);
+    }
     g_ptr_array_unref(bookmarks->entries);
     g_ptr_array_unref(bookmarks->folders);
     g_free(bookmarks->path);

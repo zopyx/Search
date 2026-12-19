@@ -23,6 +23,12 @@ typedef enum {
 typedef struct Bookmarks Bookmarks;
 
 Bookmarks *bookmarks_open(const char *path);
+// Opens the bookmarks, decrypting a sealed bookmarks.ini with key when encrypt
+// is on (plain files still load unchanged and are sealed on the next save).
+Bookmarks *bookmarks_open_ex(const char *path, const guint8 key[32], gboolean encrypt);
+// Switches sealing on/off and rewrites bookmarks.ini at once (key NULL turns
+// it off and writes plain text with mode 0600).
+void bookmarks_set_encryption(Bookmarks *bookmarks, const guint8 key[32], gboolean encrypt);
 void bookmarks_free(Bookmarks *bookmarks);
 
 gboolean bookmarks_contains(Bookmarks *bookmarks, const char *url);

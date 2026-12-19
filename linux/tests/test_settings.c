@@ -1,9 +1,11 @@
 #include "settings.h"
 #include "ai.h"
+#include "atrest.h"
 
 #include <glib/gstdio.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static int failures = 0;
 #define EXPECT(cond, what)                                                       \
@@ -13,6 +15,15 @@ static int failures = 0;
             failures++;                                                          \
         }                                                                        \
     } while (0)
+
+static gboolean has_text(const char *hay, gsize hay_len, const char *needle) {
+    gsize n = strlen(needle);
+    if (hay_len < n) return FALSE;
+    for (gsize i = 0; i + n <= hay_len; i++) {
+        if (memcmp(hay + i, needle, n) == 0) return TRUE;
+    }
+    return FALSE;
+}
 
 int main(void) {
     char *dir = g_dir_make_tmp("search-settings-XXXXXX", NULL);
@@ -104,7 +115,6 @@ int main(void) {
     s->omnibox_commands = FALSE;
     s->web_inspector = FALSE;
     s->developer_local = FALSE;
-    s->encrypt_at_rest = TRUE;
     s->theme = THEME_DARK;
     s->newtab_bg = NEWTAB_BG_MURAL;
     g_free(s->newtab_color);
@@ -175,7 +185,7 @@ int main(void) {
     EXPECT(again->omnibox_commands == FALSE, "omnibox commands saved");
     EXPECT(again->web_inspector == FALSE, "web inspector saved");
     EXPECT(again->developer_local == FALSE, "developer mode local saved");
-    EXPECT(again->encrypt_at_rest == TRUE, "at-rest encryption saved");
+    EXPECT(again->encrypt_at_rest == FALSE, "at-rest encryption saved off");
     EXPECT(again->theme == THEME_DARK, "theme saved");
     EXPECT(again->newtab_bg == NEWTAB_BG_MURAL, "new tab background type saved");
     EXPECT(g_strcmp0(again->newtab_color, "#123456") == 0, "new tab colour saved");
@@ -535,6 +545,117 @@ int main(void) {
     EXPECT(bad_error != NULL, "newer version sets an error");
     g_clear_error(&bad_error);
     settings_free(bad_dest);
+
+    // ── settings.ini sealed at rest ────────────────────────────────────────
+    char *sealed_path = g_build_filename(dir, "sealed-settings.ini", NULL);
+    guint8 key[ATREST_KEY_SIZE];
+    for (guint i = 0; i < ATREST_KEY_SIZE; i++) key[i] = (guint8)(i * 5 + 1);
+    guint8 wrong[ATREST_KEY_SIZE];
+    memcpy(wrong, key, sizeof key);
+    wrong[0] ^= 0xff;
+
+    Settings *sealed = settings_open(sealed_path);
+    sealed->engine = ENGINE_BRAVE;
+    sealed->theme = THEME_DARK;
+    settings_set_encryption(sealed, key, TRUE);
+    EXPECT(sealed->encrypt_at_rest == TRUE && sealed->atrest_key_set == TRUE, "encryption configured");
+    settings_save(sealed);
+    settings_free(sealed);
+
+    GStatBuf st;
+    EXPECT(g_stat(sealed_path, &st) == 0 && (st.st_mode & 0777) == 0600, "sealed settings mode 0600");
+    char *raw = NULL;
+    gsize raw_len = 0;
+    EXPECT(g_file_get_contents(sealed_path, &raw, &raw_len, NULL), "read sealed settings");
+    EXPECT(atrest_is_encrypted((const guint8 *)raw, raw_len), "sealed settings header");
+    EXPECT(raw_len < 36 || !has_text(raw, raw_len, "brave"), "sealed settings hide engine");
+    EXPECT(raw_len < 36 || !has_text(raw, raw_len, "[general]"), "sealed settings hide sections");
+    g_free(raw);
+
+    // Opens with the right key, keeps the key for later saves.
+    Settings *reopened = settings_open_ex(sealed_path, key);
+    EXPECT(reopened->atrest_locked == FALSE, "sealed settings unlocked with key");
+    EXPECT(reopened->engine == ENGINE_BRAVE, "sealed settings engine kept");
+    EXPECT(reopened->theme == THEME_DARK, "sealed settings theme kept");
+    EXPECT(reopened->encrypt_at_rest == TRUE, "sealed settings flag kept");
+    EXPECT(reopened->atrest_key_set == TRUE, "sealed settings key kept in memory");
+    reopened->suggest = TRUE;
+    settings_save(reopened);
+    Settings *after_save = settings_open_ex(sealed_path, key);
+    EXPECT(after_save->suggest == TRUE, "save keeps settings sealed and readable");
+    settings_free(after_save);
+    settings_free(reopened);
+    raw = NULL;
+    raw_len = 0;
+    EXPECT(g_file_get_contents(sealed_path, &raw, &raw_len, NULL), "read resealed settings");
+    EXPECT(atrest_is_encrypted((const guint8 *)raw, raw_len), "settings stayed sealed");
+    char *raw_copy = g_malloc(raw_len);
+    memcpy(raw_copy, raw, raw_len);
+    gsize raw_copy_len = raw_len;
+    g_free(raw);
+
+    // Without the key, or with the wrong key: defaults, locked, never overwritten.
+    Settings *nokey = settings_open_ex(sealed_path, NULL);
+    EXPECT(nokey->atrest_locked == TRUE, "sealed settings without key is locked");
+    nokey->engine = ENGINE_KAGI;
+    settings_save(nokey);
+    settings_free(nokey);
+    Settings *wrongkey = settings_open_ex(sealed_path, wrong);
+    EXPECT(wrongkey->atrest_locked == TRUE, "sealed settings with wrong key is locked");
+    wrongkey->engine = ENGINE_KAGI;
+    settings_save(wrongkey);
+    settings_free(wrongkey);
+    raw = NULL;
+    raw_len = 0;
+    EXPECT(g_file_get_contents(sealed_path, &raw, &raw_len, NULL), "read settings after locked saves");
+    EXPECT(raw_len == raw_copy_len && memcmp(raw, raw_copy, raw_len) == 0,
+           "locked settings file was not overwritten");
+    EXPECT(atrest_is_encrypted((const guint8 *)raw, raw_len), "locked settings file still sealed");
+    g_free(raw);
+    g_free(raw_copy);
+
+    // Turning encryption off rewrites the file as plain text (mode 0600).
+    Settings *unseal = settings_open_ex(sealed_path, key);
+    EXPECT(unseal->atrest_locked == FALSE, "unseal opened with key");
+    settings_set_encryption(unseal, NULL, FALSE);
+    EXPECT(unseal->encrypt_at_rest == FALSE && unseal->atrest_key_set == FALSE, "encryption cleared");
+    settings_save(unseal);
+    settings_free(unseal);
+    raw = NULL;
+    raw_len = 0;
+    EXPECT(g_file_get_contents(sealed_path, &raw, &raw_len, NULL), "read unsealed settings");
+    EXPECT(!atrest_is_encrypted((const guint8 *)raw, raw_len), "settings plain again");
+    EXPECT(raw_len >= 9 && has_text(raw, raw_len, "[general]"), "plain settings readable");
+    EXPECT(g_stat(sealed_path, &st) == 0 && (st.st_mode & 0777) == 0600, "plain settings mode 0600");
+    g_free(raw);
+    Settings *plain_again = settings_open(sealed_path);
+    EXPECT(plain_again->engine == ENGINE_BRAVE, "plain settings value kept");
+    EXPECT(plain_again->encrypt_at_rest == FALSE, "plain settings flag off");
+    settings_free(plain_again);
+
+    // Refuses to write plain when the flag is on without a key (no silent downgrade).
+    g_remove(sealed_path);
+    Settings *nokey_on = settings_open(sealed_path);
+    nokey_on->encrypt_at_rest = TRUE;
+    settings_save(nokey_on);
+    EXPECT(!g_file_test(sealed_path, G_FILE_TEST_EXISTS), "no plaintext written without key");
+    settings_free(nokey_on);
+
+    // Legacy plain file with encrypt-at-rest=true opens and is sealed on save.
+    g_file_set_contents(sealed_path, "[general]\nencrypt-at-rest=true\nengine=ecosia\n", -1, NULL);
+    Settings *legacy = settings_open(sealed_path);
+    EXPECT(legacy->encrypt_at_rest == TRUE, "legacy flag read");
+    EXPECT(legacy->engine == ENGINE_ECOSIA, "legacy value read");
+    settings_set_encryption(legacy, key, TRUE);
+    settings_save(legacy);
+    settings_free(legacy);
+    raw = NULL;
+    raw_len = 0;
+    EXPECT(g_file_get_contents(sealed_path, &raw, &raw_len, NULL), "read migrated settings");
+    EXPECT(atrest_is_encrypted((const guint8 *)raw, raw_len), "legacy settings sealed on save");
+    g_free(raw);
+    g_remove(sealed_path);
+    g_free(sealed_path);
 
     g_remove(path);
     g_rmdir(dir);

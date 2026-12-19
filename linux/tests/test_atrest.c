@@ -171,6 +171,7 @@ int main(void) {
     gsize raw_len = 0;
     EXPECT(g_file_get_contents(history_path, &raw, &raw_len, NULL), "read sealed raw");
     EXPECT(atrest_is_encrypted((const guint8 *)raw, raw_len), "file starts with sealed header");
+    EXPECT(atrest_file_is_encrypted(history_path), "sealed file detected by path");
     EXPECT(strstr(raw, "example.com") == NULL, "sealed file hides url");
     g_free(raw);
 
@@ -191,11 +192,16 @@ int main(void) {
     EXPECT(atrest_read_text(plain_path, key, TRUE, &text, &text_len, &error), "read legacy plain file");
     EXPECT(text != NULL && strcmp(text, "[session]\n") == 0, "legacy plain content");
     g_free(text);
-    raw = NULL;
-    gsize plain_len = 0;
-    EXPECT(g_file_get_contents(plain_path, &raw, &plain_len, NULL), "read plain raw");
-    EXPECT(!atrest_is_encrypted((const guint8 *)raw, plain_len), "plain file not marked encrypted");
-    g_free(raw);
+    char *peek_raw = NULL;
+    gsize peek_raw_len = 0;
+    EXPECT(g_file_get_contents(plain_path, &peek_raw, &peek_raw_len, NULL), "read plain raw");
+    EXPECT(!atrest_is_encrypted((const guint8 *)peek_raw, peek_raw_len), "plain file not marked encrypted");
+    EXPECT(!atrest_file_is_encrypted(plain_path), "plain file not detected as sealed");
+    EXPECT(!atrest_file_is_encrypted(NULL), "NULL path not sealed");
+    char *missing_path = g_build_filename(dir, "data", "does-not-exist.ini", NULL);
+    EXPECT(!atrest_file_is_encrypted(missing_path), "missing file not sealed");
+    g_free(missing_path);
+    g_free(peek_raw);
 
     // ── Permission hardening ───────────────────────────────────────────────
     char *tree = g_build_filename(dir, "tree", NULL);

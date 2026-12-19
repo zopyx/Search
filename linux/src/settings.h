@@ -129,9 +129,21 @@ typedef struct {
     // Updates (Settings › Updates): GitHub Releases checks, never auto-install.
     gboolean check_for_updates; // on by default
     int update_interval_hours;  // 1..168, default 24
+    // At-rest sealing of settings.ini itself: the key is held in memory only
+    // and never written to the file.
+    guint8 atrest_key[32];
+    gboolean atrest_key_set;
+    gboolean atrest_locked; // sealed settings.ini that could not be unlocked: never overwrite
 } Settings;
 
 Settings *settings_open(const char *path);
+// Opens settings.ini, decrypting a sealed file with key (NULL reads plain
+// files only). A sealed file that cannot be unlocked leaves defaults and
+// locks saving so the file is not overwritten.
+Settings *settings_open_ex(const char *path, const guint8 key[32]);
+// Sets (or clears, key NULL) the in-memory at-rest key and the encrypt-at-rest
+// flag; settings_save() then seals or unseals settings.ini.
+void settings_set_encryption(Settings *settings, const guint8 key[32], gboolean encrypt);
 void settings_save(Settings *settings);
 void settings_free(Settings *settings);
 

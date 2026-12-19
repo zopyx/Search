@@ -9,6 +9,20 @@
   var lastPassword = null;
   var lastUsername = null;
   var lastOtpField = null;
+  var secureActive = false;
+
+  // Password field focused/unfocused: asks Search to hold its secure-input
+  // state (OS-level keyboard grab on X11, compositor isolation on Wayland)
+  // while the secret is being typed. Never carries a value.
+  function postSecure(active) {
+    if (secureActive === active) return;
+    secureActive = active;
+    post({ type: 'secure', active: active });
+  }
+
+  function isPasswordInput(el) {
+    return !!(el && el.tagName === 'INPUT' && el.type === 'password');
+  }
 
   function post(obj) {
     try {
@@ -112,6 +126,7 @@
     }
     var pass = t.type === 'password' ? t : null;
     if (pass) hardenPasswordField(pass);
+    if (isPasswordInput(t)) postSecure(true);
     if (!pass) {
       var form = t.form || t.closest('form') || document;
       var p = form.querySelector('input[type=password]');
@@ -135,9 +150,29 @@
     post({ type: 'submit', username: user ? user.value : '', password: pass.value });
   }
 
+  function onFocusOut(e) {
+    var t = e.target;
+    if (isPasswordInput(t)) postSecure(false);
+  }
+
+  function onVisibilityChange() {
+    if (document.hidden) postSecure(false);
+  }
+
   document.addEventListener('focusin', onFocus, true);
+  document.addEventListener('focusout', onFocusOut, true);
   document.addEventListener('click', onFocus, true);
   document.addEventListener('submit', onSubmit, true);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  if (window.addEventListener) {
+    window.addEventListener('blur', function () { postSecure(false); });
+    window.addEventListener('pagehide', function () { postSecure(false); });
+    window.addEventListener('focus', function () {
+      try {
+        postSecure(isPasswordInput(document.activeElement));
+      } catch (e) {}
+    });
+  }
 
   window.__searchFill = function (user, pass) {
     if (!lastPassword) {

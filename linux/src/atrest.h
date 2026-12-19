@@ -1,11 +1,12 @@
 // At-rest encryption and private file permissions for Search's own data.
 //
-// History (history.jsonl) and the session (session.ini, which also holds the
-// closed tabs) can be sealed with AES-256-GCM through the system's Nettle
-// library. The 256-bit key lives in the desktop keyring (libsecret) and falls
-// back to a 0600 key file when no keyring service is available. Existing
-// plain-text files are still read, so enabling the setting migrates them on
-// the next save without losing anything.
+// History (history.jsonl), the session (session.ini, which also holds the
+// closed tabs), bookmarks (bookmarks.ini) and the settings (settings.ini) can
+// be sealed with AES-256-GCM through the system's Nettle library. The 256-bit
+// key lives in the desktop keyring (libsecret) and falls back to a 0600 key
+// file when no keyring service is available. Existing plain-text files are
+// still read, so enabling the setting migrates them on the next save without
+// losing anything.
 #ifndef SEARCH_ATREST_H
 #define SEARCH_ATREST_H
 
@@ -18,6 +19,8 @@
 
 // TRUE when the buffer starts with the sealed-file header.
 gboolean atrest_is_encrypted(const guint8 *data, gsize len);
+// TRUE when the file exists and starts with the sealed-file header.
+gboolean atrest_file_is_encrypted(const char *path);
 
 // Seal/open a buffer. The output is allocated with g_malloc and must be freed.
 // Layout: 8-byte magic "SRCHATR1", 12-byte random nonce, ciphertext, 16-byte

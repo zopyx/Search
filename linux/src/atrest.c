@@ -22,6 +22,25 @@ gboolean atrest_is_encrypted(const guint8 *data, gsize len) {
     return memcmp(data, ATREST_MAGIC, ATREST_HEADER_SIZE) == 0;
 }
 
+gboolean atrest_file_is_encrypted(const char *path) {
+    if (path == NULL || path[0] == '\0') return FALSE;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return FALSE;
+    guint8 header[ATREST_HEADER_SIZE];
+    gsize done = 0;
+    while (done < sizeof header) {
+        ssize_t n = read(fd, header + done, sizeof header - done);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        done += (gsize)n;
+    }
+    close(fd);
+    return done == sizeof header && memcmp(header, ATREST_MAGIC, sizeof header) == 0;
+}
+
 static gboolean random_bytes(guint8 *out, gsize len) {
     int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return FALSE;

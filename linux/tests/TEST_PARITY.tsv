@@ -351,7 +351,7 @@ Tests/SearchTests/ScriptLittleWindowTests.swift	swift	1		macos-only	macOS Script
 Tests/SearchTests/ScriptProfilesTests.swift	swift	3		macos-only	AppleScript scripting profiles
 Tests/SearchTests/ScrollRelayTests.swift	swift	1		pending	Reading-progress scroll relay setting not ported
 Tests/SearchTests/ScrollbarsTests.swift	swift	3	linux/tests/test_settings.c,linux/tests/ui_polish_xvfb.sh	ported	overlay scrollbar setting/default/CSS and UI covered by test_settings.c and ui_polish_xvfb.sh
-Tests/SearchTests/SecureInputReleaseTests.swift	swift	5		macos-only	macOS Secure Event Input/Carbon first-responder refcounting
+Tests/SearchTests/SecureInputReleaseTests.swift	swift	5	linux/tests/test_secureinput.c, linux/tests/test_login_js.js, linux/tests/ui_secureinput_xvfb.sh	ported	State machine mirrors SecureInput.swift release rules (focus/blur, hidden/detached holder, inactive window, drain, retry); X11 keyboard grab and real page focus reports verified in ui_secureinput_xvfb.sh
 Tests/SearchTests/SelectedAddressTests.swift	swift	7		pending	Go to Selection absent in Linux port
 Tests/SearchTests/SessionCookiesTests.swift	swift	19		pending	session cookie persistence/restore/backoff not implemented or untested in Linux
 Tests/SearchTests/SessionImportTests.swift	swift	11		pending	Chromium session-file tab/group parser ported (migration_tabs_chromium_session, test_migration.c); encrypted sessions, caps UI and Arc/other session formats not in Linux

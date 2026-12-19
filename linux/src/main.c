@@ -21,6 +21,7 @@
 #include "devmode.h"
 #include "secrets.h"
 #include "atrest.h"
+#include "secureinput.h"
 #include "autofill_secrets.h"
 #include "password_tools.h"
 #include "otp.h"
@@ -557,6 +558,13 @@ struct App {
     guint sleep_source;  // periodic sweep over inactive tabs
     int tab_state_seq;
     GHashTable *pin_folders_collapsed; // folder name -> GINT_TO_POINTER(1)
+
+    // Secure input (password fields): the Linux counterpart of the Mac's
+    // SecureInput, held while the active tab's password field has focus.
+    SecureInput *secure_input;
+    gpointer secure_x11;          // SecureX11* on X11, NULL elsewhere
+    gboolean secure_input_held;   // last state logged / shown in Settings
+    gpointer security_ui;         // SecurityUi* while Settings › Security exists
 };
 
 // Stores shared by every window of one profile: settings, history, bookmarks,
@@ -664,6 +672,13 @@ static void on_hide_message(WebKitUserContentManager *manager, JSCValue *value, 
 static void on_login_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void on_autofill_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void on_scroll_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
+static void secure_input_window_init(App *app);
+static void secure_input_sync(App *app);
+static void secure_input_tab_detached(App *app, Tab *tab);
+static void on_window_secure_state(GObject *window, gpointer data);
+static gboolean on_secure_sync_idle(gpointer data);
+static void security_ui_refresh_secure(App *app);
+static gboolean app_apply_atrest(App *app, gboolean want);
 static void on_autoscroll_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void on_pointerlock_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static gboolean on_view_wheel_scroll(GtkEventControllerScroll *controller, double dx, double dy,
@@ -866,6 +881,7 @@ static void update_hide_banner(App *app);
 static void start_update_download(App *app);
 static Shared *app_shared(App *app);
 static gboolean shared_atrest_key_ensure(Runtime *rt, Shared *shared, const char *profile_id);
+static gboolean shared_atrest_key_load_existing(Runtime *rt, Shared *shared, const char *profile_id);
 
 typedef void (*BmPromptCb)(App *app, const char *text, const char *key);
 static void open_bookmark_prompt(App *app, const char *title, const char *hint, const char *initial,
@@ -1291,7 +1307,12 @@ static void activate_tab(App *app, Tab *tab) {
     suggest_reset(app);
     peek_hide(tab);
     Tab *old_active = app->active;
-    if (old_active != NULL && old_active != tab) tab_save_scroll_now(old_active);
+    if (old_active != NULL && old_active != tab) {
+        tab_save_scroll_now(old_active);
+        // Leaving a tab resigns its password field (SecureInput.resign):
+        // a hidden page never keeps the keyboard grabbed.
+        secure_input_tab_detached(app, old_active);
+    }
     gboolean space_changed = app->active_space != tab->space;
     gboolean waking = tab->sleeping;
     if (tab->sleeping) tab_wake(app, tab);
@@ -1316,6 +1337,7 @@ static void activate_tab(App *app, Tab *tab) {
     // The peek stays with its tab: park the old tab's stack (hidden, media
     // paused) and restore the new tab's stack, if it has one.
     link_peek_sync_visibility(app);
+    secure_input_sync(app);
 
     if (waking) {
         hide_entry(app);
@@ -1606,6 +1628,8 @@ static void tab_clear_net_error(Tab *tab) {
 
 static void tab_free_memory_state(Tab *tab) {
     if (tab == NULL) return;
+    // A sleeping, closing or freed tab cannot hold a focused password field.
+    if (tab->app != NULL) secure_input_tab_detached(tab->app, tab);
     if (tab->peek_source) {
         g_source_remove(tab->peek_source);
         tab->peek_source = 0;
@@ -2285,7 +2309,10 @@ static void install_content_scripts_for_uri(App *app, Tab *tab, const char *uri)
                                WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
     webkit_user_content_manager_add_script(manager, pointer_script);
     webkit_user_script_unref(pointer_script);
-    if (app->login_js != NULL && privacy_offer_passwords(tab->is_private)) {
+    // login.js is injected into private tabs too: its password-field hardening
+    // and secure-input reporting apply everywhere, while the password bar,
+    // save prompts and OTP offers stay gated by privacy_offer_passwords().
+    if (app->login_js != NULL) {
         WebKitUserScript *login_script =
             webkit_user_script_new(app->login_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
                                    WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, NULL, NULL);
@@ -10302,12 +10329,260 @@ static void on_restore_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     menu_refresh(app);
 }
 
+// ── Secure input: password fields (Mac SecureInput counterpart) ─────────────
+// On Wayland the compositor only delivers keyboard input to the focused
+// client, so holding the state is enough. On X11 the app takes a keyboard
+// grab (XGrabKeyboard, like xterm's Secure Keyboard) while a password field
+// has focus in the active tab of a visible, active window; XRecord/XInput2
+// raw-event listeners cannot be blocked by a client (documented in
+// docs/secure-input-and-at-rest.md).
+typedef struct {
+    gboolean loaded;
+    GModule *lib;
+    void *display; // Display* of the GDK X11 display, owned by GDK
+    int (*grab_keyboard)(void *display, unsigned long window, int owner_events, int pointer_mode,
+                         int keyboard_mode, unsigned long time);
+    int (*ungrab_keyboard)(void *display, unsigned long time);
+    int (*flush)(void *display);
+    gboolean grabbed;
+} SecureX11;
+
+static void *secure_x11_get_display(GtkWidget *win) {
+    static gpointer (*get_xdisplay)(gpointer) = NULL;
+    static gboolean looked_up = FALSE;
+    if (!looked_up) {
+        looked_up = TRUE;
+        GModule *self = g_module_open(NULL, G_MODULE_BIND_LAZY);
+        if (self != NULL) {
+            union { gpointer fn; gpointer (*typed)(gpointer); } u;
+            if (g_module_symbol(self, "gdk_x11_display_get_xdisplay", &u.fn)) get_xdisplay = u.typed;
+        }
+    }
+    if (get_xdisplay == NULL || win == NULL || !GTK_IS_NATIVE(win)) return NULL;
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(win));
+    if (surface == NULL) return NULL;
+    GdkDisplay *display = gdk_surface_get_display(surface);
+    if (display == NULL) return NULL;
+    GType x11_type = g_type_from_name("GdkX11Display");
+    if (x11_type == 0 || !g_type_is_a(G_OBJECT_TYPE(display), x11_type)) return NULL;
+    return get_xdisplay(display);
+}
+
+static gpointer secure_window_token(GtkWidget *win) {
+    if (win == NULL || !GTK_IS_NATIVE(win)) return NULL;
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(win));
+    if (surface == NULL) return NULL;
+    if (secure_x11_get_display(win) != NULL) {
+        static gpointer (*get_xid)(gpointer) = NULL;
+        static gboolean looked_up = FALSE;
+        if (!looked_up) {
+            looked_up = TRUE;
+            GModule *self = g_module_open(NULL, G_MODULE_BIND_LAZY);
+            if (self != NULL) {
+                union { gpointer fn; gpointer (*typed)(gpointer); } u;
+                if (g_module_symbol(self, "gdk_x11_surface_get_xid", &u.fn)) get_xid = u.typed;
+            }
+        }
+        if (get_xid != NULL) {
+            unsigned long xid = (unsigned long)get_xid(surface);
+            if (xid != 0) return GUINT_TO_POINTER((guint)xid);
+        }
+        return NULL;
+    }
+    return surface; // non-X11: opaque, never dereferenced
+}
+
+static void secure_x11_unload(SecureX11 *x) {
+    if (x == NULL) return;
+    if (x->lib != NULL) {
+        g_module_close(x->lib);
+        x->lib = NULL;
+    }
+    x->grab_keyboard = NULL;
+    x->ungrab_keyboard = NULL;
+    x->flush = NULL;
+    x->loaded = FALSE;
+}
+
+static void secure_x11_load(SecureX11 *x) {
+    if (x == NULL || x->loaded) return;
+    x->loaded = TRUE;
+    x->lib = g_module_open("libX11.so.6", G_MODULE_BIND_LAZY);
+    if (x->lib == NULL) return;
+    g_module_symbol(x->lib, "XGrabKeyboard", (gpointer *)&x->grab_keyboard);
+    g_module_symbol(x->lib, "XUngrabKeyboard", (gpointer *)&x->ungrab_keyboard);
+    g_module_symbol(x->lib, "XFlush", (gpointer *)&x->flush);
+}
+
+static gboolean secure_x11_grab(gpointer os, gpointer window, gpointer *handle) {
+    SecureX11 *x = os;
+    if (x == NULL || window == NULL || x->display == NULL) return FALSE;
+    secure_x11_load(x);
+    if (x->grab_keyboard == NULL) return FALSE;
+    unsigned long xid = (unsigned long)GPOINTER_TO_UINT(window);
+    if (xid == 0) return FALSE;
+    if (x->grabbed) {
+        *handle = GUINT_TO_POINTER(1);
+        return TRUE;
+    }
+    // GrabSuccess is 0; owner_events=1, GrabModeAsync=1 for pointer and
+    // keyboard, CurrentTime=0. Events for our own windows stay with the page.
+    if (x->grab_keyboard(x->display, xid, 1, 1, 1, 0) != 0) return FALSE;
+    if (x->flush != NULL) x->flush(x->display);
+    x->grabbed = TRUE;
+    *handle = GUINT_TO_POINTER(1);
+    return TRUE;
+}
+
+static void secure_x11_ungrab(gpointer os, gpointer handle) {
+    (void)handle;
+    SecureX11 *x = os;
+    if (x == NULL || !x->grabbed) return;
+    if (x->ungrab_keyboard != NULL && x->display != NULL) x->ungrab_keyboard(x->display, 0);
+    if (x->flush != NULL && x->display != NULL) x->flush(x->display);
+    x->grabbed = FALSE;
+}
+
+static void secure_input_window_init(App *app) {
+    if (app == NULL || app->secure_input != NULL) return;
+    if (app->window == NULL || !GTK_IS_NATIVE(app->window)) return;
+    // Wait until the window has a GdkSurface (realized on first map): the
+    // backend depends on the display the surface is on.
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(app->window));
+    if (surface == NULL) return;
+    SecureInputOsKind kind = SECURE_INPUT_OS_NONE;
+    SecureInputGrabFn grab = NULL;
+    SecureInputReleaseFn release = NULL;
+    void *xdisplay = secure_x11_get_display(app->window);
+    if (xdisplay != NULL) {
+        SecureX11 *x = g_new0(SecureX11, 1);
+        x->display = xdisplay;
+        app->secure_x11 = x;
+        kind = SECURE_INPUT_OS_X11_GRAB;
+        grab = secure_x11_grab;
+        release = secure_x11_ungrab;
+    } else {
+        GdkDisplay *display = gdk_surface_get_display(surface);
+        const char *name = display != NULL ? gdk_display_get_name(display) : NULL;
+        if (name != NULL && g_str_has_prefix(name, "wayland")) kind = SECURE_INPUT_OS_COMPOSITOR;
+    }
+    app->secure_input = secure_input_new(kind, grab, release, app->secure_x11);
+    g_message("search: secure input backend: %s", secure_input_os_name(kind));
+}
+
+static void secure_input_window_free(App *app) {
+    if (app == NULL || app->secure_input == NULL) return;
+    secure_input_detach_all(app->secure_input);
+    secure_input_free(app->secure_input);
+    app->secure_input = NULL;
+    if (app->secure_x11 != NULL) {
+        SecureX11 *x = app->secure_x11;
+        secure_x11_unload(x);
+        g_free(x);
+        app->secure_x11 = NULL;
+    }
+}
+
+// Another visible toplevel of the app is active (e.g. the Settings dialog).
+// Focus watchers on window managers without EWMH (Xvfb, bare X sessions) do
+// not always clear is-active on the window underneath, so check explicitly.
+static gboolean secure_other_window_active(App *app) {
+    if (app == NULL) return FALSE;
+    GList *tops = gtk_window_list_toplevels();
+    gboolean other = FALSE;
+    for (GList *l = tops; l != NULL; l = l->next) {
+        GtkWindow *w = l->data;
+        if (w == NULL || GTK_WIDGET(w) == app->window) continue;
+        if (!gtk_widget_get_visible(GTK_WIDGET(w))) continue;
+        // A modal dialog (e.g. Settings) takes the input away from the main
+        // window even when GDK still reports the main window as active.
+        if (gtk_window_is_active(w) || gtk_window_get_modal(w)) {
+            other = TRUE;
+            break;
+        }
+    }
+    g_list_free(tops);
+    return other;
+}
+
+static void secure_input_sync(App *app) {
+    if (app == NULL) return;
+    secure_input_window_init(app);
+    if (app->secure_input == NULL) return;
+    gboolean visible = FALSE;
+    if (app->window != NULL && gtk_widget_get_visible(app->window) && gtk_widget_get_mapped(app->window)) {
+        visible = TRUE;
+        if (GTK_IS_NATIVE(app->window)) {
+            GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(app->window));
+            if (surface != NULL && GDK_IS_TOPLEVEL(surface) &&
+                (gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_MINIMIZED))
+                visible = FALSE;
+        }
+    }
+    gboolean active = app->window != NULL && gtk_window_is_active(GTK_WINDOW(app->window)) &&
+                      !secure_other_window_active(app);
+    secure_input_set_window(app->secure_input, secure_window_token(app->window), visible, active);
+    secure_input_set_active_holder(app->secure_input, app->active);
+    // Drain anything no visible, active holder needs any more.
+    secure_input_release_if_unfocused(app->secure_input);
+    gboolean held = secure_input_active(app->secure_input);
+    if (held != app->secure_input_held) {
+        app->secure_input_held = held;
+        g_message("search: secure input %s (%s)", held ? "active" : "released",
+                  secure_input_os_name(secure_input_os_kind(app->secure_input)));
+        security_ui_refresh_secure(app);
+    }
+}
+
+static void secure_input_tab_detached(App *app, Tab *tab) {
+    if (app == NULL || app->secure_input == NULL || tab == NULL) return;
+    // Detaching the active holder already releases the hold in the module.
+    gboolean was_active = app->active == tab;
+    secure_input_detach(app->secure_input, tab);
+    if (was_active) {
+        gboolean held = secure_input_active(app->secure_input);
+        if (held != app->secure_input_held) {
+            app->secure_input_held = held;
+            g_message("search: secure input %s (%s)", held ? "active" : "released",
+                      secure_input_os_name(secure_input_os_kind(app->secure_input)));
+            security_ui_refresh_secure(app);
+        }
+    }
+}
+
 // ── Security: at-rest encryption and vault/security status ─────────────────
 typedef struct {
     App *app;
     GtkWidget *enc_status;
     GtkWidget *key_status;
+    GtkWidget *secure_status;
 } SecurityUi;
+
+static void security_ui_refresh_secure(App *app) {
+    if (app == NULL || app->security_ui == NULL) return;
+    SecurityUi *sui = app->security_ui;
+    if (sui->secure_status == NULL) return;
+    const char *backend = app->secure_input != NULL
+                              ? secure_input_os_name(secure_input_os_kind(app->secure_input))
+                              : "none";
+    gboolean held = app->secure_input != NULL && secure_input_active(app->secure_input);
+    char *text;
+    if (app->secure_input != NULL && secure_input_os_kind(app->secure_input) == SECURE_INPUT_OS_COMPOSITOR) {
+        text = g_strdup_printf("Secure input: isolated by the desktop (%s) — the compositor only "
+                               "delivers keyboard input to the focused window.",
+                               backend);
+    } else if (app->secure_input != NULL && secure_input_os_kind(app->secure_input) == SECURE_INPUT_OS_X11_GRAB) {
+        text = g_strdup_printf(held
+                                   ? "Secure input: active — keyboard grabbed while a password field has focus (%s)."
+                                   : "Secure input: ready — keyboard grab while a password field has focus (%s).",
+                               backend);
+    } else {
+        text = g_strdup("Secure input: no OS-level protection on this display — password fields are "
+                        "still hardened (autocomplete=off, no logging).");
+    }
+    gtk_label_set_text(GTK_LABEL(sui->secure_status), text);
+    g_free(text);
+}
 
 static void security_ui_update(SecurityUi *sui) {
     if (sui == NULL || sui->app == NULL) return;
@@ -10317,8 +10592,10 @@ static void security_ui_update(SecurityUi *sui) {
 
     if (sui->enc_status != NULL) {
         gtk_label_set_text(GTK_LABEL(sui->enc_status),
-                           on ? "At-rest encryption: On — history, session and closed tabs are sealed with AES-256-GCM."
-                              : "At-rest encryption: Off — history and session are stored as plain text (permissions 0600).");
+                           on ? "At-rest encryption: On — history, session, closed tabs, bookmarks and "
+                                "settings are sealed with AES-256-GCM."
+                              : "At-rest encryption: Off — history, session, bookmarks and settings are "
+                                "stored as plain text (permissions 0600).");
         gtk_widget_remove_css_class(sui->enc_status, "security-on");
         gtk_widget_remove_css_class(sui->enc_status, "security-off");
         gtk_widget_add_css_class(sui->enc_status, on ? "security-on" : "security-off");
@@ -10334,18 +10611,36 @@ static void security_ui_update(SecurityUi *sui) {
         }
         gtk_label_set_text(GTK_LABEL(sui->key_status), text);
     }
+    security_ui_refresh_secure(app);
+}
+
+// Turns at-rest sealing on or off for every browser data file: settings.ini,
+// bookmarks.ini, history.jsonl and session.ini (with the closed-tab list).
+// Returns FALSE when encryption was asked for but no key could be obtained.
+static gboolean app_apply_atrest(App *app, gboolean want) {
+    if (app == NULL) return FALSE;
+    Shared *sh = app_shared(app);
+    Runtime *rt = app_runtime(app);
+    if (want) {
+        if (sh == NULL || rt == NULL || !shared_atrest_key_ensure(rt, sh, app->profile_id)) return FALSE;
+    }
+    const guint8 *key = want && sh != NULL ? sh->atrest_key : NULL;
+    settings_set_encryption(app->settings, key, want);
+    settings_save(app->settings);
+    if (sh != NULL) {
+        history_set_encryption(sh->history, key, want);
+        bookmarks_set_encryption(sh->bookmarks, key, want);
+    }
+    save_session_now(app); // rewrite session.ini (and closed tabs) sealed or plain, 0600
+    return TRUE;
 }
 
 static void on_atrest_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     (void)spec;
     App *app = data;
     gboolean want = gtk_switch_get_active(GTK_SWITCH(sw));
-    Shared *sh = app_shared(app);
-    Runtime *rt = app_runtime(app);
     SecurityUi *sui = g_object_get_data(G_OBJECT(sw), "security-ui");
-    gboolean key_ok = TRUE;
-    if (want) key_ok = sh != NULL && rt != NULL && shared_atrest_key_ensure(rt, sh, app->profile_id);
-    if (want && !key_ok) {
+    if (want && !app_apply_atrest(app, TRUE)) {
         // No key and no writable fallback: do not pretend the data is sealed.
         app->settings->encrypt_at_rest = FALSE;
         settings_save(app->settings);
@@ -10357,10 +10652,7 @@ static void on_atrest_switch(GObject *sw, GParamSpec *spec, gpointer data) {
                                "At-rest encryption: Off — no encryption key could be created.");
         return;
     }
-    app->settings->encrypt_at_rest = want;
-    settings_save(app->settings);
-    if (sh != NULL) history_set_encryption(sh->history, want ? sh->atrest_key : NULL, want);
-    save_session_now(app); // rewrite session.ini (and closed tabs) sealed or plain, 0600
+    if (!want) app_apply_atrest(app, FALSE);
     security_ui_update(sui);
 }
 
@@ -10384,6 +10676,9 @@ static GtkWidget *build_security_page(App *app) {
     sui->enc_status = gtk_label_new("");
     gtk_label_set_xalign(GTK_LABEL(sui->enc_status), 0.0f);
     gtk_label_set_wrap(GTK_LABEL(sui->enc_status), TRUE);
+    // Reserve two lines so switching Off (two lines) ↔ On (two lines) keeps
+    // the controls below at the same place (stable layout and UI tests).
+    gtk_widget_set_size_request(sui->enc_status, 540, 44);
     gtk_widget_add_css_class(sui->enc_status, "security-status");
     gtk_box_append(GTK_BOX(card), sui->enc_status);
 
@@ -10393,11 +10688,17 @@ static GtkWidget *build_security_page(App *app) {
     gtk_widget_add_css_class(sui->key_status, "security-status");
     gtk_box_append(GTK_BOX(card), sui->key_status);
 
+    sui->secure_status = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(sui->secure_status), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(sui->secure_status), TRUE);
+    gtk_widget_add_css_class(sui->secure_status, "security-status");
+    gtk_box_append(GTK_BOX(card), sui->secure_status);
+
     static const char *static_rows[] = {
         "File permissions: config and data folders 0700, files 0600",
         "Saved passwords and autofill cards: desktop keyring (libsecret), not written to disk",
         "Form security: password fields hardened (autocomplete=off / current-password), no plaintext input logging",
-        "Limits: bookmarks and settings.ini stay plain text with 0600 permissions; keyring strength depends on the desktop's Secret Service",
+        "Limits: keyring strength depends on the desktop's Secret Service; on X11 the keyboard grab cannot stop XRecord/XInput2 raw-event listeners",
         NULL,
     };
     for (int i = 0; static_rows[i] != NULL; i++) {
@@ -10411,13 +10712,15 @@ static GtkWidget *build_security_page(App *app) {
 
     GtkWidget *toggle = gtk_switch_new();
     gtk_switch_set_active(GTK_SWITCH(toggle), app->settings->encrypt_at_rest);
+    app->security_ui = sui;
     g_object_set_data_full(G_OBJECT(toggle), "security-ui", sui, g_free);
     g_signal_connect(toggle, "notify::active", G_CALLBACK(on_atrest_switch), app);
     gtk_box_append(GTK_BOX(box),
-                   settings_label_row("Encrypt history and session at rest",
-                                      "Seals history.jsonl, session.ini and the closed-tab list with AES-256-GCM. "
-                                      "The key lives in the desktop keyring (or a 0600 key file fallback). "
-                                      "Existing plain files are migrated on the next save; turning it off writes them back as plain text (0600).",
+                   settings_label_row("Encrypt browser data at rest",
+                                      "Seals history.jsonl, session.ini, the closed-tab list, bookmarks.ini and "
+                                      "settings.ini with AES-256-GCM. The key lives in the desktop keyring (or a "
+                                      "0600 key file fallback). Existing plain files are migrated when the switch "
+                                      "is turned on; turning it off writes them back as plain text (0600).",
                                       toggle));
     security_ui_update(sui);
 
@@ -11080,12 +11383,16 @@ static void on_settings_closed(GtkWindow *window, gpointer data) {
     App *app = data;
     app->settings_window = NULL;
     app->settings_ui = NULL;
+    app->security_ui = NULL;
     app->adblock_page_box = NULL;
     app->appearance_bg_dropdown = NULL;
     app->appearance_color_entry = NULL;
     app->appearance_image_label = NULL;
     app->ai_key_status = NULL;
     app->update_status_label = NULL;
+    // The dialog is gone: the active window may hold a focused password field
+    // again, so re-evaluate secure input.
+    g_idle_add(on_secure_sync_idle, app);
 }
 
 static void on_settings_close_clicked(GtkButton *button, gpointer data) {
@@ -12464,7 +12771,7 @@ static void on_settings_reset_confirm(GtkButton *button, gpointer data) {
     App *app = ctx->app;
     GtkWidget *dlg = ctx->window;
     settings_reset_defaults(app->settings);
-    settings_save(app->settings);
+    app_apply_atrest(app, app->settings->encrypt_at_rest);
     shortcuts_reset_all(app->shortcuts);
     shortcuts_save(app->shortcuts);
     apply_all_settings(app);
@@ -12599,7 +12906,7 @@ static void on_settings_transfer_import_file(GObject *source, GAsyncResult *res,
         return;
     }
     g_free(contents);
-    settings_save(app->settings);
+    app_apply_atrest(app, app->settings->encrypt_at_rest);
     shortcuts_save(app->shortcuts);
     apply_all_settings(app);
     g_free(app->settings_notice);
@@ -16415,6 +16722,10 @@ static void open_settings_on(App *app, const char *page_id) {
     apply_accessibility_classes(dlg, app->settings);
     widget_set_accessible_label(dlg, i18n_tr("Settings"));
     g_signal_connect(dlg, "destroy", G_CALLBACK(on_settings_closed), app);
+    // A dialog taking focus (e.g. Settings over a page with a focused password
+    // field) must release secure input: watch its focus state too.
+    g_signal_connect(dlg, "notify::is-active", G_CALLBACK(on_window_secure_state), app);
+    g_signal_connect(dlg, "map", G_CALLBACK(on_window_secure_state), app);
 
     SettingsUi *ui = g_new0(SettingsUi, 1);
     ui->app = app;
@@ -16490,6 +16801,7 @@ static void open_settings_on(App *app, const char *page_id) {
     settings_show_page(ui, start);
     gtk_window_present(GTK_WINDOW(dlg));
     gtk_widget_grab_focus(ui->search_entry);
+    g_idle_add(on_secure_sync_idle, app);
 }
 
 static void open_settings(App *app) {
@@ -18343,7 +18655,7 @@ static void import_dialog_run(ImportUi *ui) {
             g_free(msg);
             if (error) g_error_free(error);
         } else {
-            settings_save(app->settings);
+            app_apply_atrest(app, app->settings->encrypt_at_rest);
             shortcuts_save(app->shortcuts);
             apply_all_settings(app);
             import_set_status(ui, "Imported settings and shortcuts.");
@@ -19974,10 +20286,27 @@ static void on_media_message(WebKitUserContentManager *manager, JSCValue *value,
 static void on_login_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
     (void)manager;
     Tab *tab = data;
-    if (!privacy_offer_passwords(tab->is_private)) return;
+    if (tab == NULL || value == NULL) return;
     App *app = tab->app;
     char *type = jsc_string_prop(value, "type");
     if (type == NULL) return;
+    if (strcmp(type, "secure") == 0) {
+        // Password-field focus, in every tab (private tabs too).
+        gboolean active = jsc_bool_prop(value, "active", FALSE);
+        if (app != NULL && app->secure_input != NULL && tab->view != NULL) {
+            if (active)
+                secure_input_focus(app->secure_input, tab);
+            else
+                secure_input_blur(app->secure_input, tab);
+            secure_input_sync(app);
+        }
+        g_free(type);
+        return;
+    }
+    if (!privacy_offer_passwords(tab->is_private)) {
+        g_free(type);
+        return;
+    }
     if (strcmp(type, "focus") == 0) {
         show_fill_bar(app, tab);
     } else if (strcmp(type, "otp") == 0) {
@@ -20102,6 +20431,7 @@ static void tab_rebind_view(App *app, Tab *tab) {
     Space *space = tab->space;
     char *uri = g_strdup(tab_url(tab));
     gboolean was_active = app->active == tab;
+    secure_input_tab_detached(app, tab);
     GtkWidget *old_view = tab->view;
     // Peeks sit over the old page and have no session switch either.
     link_peek_close_for_tab(app, tab);
@@ -24825,6 +25155,7 @@ static gboolean on_window_close(GtkWindow *window, gpointer data) {
     App *app = data;
     link_peek_mission_close(app);
     if (app->ai_chat != NULL) close_ai_panel(app);
+    secure_input_window_free(app);
     Runtime *rt = app_runtime(app);
     if (app->owns_session) save_session_now(app);
     update_schedule_cancel(app);
@@ -24855,10 +25186,22 @@ static gboolean on_window_close(GtkWindow *window, gpointer data) {
 
 static void on_window_focus(GObject *window, GParamSpec *spec, gpointer data) {
     (void)spec;
+    App *app = data;
     if (gtk_window_is_active(GTK_WINDOW(window))) {
-        App *app = data;
         g_front_app = app;
     }
+    // Leaving or entering the window holds or releases secure input.
+    secure_input_sync(app);
+}
+
+static void on_window_secure_state(GObject *window, gpointer data) {
+    (void)window;
+    secure_input_sync((App *)data);
+}
+
+static gboolean on_secure_sync_idle(gpointer data) {
+    secure_input_sync((App *)data);
+    return G_SOURCE_REMOVE;
 }
 
 static void connect_download_signals(App *app) {
@@ -24920,13 +25263,22 @@ static Shared *shared_for_profile(Runtime *rt, const char *profile_id) {
     Shared *shared = g_hash_table_lookup(rt->shared, profile_id);
     if (shared != NULL) return shared;
     shared = g_new0(Shared, 1);
+    shared->secrets = secrets_new_for_profile(profile_id);
     char *path;
     path = profile_config_path(rt->profiles, profile_id, "settings.ini");
-    shared->settings = settings_open(path);
+    // When settings.ini itself is sealed the key is needed before it can be
+    // parsed: load an existing key (never create one here) and decrypt.
+    if (atrest_file_is_encrypted(path)) shared_atrest_key_load_existing(rt, shared, profile_id);
+    shared->settings = settings_open_ex(path, shared->atrest_key_ready ? shared->atrest_key : NULL);
     g_free(path);
-    shared->secrets = secrets_new_for_profile(profile_id);
     gboolean encrypt = shared->settings->encrypt_at_rest &&
                        shared_atrest_key_ensure(rt, shared, profile_id);
+    if (encrypt) {
+        // Seals settings.ini when at-rest was turned on before settings.ini was
+        // sealed (legacy plain file with encrypt-at-rest=true).
+        settings_set_encryption(shared->settings, shared->atrest_key, TRUE);
+        settings_save(shared->settings);
+    }
     path = profile_data_path(rt->profiles, profile_id, "history.jsonl");
     shared->history = history_open_ex(path, encrypt ? shared->atrest_key : NULL, encrypt);
     g_free(path);
@@ -24934,7 +25286,7 @@ static Shared *shared_for_profile(Runtime *rt, const char *profile_id) {
     shared->keywords = keyword_book_open(path);
     g_free(path);
     path = profile_config_path(rt->profiles, profile_id, "bookmarks.ini");
-    shared->bookmarks = bookmarks_open(path);
+    shared->bookmarks = bookmarks_open_ex(path, encrypt ? shared->atrest_key : NULL, encrypt);
     g_free(path);
     path = profile_config_path(rt->profiles, profile_id, "hides.ini");
     shared->hides = hides_open(path);
@@ -24965,6 +25317,42 @@ static Shared *app_shared(App *app) {
     Runtime *rt = app_runtime(app);
     if (rt == NULL) return NULL;
     return g_hash_table_lookup(rt->shared, app->profile_id);
+}
+
+// Loads an existing at-rest key without creating one: the desktop keyring
+// first, then the 0600 key file. Needed before settings.ini can be parsed when
+// settings.ini is sealed.
+static gboolean shared_atrest_key_load_existing(Runtime *rt, Shared *shared, const char *profile_id) {
+    if (rt == NULL || shared == NULL) return FALSE;
+    if (shared->atrest_key_ready) return TRUE;
+
+    char *b64 = secrets_vault_key_load(shared->secrets, profile_id);
+    if (b64 != NULL) {
+        if (atrest_key_from_base64(b64, shared->atrest_key)) {
+            g_free(b64);
+            shared->atrest_key_ready = TRUE;
+            shared->atrest_key_from_keyring = TRUE;
+            return TRUE;
+        }
+        g_free(b64);
+    }
+
+    char *keyfile = profile_config_path(rt->profiles, profile_id, "atrest.key");
+    if (g_file_test(keyfile, G_FILE_TEST_EXISTS)) {
+        GError *error = NULL;
+        if (atrest_key_load_or_create(keyfile, shared->atrest_key, NULL, &error)) {
+            shared->atrest_key_ready = TRUE;
+            shared->atrest_key_from_file = TRUE;
+            g_free(keyfile);
+            return TRUE;
+        }
+        if (error != NULL) {
+            g_warning("search: could not read the at-rest key file: %s", error->message);
+            g_error_free(error);
+        }
+    }
+    g_free(keyfile);
+    return FALSE;
 }
 
 // Loads (or creates) the per-profile 256-bit at-rest key. The desktop keyring
@@ -25214,6 +25602,8 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_window_set_default_size(GTK_WINDOW(app->window), 1200, 800);
     g_signal_connect(app->window, "close-request", G_CALLBACK(on_window_close), app);
     g_signal_connect(app->window, "notify::is-active", G_CALLBACK(on_window_focus), app);
+    g_signal_connect(app->window, "map", G_CALLBACK(on_window_secure_state), app);
+    g_signal_connect(app->window, "unmap", G_CALLBACK(on_window_secure_state), app);
 
     if (rt == NULL || !rt->css_loaded) {
         GtkCssProvider *css = gtk_css_provider_new();
@@ -25983,6 +26373,7 @@ static void app_build_window(App *app, gboolean restore) {
     mpris_setup(app);
     app->sleep_source = g_timeout_add_seconds(5, on_sleep_tick, app);
     if (app->settings->check_for_updates) update_schedule_next(app, 2);
+    secure_input_window_init(app);
     gtk_window_present(GTK_WINDOW(app->window));
     if (app->settings->first_run && !app->settings->welcomed) open_welcome(app);
 }

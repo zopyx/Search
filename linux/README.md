@@ -840,26 +840,44 @@ so the frame is rebuilt in GTK.
   verification codes.
 - **Security & vault** (Settings › Security): a status card shows whether
   at-rest encryption is on, where the key lives (desktop keyring or 0600 key
-  file fallback), the 0700/0600 file permissions, keyring-backed passwords and
-  form hardening. The switch **Encrypt history and session at rest** seals
-  `history.jsonl`, `session.ini` and the closed-tab list with **AES-256-GCM**
-  (random 12-byte nonce, 16-byte tag, `SRCHATR1` header authenticated as
-  additional data) using the system's Nettle library (`-lnettle`; libgcrypt
-  headers are not present on the build host, while Nettle's `gcm.h` and
-  `libnettle.so` are). The 256-bit key is created in the desktop keyring
-  (libsecret schema `app.searchbrowser.SearchLinux.VaultKey`); when no Secret
-  Service is available it falls back to a 32-byte `atrest.key` file with mode
-  0600. Existing plain-text files still load and are sealed on the next save
-  (migration), turning the switch off rewrites them as plain text with mode
-  0600, and every config/data write now `chmod`s its file to 0600 (the config
-  and data trees are also tightened to 0700/0600 at start-up). `search://about`
-  repeats the security summary. **Limits**: bookmarks and `settings.ini` remain
-  plain text with 0600 permissions; keyring strength depends on the desktop's
-  Secret Service; the Mac's `EnableSecureEventInput` keylogger suppression has
-  no X11/Wayland equivalent here, so form protection is the hardened password
-  fields (`type=password`, `autocomplete=current-password`/`off` on the form,
-  spellcheck/autocorrect off, never logged) in `data/login.js` and
-  `data/autofill.js`.
+  file fallback), the secure-input state of this display (Wayland compositor
+  isolation, X11 keyboard grab, or none), the 0700/0600 file permissions,
+  keyring-backed passwords and form hardening. The switch **Encrypt browser
+  data at rest** seals `history.jsonl`, `session.ini` (with the closed-tab
+  list), `bookmarks.ini` and `settings.ini` with **AES-256-GCM** (random
+  12-byte nonce, 16-byte tag, `SRCHATR1` header authenticated as additional
+  data) using the system's Nettle library (`-lnettle`; libgcrypt headers are
+  not present on the build host, while Nettle's `gcm.h` and `libnettle.so`
+  are). The 256-bit key is created in the desktop keyring (libsecret schema
+  `app.searchbrowser.SearchLinux.VaultKey`); when no Secret Service is
+  available it falls back to a 32-byte `atrest.key` file with mode 0600.
+  Existing plain-text files still load and are sealed when the switch is
+  turned on (migration), turning it off rewrites them as plain text with mode
+  0600, and every config/data write `chmod`s its file to 0600 (the config and
+  data trees are also tightened to 0700/0600 at start-up). `settings.ini` is
+  sniffed for the sealed header before parsing; a sealed `settings.ini` that
+  cannot be unlocked is never overwritten (saves are locked, and a save with
+  `encrypt-at-rest=true` without a key refuses to write plaintext). Settings
+  import and Reset All Settings re-seal or unseal all four files through the
+  same path. `search://about` repeats the security summary.
+- **Secure input** (Mac `SecureInput` counterpart, `src/secureinput.c` +
+  `data/login.js`): a focused password field in the active tab of a visible,
+  active window holds the secure-input state; `login.js` reports password
+  focus/blur, page hide and window blur in every tab (private tabs included —
+  password offers stay gated) and never sends a value. On X11 the app takes a
+  keyboard grab (`XGrabKeyboard`, xterm's "Secure Keyboard"); on Wayland the
+  compositor already isolates keyboard input between clients. Blur, tab switch
+  (resign), close, tab sleep, view rebuild, minimize and window deactivation
+  (including a modal Settings dialog) release it at once, so a background or
+  hidden field can never keep the keyboard grabbed (`test_secureinput.c`,
+  `ui_secureinput_xvfb.sh`). **Limits**: XRecord/XInput2 raw-event listeners,
+  kernel keyloggers and screen capture cannot be blocked by an X11 client;
+  link peeks do not inject `login.js`; form protection otherwise remains the
+  hardened password fields (`type=password`,
+  `autocomplete=current-password`/`off` on the form, spellcheck/autocorrect
+  off, never logged). The Mac's Touch ID/Vault fill proof has no Linux
+  equivalent: fills are click-only and private tabs never offer them — see
+  [`../docs/secure-input-and-at-rest.md`](../docs/secure-input-and-at-rest.md).
 - **Extensions** (Settings › Extensions, `src/extensions.c`): a lightweight
   Chrome-style loader built for this port, because the installed WebKitGTK
   2.54.5 was built with `ENABLE_WK_WEB_EXTENSIONS=OFF` and its public API has
@@ -1394,8 +1412,9 @@ These are shown as unavailable in Settings › Integration and on
 cd linux
 ./setup-dev.sh     # once: unpack GTK 4 + WebKitGTK + libsecret headers into .sysroot
 make               # ./search.bin, started by ./search
-  make test          # address, omnibox, history, at-rest encryption (AES-256-GCM), settings/settings index/transfer, bookmarks, session, tab sleep, profiles, spaces export, migration/import/export parsers, password tools/autofill/login hardening, HTTP auth/net errors, downloads, filter/adblock/suggest/translate/ai/privacy, updater, markdown, text, archive and document logic, desktop entry (AI also against tests/mock_ai.py and search-mcp)
-  ./tests/ui_security_xvfb.sh    # optional Xvfb UI test (display :54): Settings › Security status, at-rest toggle, sealed history/session, keyring/fallback, 0600 permissions
+  make test          # address, omnibox, history, at-rest encryption (AES-256-GCM, sealed settings/bookmarks), secure input state machine, settings/settings index/transfer, bookmarks, session, tab sleep, profiles, spaces export, migration/import/export parsers, password tools/autofill/login hardening, HTTP auth/net errors, downloads, filter/adblock/suggest/translate/ai/privacy, updater, markdown, text, archive and document logic, desktop entry (AI also against tests/mock_ai.py and search-mcp)
+  ./tests/ui_security_xvfb.sh    # optional Xvfb UI test (display :54): Settings › Security status, at-rest toggle, sealed settings/bookmarks/history/session, restart decrypt, unseal, keyring/fallback, 0600 permissions
+  ./tests/ui_secureinput_xvfb.sh # optional Xvfb UI test (display :97): X11 keyboard grab on password focus, release on blur/tab switch/Settings
   make install-desktop # install the .desktop entry and set Search as default browser
   ./tests/ui_omnibox_xvfb.sh      # optional Xvfb UI test (display :69): keywords, commands, e-mail typo, Clean Link, IDN
   ./tests/ui_updater_xvfb.sh      # optional Xvfb UI test (mock Releases API, banner, download/verify, Settings › Updates, relaunch, display :57)
@@ -1427,13 +1446,24 @@ and card, masked card list, keyring contents via `secret-tool`, click-only
 address and card fills, and no full card number in the log or app log.
 
 `tests/ui_security_xvfb.sh` is the end-to-end check for Settings › Security
-under `Xvfb :54`: it starts with loose 0644 legacy plain history/session files,
-verifies start-up hardening to 0700 dirs/0600 files, opens Settings through
-the live search, toggles **Encrypt history and session at rest** against an
-isolated gnome-keyring (accepting the blank create-keyring prompt), checks the
-status card, verifies `SRCHATR1` sealed history/session with no URL plaintext,
-checks keyring storage (or 0600 32-byte key file fallback), and restarts to
-verify the history decrypts and still displays in `search://history`.
+under `Xvfb :54`: it starts with loose 0644 legacy plain history/session and
+bookmarks files, verifies start-up hardening to 0700 dirs/0600 files, opens
+Settings through the live search, toggles **Encrypt browser data at rest**
+against an isolated gnome-keyring (accepting the blank create-keyring prompt),
+checks the status card (at-rest, key storage, secure input), verifies
+`SRCHATR1` sealed settings/bookmarks/history/session with no plaintext
+leftovers, checks keyring storage (or 0600 32-byte key file fallback),
+restarts to verify settings decrypt (status shows On), history still displays
+in `search://history` and the sealed bookmark shows on `search://bookmarks`,
+then switches encryption off again and verifies every file is plain text with
+mode 0600.
+
+`tests/ui_secureinput_xvfb.sh` runs under `Xvfb :97` against
+`tests/secure_input_test_page.html`: the app logs the X11 keyboard-grab
+backend, focusing the password field logs `secure input active (X11 keyboard
+grab)` once and typed text still reaches the field (shown as dots), focusing
+a plain field or switching tabs (`Ctrl+T`) releases it, and opening Settings
+(modal window takes focus) releases a held grab too.
 
 `tests/ui_settings_xvfb.sh` checks the Settings window under `Xvfb :64`: the
 sidebar pages, live search across pages, the Advanced page, and Reset to
@@ -1595,8 +1625,8 @@ WebKit libraries to the helpers.
 | `src/atrest.c` | AES-256-GCM at-rest encryption (Nettle), random keys, key file/base64 helpers, 0600/0700 permission hardening |
 | `src/downloads.c` | Download rows: state, speed, duplicates, unique paths |
 | `src/suggest.c` | Search-engine suggestions: endpoints, privacy filter, parsing, ranking, async libsoup client |
-| `src/bookmarks.c` | Bookmarks key file, folders, ordering, sort, HTML/INI export |
-| `src/settings.c` | Settings key file, defaults, export/import transfer, search engines (`Engine.swift`); scrollbar/motion/glass keys and page scrollbar CSS |
+| `src/bookmarks.c` | Bookmarks key file, folders, ordering, sort, HTML/INI export; optional AES-256-GCM sealing via `atrest.c` |
+| `src/settings.c` | Settings key file, defaults, export/import transfer, search engines (`Engine.swift`); scrollbar/motion/glass keys and page scrollbar CSS; optional AES-256-GCM sealing of `settings.ini` itself |
 | `src/settings_index.c` | Settings page map, page descriptions and search index |
 | `src/titles.c` | TidyTitles: title trimming, unread counters, noisy site suffixes, UTF-8 safe length limit |
 | `src/i18n.c` | gettext-like `i18n_tr()` wrapper, language selection and a small English/German catalogue |
@@ -1624,13 +1654,14 @@ WebKit libraries to the helpers.
 | `src/http_auth.c` | HTTP/proxy auth spaces, dialog decisions, Remember policy and in-memory test vault |
 | `src/http_auth_secrets.c` | Remembered HTTP/proxy sign-ins in libsecret (`...SearchLinux.HTTPAuth`) |
 | `src/neterror.c` | Load-error classification, DNS retry policy, captive portal probe interpretation and error page HTML |
-| `src/atrest.c` | At-rest AES-256-GCM sealing (libnettle) for history/session/closed tabs, vault key handling and 0600/0700 helpers |
+| `src/atrest.c` | At-rest AES-256-GCM sealing (libnettle) for history/session/closed tabs/bookmarks/settings, vault key handling and 0600/0700 helpers |
+| `src/secureinput.c` | Secure-input state machine (Mac SecureInput counterpart): password-field claims, active/visible window gating, leak drain, X11 grab hooks / Wayland compositor backend |
 | `src/autofill.c` | Address/card models, validation, Luhn/brand/expiry, mask, JSON and store payloads |
 | `src/autofill_secrets.c` | Addresses and payment cards in the system keyring (libsecret) |
 | `src/password_tools.c` | Password generator, validation, search matching, CSV import parser, clipboard one-time-code extraction |
 | `src/otp.c` | TOTP/HOTP (RFC 6238/4226), Base32, `otpauth://` URI parsing, per-site matching, store format |
 | `src/otp_secrets.c` | Local TOTP secrets in the system keyring (libsecret, `...SearchLinux.TOTP`) |
-| `data/login.js` | Login form and one-time-code field detection, filling; password-field hardening (`current-password`/form `off`, no logging) |
+| `data/login.js` | Login form and one-time-code field detection, filling; password-field hardening (`current-password`/form `off`, no logging); password focus/blur and page-hide secure-input reports |
 | `data/autofill.js` | Address/contact/payment field detection and click-only form filling |
 | `src/internal.c` | `search://` pages as HTML |
 | `tests/http_auth_test_server.py` | Local 401 Basic, 407 Proxy and captive-portal test servers |

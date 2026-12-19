@@ -25,11 +25,11 @@ The original **Search for macOS** by Office Commun is available at [searchbrowse
 [![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
 [![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
 [![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
-[![Linux tests: 93 files](https://img.shields.io/badge/Linux_tests-93_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Linux-specific tests: 62](https://img.shields.io/badge/Linux--specific_tests-62-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Ported from macOS: 33 test files](https://img.shields.io/badge/Ported_from_macOS-33_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
-[![Tests passing: 93/93](https://img.shields.io/badge/Tests_passing-93%2F93-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![UI tests passing: 34/34](https://img.shields.io/badge/UI_tests_passing-34%2F34-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 95 files](https://img.shields.io/badge/Linux_tests-95_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux-specific tests: 61](https://img.shields.io/badge/Linux--specific_tests-61-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Ported from macOS: 34 test files](https://img.shields.io/badge/Ported_from_macOS-34_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 95/95](https://img.shields.io/badge/Tests_passing-95%2F95-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![UI tests passing: 35/35](https://img.shields.io/badge/UI_tests_passing-35%2F35-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Parity tracked: 149/986](https://img.shields.io/badge/Parity_tracked-149%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
 [![Coverage: not measured](https://img.shields.io/badge/Coverage-not_measured-9f9f9f)](linux/tests/TEST_OVERVIEW.md)
 <!-- test-badges:end -->
@@ -70,7 +70,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Passkeys / WebAuthn | ✅ Apple Passwords | ❌ | No public WebAuthn API in WebKitGTK: stable 2.54.5 is built with `ENABLE_WEB_AUTHN=OFF`; 2.55.x builds the stack but the GLib entry (`performRequest`) rejects every request with `NotSupportedError` ("Not implemented.") and there is no GTK/GLib API or platform authenticator. Sign-in stays on password, clipboard one-time code or local TOTP code; no fake implementation — see [`docs/webauthn-status.md`](docs/webauthn-status.md) |
 | Verification codes / one-time codes | ✅ Messages codes | 🟡 | Clipboard OTP offer (grouped and alphanumeric codes, German wording; click to fill) plus optional local TOTP codes (RFC 6238) kept in the system keyring, with otpauth:// import and per-site matching (`test_password_tools.c`, `test_otp.c`); no Apple Messages/iCloud integration on Linux — see [`docs/otp-sources.md`](docs/otp-sources.md) |
 | Autofill addresses / payment cards | ✅ | ✅ | Keyring storage, field detection, click-only suggestion bar, Settings › Autofill; no capture prompt yet |
-| Forms hardening / secure input | ✅ SecureInput/Vault | 🟡 | AES-256-GCM (libnettle) at-rest option for history/session/closed tabs with keyring key, 0600/0700 hardening, Settings › Security, password-field hardening; bookmarks/settings stay plaintext mode 0600, no OS secure-input equivalent |
+| Forms hardening / secure input | ✅ SecureInput/Vault | ✅ | Secure-input counterpart (`secureinput.c` + `login.js`): password-field focus holds an X11 keyboard grab (`XGrabKeyboard`, xterm-style) or relies on Wayland compositor isolation, released on blur/tab switch/window deactivate/minimise/modal dialog/sleep/close (SecureInput #1911 cases; `test_secureinput.c`, `ui_secureinput_xvfb.sh`); X11 XRecord/XInput2 raw listeners cannot be blocked by a client and link peeks do not engage it. Optional at-rest sealing (AES-256-GCM, Nettle, keyring key or 0600 `atrest.key`) now covers history.jsonl, session.ini (closed tabs), bookmarks.ini and settings.ini (self-describing header, locked instead of overwritten when the key is missing), 0600/0700 hardening, Settings › Security status incl. secure input, password-field hardening (autocomplete/spellcheck off, never logged); Touch ID-style fill proof has no Linux equivalent (click-only fill bar, private tabs excluded) — see [`docs/secure-input-and-at-rest.md`](docs/secure-input-and-at-rest.md) |
 | Privacy: clear browsing data | ✅ | ✅ | History/cache/cookies/site data/downloads, time ranges, confirmation |
 | Popup blocker | ✅ | ✅ | Toggle + “Popup blocked” bar with show blocked popups; a window the page asks for on a click or key (Google/Apple sign-in, Claude) opens at once as a tab with its opener and session kept; no per-site allow list |
 | Custom filters / filter lists | ✅ EasyList/uBlock style + updates | ✅ | ABP subset parser → WebKit content rules; local/URL lists, pause per site, diagnostics |

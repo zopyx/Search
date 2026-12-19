@@ -1,5 +1,6 @@
 #include "settings.h"
 #include "ai.h"
+#include "atrest.h"
 #include "translate.h"
 
 #include <glib/gstdio.h>
@@ -539,20 +540,58 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
 }
 
 Settings *settings_open(const char *path) {
+    return settings_open_ex(path, NULL);
+}
+
+Settings *settings_open_ex(const char *path, const guint8 key[32]) {
     Settings *s = g_new0(Settings, 1);
     s->path = g_strdup(path);
     settings_defaults(s);
     gboolean existed = g_file_test(path, G_FILE_TEST_EXISTS);
 
-    GKeyFile *file = g_key_file_new();
-    GError *error = NULL;
-    if (g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, &error)) {
-        settings_apply_file(s, file);
+    char *contents = NULL;
+    gsize len = 0;
+    GError *read_error = NULL;
+    if (atrest_read_text(path, key, key != NULL, &contents, &len, &read_error)) {
+        if (contents != NULL) {
+            GKeyFile *file = g_key_file_new();
+            GError *error = NULL;
+            if (g_key_file_load_from_data(file, contents, len, G_KEY_FILE_NONE, &error)) {
+                settings_apply_file(s, file);
+            }
+            if (error != NULL) g_error_free(error);
+            g_key_file_free(file);
+        }
+        g_free(contents);
+        if (key != NULL) {
+            memcpy(s->atrest_key, key, sizeof s->atrest_key);
+            s->atrest_key_set = TRUE;
+        }
+    } else {
+        if (read_error != NULL) {
+            gboolean missing = g_error_matches(read_error, G_FILE_ERROR, G_FILE_ERROR_NOENT) ||
+                               g_error_matches(read_error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
+            if (!missing) {
+                g_warning("search: could not read settings from %s: %s", path, read_error->message);
+                // A sealed file we cannot open must not be replaced by plain text.
+                if (atrest_file_is_encrypted(path)) s->atrest_locked = TRUE;
+            }
+            g_error_free(read_error);
+        }
     }
-    if (error) g_error_free(error);
-    g_key_file_free(file);
     s->first_run = !existed;
     return s;
+}
+
+void settings_set_encryption(Settings *s, const guint8 key[32], gboolean encrypt) {
+    if (s == NULL) return;
+    if (s->atrest_key_set) memset(s->atrest_key, 0, sizeof s->atrest_key);
+    s->atrest_key_set = FALSE;
+    s->encrypt_at_rest = encrypt ? TRUE : FALSE;
+    if (encrypt && key != NULL) {
+        memcpy(s->atrest_key, key, sizeof s->atrest_key);
+        s->atrest_key_set = TRUE;
+    }
 }
 
 static void settings_fill_file(const Settings *s, GKeyFile *file) {
@@ -677,19 +716,24 @@ gboolean settings_import_data(Settings *s, const char *data, gsize length, GErro
 
 void settings_save(Settings *s) {
     if (s == NULL) return;
+    if (s->atrest_locked) {
+        g_warning("search: settings.ini is sealed and could not be unlocked; it was not overwritten.");
+        return;
+    }
+    gboolean encrypt = s->encrypt_at_rest && s->atrest_key_set;
+    if (s->encrypt_at_rest && !s->atrest_key_set) {
+        g_warning("search: at-rest encryption is on but no key is loaded; settings.ini was not written.");
+        return;
+    }
     GKeyFile *file = g_key_file_new();
     settings_fill_file(s, file);
     gsize len = 0;
     char *data = g_key_file_to_data(file, &len, NULL);
-    char *dir = g_path_get_dirname(s->path);
-    g_mkdir_with_parents(dir, 0700);
-    g_free(dir);
     GError *error = NULL;
-    if (!g_file_set_contents(s->path, data, (gssize)len, &error)) {
-        g_warning("search: could not save settings to %s: %s", s->path, error->message);
-        g_error_free(error);
-    } else {
-        g_chmod(s->path, 0600);
+    if (!atrest_write_text(s->path, data, (gssize)len, s->atrest_key, encrypt, &error)) {
+        g_warning("search: could not save settings to %s: %s", s->path,
+                  error != NULL ? error->message : "unknown error");
+        if (error != NULL) g_error_free(error);
     }
     g_free(data);
     g_key_file_free(file);
@@ -697,6 +741,7 @@ void settings_save(Settings *s) {
 
 void settings_free(Settings *s) {
     if (s == NULL) return;
+    if (s->atrest_key_set) memset(s->atrest_key, 0, sizeof s->atrest_key);
     g_free(s->path);
     g_free(s->newtab_color);
     g_free(s->newtab_gradient);

@@ -1,8 +1,10 @@
 #include "bookmarks.h"
+#include "atrest.h"
 
 #include <glib/gstdio.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static int failures = 0;
 #define EXPECT(cond, what)                                                       \
@@ -12,6 +14,15 @@ static int failures = 0;
             failures++;                                                          \
         }                                                                        \
     } while (0)
+
+static gboolean has_text(const char *hay, gsize hay_len, const char *needle) {
+    gsize n = strlen(needle);
+    if (hay_len < n) return FALSE;
+    for (gsize i = 0; i + n <= hay_len; i++) {
+        if (memcmp(hay + i, needle, n) == 0) return TRUE;
+    }
+    return FALSE;
+}
 
 static void folder_urls(Bookmarks *bookmarks, const char *folder, char *out, size_t cap) {
     GPtrArray *items = bookmarks_in_folder(bookmarks, folder, FALSE);
@@ -275,6 +286,81 @@ int main(void) {
     bookmarks_free(old);
     g_remove(old_path);
     g_free(old_path);
+
+    // ── bookmarks.ini sealed at rest ───────────────────────────────────────
+    char *sealed_path = g_build_filename(dir, "sealed-bookmarks.ini", NULL);
+    guint8 key[ATREST_KEY_SIZE];
+    for (guint i = 0; i < ATREST_KEY_SIZE; i++) key[i] = (guint8)(i * 3 + 7);
+    guint8 wrong[ATREST_KEY_SIZE];
+    memcpy(wrong, key, sizeof key);
+    wrong[0] ^= 0xff;
+
+    Bookmarks *sealed = bookmarks_open(sealed_path);
+    EXPECT(bookmarks_add_in(sealed, "https://secret.example/private", "Secret Bookmark", "Private"), "add sealed");
+    bookmarks_set_encryption(sealed, key, TRUE);
+    char *raw = NULL;
+    gsize raw_len = 0;
+    EXPECT(g_file_get_contents(sealed_path, &raw, &raw_len, NULL), "read sealed bookmark file");
+    EXPECT(atrest_is_encrypted((const guint8 *)raw, raw_len), "sealed bookmarks header");
+    EXPECT(raw_len < 36 || !has_text(raw, raw_len, "secret.example"), "sealed bookmarks hide url");
+    GStatBuf bst;
+    EXPECT(g_stat(sealed_path, &bst) == 0 && (bst.st_mode & 0777) == 0600, "sealed bookmarks mode 0600");
+    g_free(raw);
+
+    // A bookmark added while sealed stays sealed on disk.
+    EXPECT(bookmarks_add(sealed, "https://second.example/", "Second"), "add while sealed");
+    bookmarks_free(sealed);
+    raw = NULL;
+    raw_len = 0;
+    EXPECT(g_file_get_contents(sealed_path, &raw, &raw_len, NULL), "read sealed after add");
+    EXPECT(atrest_is_encrypted((const guint8 *)raw, raw_len), "bookmarks stayed sealed");
+    EXPECT(raw_len < 36 || !has_text(raw, raw_len, "second.example"), "new url hidden");
+    g_free(raw);
+
+    Bookmarks *sealed_reopen = bookmarks_open_ex(sealed_path, key, TRUE);
+    EXPECT(bookmarks_count(sealed_reopen) == 2, "sealed bookmarks decrypt");
+    EXPECT(bookmarks_contains(sealed_reopen, "https://secret.example/private"), "sealed url kept");
+    EXPECT(bookmarks_folder_exists(sealed_reopen, "Private"), "sealed folder kept");
+    bookmarks_free(sealed_reopen);
+
+    // No key or the wrong key: empty (like encrypted history), file untouched.
+    Bookmarks *sealed_nokey = bookmarks_open_ex(sealed_path, NULL, FALSE);
+    EXPECT(bookmarks_count(sealed_nokey) == 0, "sealed bookmarks need key");
+    bookmarks_free(sealed_nokey);
+    Bookmarks *sealed_wrong = bookmarks_open_ex(sealed_path, wrong, TRUE);
+    EXPECT(bookmarks_count(sealed_wrong) == 0, "wrong key gives no bookmarks");
+    bookmarks_free(sealed_wrong);
+
+    // Turning encryption off writes plain text again; plain files still load
+    // with encryption on and are sealed by the next save.
+    Bookmarks *sealed_live = bookmarks_open_ex(sealed_path, key, TRUE);
+    bookmarks_set_encryption(sealed_live, NULL, FALSE);
+    bookmarks_free(sealed_live);
+    raw = NULL;
+    raw_len = 0;
+    EXPECT(g_file_get_contents(sealed_path, &raw, &raw_len, NULL), "read unsealed bookmarks");
+    EXPECT(!atrest_is_encrypted((const guint8 *)raw, raw_len), "bookmarks plain again");
+    EXPECT(raw_len >= 14 && has_text(raw, raw_len, "secret.example"), "plain url readable");
+    g_free(raw);
+    Bookmarks *plain_reopen = bookmarks_open(sealed_path);
+    EXPECT(bookmarks_count(plain_reopen) == 2, "plain bookmarks load");
+    bookmarks_free(plain_reopen);
+
+    // Plain file opened with encryption on migrates on the next save.
+    Bookmarks *migrating = bookmarks_open_ex(sealed_path, key, TRUE);
+    EXPECT(bookmarks_count(migrating) == 2, "plain bookmarks load with encryption on");
+    EXPECT(bookmarks_add(migrating, "https://migrated.example/", "Migrated"), "save migrates");
+    bookmarks_free(migrating);
+    raw = NULL;
+    raw_len = 0;
+    EXPECT(g_file_get_contents(sealed_path, &raw, &raw_len, NULL), "read migrated bookmarks");
+    EXPECT(atrest_is_encrypted((const guint8 *)raw, raw_len), "bookmarks sealed after save");
+    g_free(raw);
+    Bookmarks *migrated = bookmarks_open_ex(sealed_path, key, TRUE);
+    EXPECT(bookmarks_count(migrated) == 3, "migrated bookmarks decrypt");
+    bookmarks_free(migrated);
+    g_remove(sealed_path);
+    g_free(sealed_path);
 
     g_remove(path);
     g_rmdir(dir);

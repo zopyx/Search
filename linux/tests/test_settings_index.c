@@ -122,6 +122,15 @@ int main(void) {
     EXPECT(results_contain(hits, "security.at-rest"), "search encrypt at rest");
     g_ptr_array_unref(hits);
 
+    hits = settings_index_search("secure input");
+    EXPECT(results_contain(hits, "security.secure-input"), "search secure input");
+    EXPECT(results_contain(hits, "security.status"), "search secure input status");
+    g_ptr_array_unref(hits);
+
+    hits = settings_index_search("bookmarks at rest");
+    EXPECT(results_contain(hits, "security.at-rest"), "search bookmarks at rest");
+    g_ptr_array_unref(hits);
+
     hits = settings_index_search("zzzznotathing");
     EXPECT(hits->len == 0, "search no results");
     g_ptr_array_unref(hits);

@@ -44,9 +44,12 @@ password.form = form;
 username.form = form;
 
 const listeners = {};
+const windowListeners = {};
 const messages = [];
 const consoleCalls = [];
 const document = {
+  hidden: false,
+  activeElement: null,
   addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
   querySelectorAll(sel) {
     if (sel === 'input[type=password]') return [password, weak, newpw];
@@ -57,6 +60,7 @@ const document = {
 
 const sandbox = {
   window: {
+    addEventListener(type, fn) { (windowListeners[type] = windowListeners[type] || []).push(fn); },
     webkit: {
       messageHandlers: {
         searchlogin: {
@@ -96,10 +100,43 @@ assert.ok((listeners.focusin || []).length >= 1, 'focus listener registered');
 for (const fn of listeners.focusin) fn({ target: weak });
 assert.strictEqual(weak.getAttribute('autocomplete'), 'current-password');
 assert.ok(messages.length >= 1, 'focus message posted');
-const focusMsg = messages[messages.length - 1];
+const focusMsg = messages.find((m) => m.type === 'focus');
+assert.ok(focusMsg, 'focus message posted');
 assert.strictEqual(focusMsg.type, 'focus');
 assert.ok(!('password' in focusMsg), 'focus message carries no password');
 assert.strictEqual(consoleCalls.length, 0, 'no console output from login.js');
+
+// Secure input: focusing a password field reports {type:'secure', active:true}
+// without a value; leaving it (focusout) reports active:false; ordinary text
+// fields never toggle secure input.
+const secureMessages = () => messages.filter((m) => m.type === 'secure');
+assert.strictEqual(secureMessages().length, 1, 'password focus posts secure active');
+assert.strictEqual(secureMessages()[0].active, true, 'secure active flag');
+assert.ok(!('password' in secureMessages()[0]), 'secure message carries no value');
+for (const fn of listeners.focusin) fn({ target: weak });
+assert.strictEqual(secureMessages().length, 1, 'repeat focus does not re-post secure');
+for (const fn of listeners.focusout || []) fn({ target: weak });
+assert.strictEqual(secureMessages().length, 2, 'password blur posts secure inactive');
+assert.strictEqual(secureMessages()[1].active, false, 'secure inactive flag');
+const plainBeforeSecure = secureMessages().length;
+for (const fn of listeners.focusin) fn({ target: username });
+for (const fn of listeners.focusout || []) fn({ target: username });
+assert.strictEqual(secureMessages().length, plainBeforeSecure, 'plain fields never toggle secure');
+// Focusing the password again, then hiding the page / blurring the window
+// releases secure input too.
+for (const fn of listeners.focusin) fn({ target: password });
+assert.strictEqual(secureMessages()[secureMessages().length - 1].active, true, 'password focus again');
+document.hidden = true;
+for (const fn of listeners.visibilitychange || []) fn({});
+assert.strictEqual(secureMessages()[secureMessages().length - 1].active, false, 'hidden page releases');
+document.hidden = false;
+for (const fn of windowListeners.blur || []) fn({});
+document.activeElement = password;
+for (const fn of windowListeners.focus || []) fn({});
+assert.strictEqual(secureMessages()[secureMessages().length - 1].active, true, 'window focus restores');
+for (const fn of listeners.focusout || []) fn({ target: password });
+assert.strictEqual(secureMessages()[secureMessages().length - 1].active, false, 'blur releases');
+assert.strictEqual(consoleCalls.length, 0, 'still no console output from login.js');
 
 // Empty submit does not post; a filled submit posts once without logging.
 password.value = '';

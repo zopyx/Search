@@ -1,7 +1,8 @@
 #!/bin/bash
-# Xvfb UI test for Settings › Security: status indicator, at-rest encryption
-# toggle, migration of plain history/session to AES-256-GCM, key file fallback
-# and 0600 permissions. Uses display :54 and /tmp/xdo/usr/bin/xdotool.
+# Xvfb UI test for Settings › Security: status indicator (at-rest, key store,
+# secure input), at-rest toggle, migration of plain settings/bookmarks/
+# history/session to AES-256-GCM, restart decryption, unsealing again, key
+# file fallback and 0600 permissions. Uses display :54 and /tmp/xdo/usr/bin/xdotool.
 #
 #   make -C linux && ./tests/ui_security_xvfb.sh
 set -euo pipefail
@@ -70,7 +71,16 @@ keep-awake=false
 url=https://closed.example.test/private
 title=Closed Private
 EOF
-chmod 0644 "$CFG/settings.ini" "$DATA/history.jsonl" "$CFG/session.ini"
+cat >"$CFG/bookmarks.ini" <<'EOF'
+[bookmarks]
+count=1
+
+[bookmark0]
+url=https://bookmark-secret.example.test/page
+title=Secret Bookmark
+time=1700000000000000
+EOF
+chmod 0644 "$CFG/settings.ini" "$DATA/history.jsonl" "$CFG/session.ini" "$CFG/bookmarks.ini"
 
 if [ -z "${SEARCH_SECURITY_UI_INNER:-}" ]; then
   export DISPLAY="${SEARCH_SECURITY_UI_DISPLAY:-:54}"
@@ -118,6 +128,8 @@ export GDK_BACKEND=x11
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 click() { "$XDO" mousemove "$1" "$2" click 1; sleep "${3:-0.3}"; }
+# Sealed files start with the SRCHATR1 header (same magic as atrest.c).
+sealed_file() { [ -f "$1" ] && head -c 8 "$1" 2>/dev/null | grep -q 'SRCHATR1'; }
 shot() { import -display "$DISPLAY" -window root "$ROOT/shots/$1.png" 2>/dev/null || true; }
 text() {
   if command -v tesseract >/dev/null 2>&1; then
@@ -180,7 +192,7 @@ APP_PID=$!
 ABOUT_WIN="$(wait_win '^About$')" || fail "main window did not appear"
 
 # Start-up hardening: 0644 files become 0600 (and dirs 0700).
-for f in "$CFG/settings.ini" "$DATA/history.jsonl" "$CFG/session.ini"; do
+for f in "$CFG/settings.ini" "$DATA/history.jsonl" "$CFG/session.ini" "$CFG/bookmarks.ini"; do
   mode="$(stat -c '%a' "$f")"
   [ "$mode" = "600" ] || fail "start-up did not harden $f to 0600 (got $mode)"
 done
@@ -210,12 +222,12 @@ if [ -n "$t" ]; then
   echo "$t" | grep -qi "plain text" || fail "status should show encryption off"
 fi
 
-# Toggle "Encrypt history and session at rest" (switch below the status card).
-click "${SECURITY_SWITCH_X:-281}" "${SECURITY_SWITCH_Y:-348}" 0.4
+# Toggle "Encrypt browser data at rest" (switch below the status card).
+click "${SECURITY_SWITCH_X:-281}" "${SECURITY_SWITCH_Y:-405}" 0.4
 for _ in $(seq 1 40); do
   handle_keyring_prompt || true
   shot 04_security_on
-  if grep -q '^encrypt-at-rest=true$' "$CFG/settings.ini" 2>/dev/null; then break; fi
+  if sealed_file "$CFG/settings.ini"; then break; fi
   sleep 0.25
 done
 shot 04_security_on
@@ -229,9 +241,17 @@ done
 if [ -n "$t" ]; then
   echo "$t" | grep -qi "At-rest encryption" || fail "security status missing after toggle"
   echo "$t" | grep -qi "Key storage" || fail "key storage status missing after toggle"
+  echo "$t" | grep -qi "Secure input" || fail "secure input status missing"
 fi
 
-grep -q '^encrypt-at-rest=true$' "$CFG/settings.ini" || fail "encrypt-at-rest not saved"
+sealed_file "$CFG/settings.ini" || fail "settings.ini not sealed after toggle"
+if grep -aq 'encrypt-at-rest\|\[general\]' "$CFG/settings.ini"; then
+  fail "settings.ini still contains plaintext settings after toggle"
+fi
+sealed_file "$CFG/bookmarks.ini" || fail "bookmarks.ini not sealed after toggle"
+if grep -aq 'bookmark-secret' "$CFG/bookmarks.ini"; then fail "bookmarks still plain after toggle"; fi
+[ "$(stat -c '%a' "$CFG/settings.ini")" = "600" ] || fail "sealed settings mode not 0600"
+[ "$(stat -c '%a' "$CFG/bookmarks.ini")" = "600" ] || fail "sealed bookmarks mode not 0600"
 KEYRING_KEY="$(printf "" | secret-tool lookup purpose at-rest-key 2>/dev/null || true)"
 if [ -z "$KEYRING_KEY" ] && grep -aqs 'at-rest encryption key' "$HOME"/.local/share/keyrings/*.keyring 2>/dev/null; then
   # secret-tool (libsecret-tools) may not be installed; the keyring file itself
@@ -252,7 +272,8 @@ if grep -q 'closed.example.test' "$CFG/session.ini"; then fail "session still pl
 [ "$(stat -c '%a' "$DATA/history.jsonl")" = "600" ] || fail "sealed history mode not 0600"
 [ "$(stat -c '%a' "$CFG/session.ini")" = "600" ] || fail "sealed session mode not 0600"
 
-# Restart with encryption still on: history and session must decrypt again.
+# Restart with encryption still on: settings, history, bookmarks and session
+# must decrypt again.
 kill "$APP_PID" 2>/dev/null || true
 wait "$APP_PID" 2>/dev/null || true
 APP_PID=""
@@ -269,8 +290,54 @@ kill -0 "$APP_PID" || fail "app exited after reopening sealed data"
 grep -q 'SRCHATR1' "$CFG/history.jsonl" 2>/dev/null || grep -q 'SRCHATR1' "$DATA/history.jsonl" || true
 grep -q 'SRCHATR1' "$DATA/history.jsonl" || fail "history lost seal on restart"
 grep -q 'SRCHATR1' "$CFG/session.ini" || fail "session lost seal on restart"
-if grep -qi 'could not read history\|could not read session\|wrong key' "$ROOT/app2.log"; then
+sealed_file "$CFG/settings.ini" || fail "settings lost seal on restart"
+sealed_file "$CFG/bookmarks.ini" || fail "bookmarks lost seal on restart"
+if grep -qi 'could not read history\|could not read session\|wrong key\|could not read settings\|could not read bookmarks' "$ROOT/app2.log"; then
   fail "app logged a decryption error after restart"
 fi
+
+# The sealed bookmarks.ini decrypts too: open the bookmarks page.
+"$XDO" windowfocus --sync "$ABOUT_WIN2" || true
+"$XDO" key ctrl+l
+sleep 0.3
+"$XDO" type --delay 20 "search://bookmarks"
+"$XDO" key Return
+sleep 1.0
+shot 06_bookmarks_after_restart
+t="$(text 06_bookmarks_after_restart)"
+if [ -n "$t" ]; then
+  # The URL is drawn in low-contrast grey; the bookmark title proves the
+  # sealed bookmarks.ini was decrypted into the live store.
+  echo "$t" | grep -qi "Secret Bookmark" || fail "sealed bookmarks did not decrypt after restart"
+fi
+kill -0 "$APP_PID" || fail "app exited after opening bookmarks"
+
+# Turning the switch off writes every file back as plain text (0600).
+"$XDO" windowfocus --sync "$ABOUT_WIN2" || true
+"$XDO" key ctrl+comma
+SETTINGS_WIN2="$(wait_win '^Settings$')" || fail "Settings dialog did not open on restart"
+sleep 0.7
+"$XDO" windowfocus --sync "$SETTINGS_WIN2" || true
+"$XDO" type --delay 30 "vault"
+sleep 0.6
+shot 07_security_search_restart
+click 420 100 0.6
+shot 07_security_on_restart
+click "${SECURITY_SWITCH_X:-281}" "${SECURITY_SWITCH_Y:-405}" 0.4
+for _ in $(seq 1 40); do
+  if [ -f "$CFG/settings.ini" ] && ! sealed_file "$CFG/settings.ini" &&
+     grep -aq '^encrypt-at-rest=false$' "$CFG/settings.ini"; then break; fi
+  sleep 0.25
+done
+grep -aq '^encrypt-at-rest=false$' "$CFG/settings.ini" || fail "turning encryption off did not write plain settings.ini"
+if grep -aq 'SRCHATR1' "$DATA/history.jsonl" "$CFG/session.ini" "$CFG/bookmarks.ini" "$CFG/settings.ini"; then
+  fail "files still sealed after turning encryption off"
+fi
+grep -aq 'secret.example.test' "$DATA/history.jsonl" || fail "history not plain after turning encryption off"
+grep -aq 'closed.example.test' "$CFG/session.ini" || fail "session not plain after turning encryption off"
+grep -aq 'bookmark-secret.example.test' "$CFG/bookmarks.ini" || fail "bookmarks not plain after turning encryption off"
+for f in "$DATA/history.jsonl" "$CFG/session.ini" "$CFG/bookmarks.ini" "$CFG/settings.ini"; do
+  [ "$(stat -c '%a' "$f")" = "600" ] || fail "unsealed $f mode not 0600"
+done
 
 echo "security UI: all passed"
