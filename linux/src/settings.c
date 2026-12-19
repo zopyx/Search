@@ -352,6 +352,7 @@ static void settings_defaults(Settings *s) {
     s->suggest = FALSE;
     s->clean_links = TRUE;
     s->omnibox_commands = TRUE;
+    s->go_to_selection = TRUE;
     s->web_inspector = TRUE;
     s->developer_local = TRUE;
     s->encrypt_at_rest = FALSE;
@@ -557,6 +558,7 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
     s->suggest = read_bool(file, "suggestions", s->suggest);
     s->clean_links = read_bool(file, "clean-links", s->clean_links);
     s->omnibox_commands = read_bool(file, "omnibox-commands", s->omnibox_commands);
+    s->go_to_selection = read_bool(file, "go-to-selection", s->go_to_selection);
     s->web_inspector = read_bool(file, "web-inspector", s->web_inspector);
     s->developer_local = read_bool(file, "developer-local", s->developer_local);
     s->encrypt_at_rest = read_bool(file, "encrypt-at-rest", s->encrypt_at_rest);
@@ -717,6 +719,7 @@ static void settings_fill_file(const Settings *s, GKeyFile *file) {
     g_key_file_set_boolean(file, "general", "suggestions", s->suggest);
     g_key_file_set_boolean(file, "general", "clean-links", s->clean_links);
     g_key_file_set_boolean(file, "general", "omnibox-commands", s->omnibox_commands);
+    g_key_file_set_boolean(file, "general", "go-to-selection", s->go_to_selection);
     g_key_file_set_boolean(file, "general", "web-inspector", s->web_inspector);
     g_key_file_set_boolean(file, "general", "developer-local", s->developer_local);
     g_key_file_set_boolean(file, "general", "encrypt-at-rest", s->encrypt_at_rest);

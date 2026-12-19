@@ -79,7 +79,7 @@ so the frame is rebuilt in GTK.
   settings rows label their controls from the heading/hint.
 - **Internationalisation / German UI**: the UI strings are written in English
   in the sources; `src/i18n.c` holds a gettext-like `i18n_tr()` wrapper with a
-  built-in English/German catalogue (811 entries: every menu label and section
+  built-in English/German catalogue (906 entries: every menu label and section
   title, Settings page titles/descriptions, settings rows and hints, dialogs,
   buttons, tooltips, placeholders and file-filter names, plus the option
   labels of the dropdowns). `src/i18n_gtk.h`, included by `src/main.c` after
@@ -645,6 +645,20 @@ so the frame is rebuilt in GTK.
   Forward/Stop/Reload, …) appears with **Inspect Element** on any page
   right-click, with a separator and **Translate to …** (and **Show Original**
   while translated) appended.
+- **Go to selected address** (Settings › Keyboard & Mouse › **Go to
+  selected address**, on by default; `[general] go-to-selection` in
+  `settings.ini`): right-click selected text on a page and, when it is an
+  address or has exactly one in it, **Go to example.com/docs** appears at the
+  top of WebKit's selection menu (its GTK build leaves out Search the Web) —
+  or after **Copy Clean Link** on a link's menu (#2532) — and opens the address
+  in a new tab in front (private from a private tab). Quotes, brackets and
+  sentence punctuation around the address are stripped, an address the page
+  broke over two lines is joined, and only http/https addresses count
+  (`mailto:`, `javascript:`, `file:` and prose without an address give no
+  entry; `Node.js` is no site). `data/selection.js` relays the selection in an
+  isolated script world (`searchselection`); `src/gotoselection.c` mirrors
+  `GoToSelection.swift`; `test_gotoselection.c`, `test_selection_js.js` and
+  `ui_goto_selection_xvfb.sh` cover it.
 - **Page translation** (context menu, Google Translate `gtx` backend —
   `src/translate.c` / `data/translate.js`): right-click a page → **Translate
   to …** replaces the page's text nodes and some attributes in place (isolated
@@ -1523,6 +1537,7 @@ make               # ./search.bin, started by ./search
 ./tests/ui_sidebar_xvfb.sh     # sidebar/tabs layout UI test (display :66)
 ./tests/ui_many_pins_xvfb.sh   # session restore with 1500 pins/300 folders stays responsive (display :245)
 ./tests/ui_themes_xvfb.sh      # optional Xvfb UI test (new-tab backgrounds/darken, display :65)
+./tests/ui_goto_selection_xvfb.sh # Go to selected address in the page right-click menu (display :76)
 ./tests/ui_pip_xvfb.sh         # Picture-in-Picture, MPRIS and video fullscreen UI test (display :61)
 ./tests/ui_import_export_xvfb.sh # welcome + unified Import UI test (display :58)
 ./tests/ui_polish_xvfb.sh      # optional Xvfb UI test (fullscreen, screenshot, pointer lock, settings, display :56)
@@ -1593,6 +1608,15 @@ context menu with `/tmp/xdo/usr/bin/xdotool` and checks the translated page,
 status bar, **Show Original** and the failure message; it never uses the
 external network. tesseract, ImageMagick and python3 are used for the
 checks.
+
+`tests/ui_goto_selection_xvfb.sh` starts a local HTTP server and runs under
+`Xvfb :76` (`UI_DISPLAY` overrides): it selects text on the page, opens the
+right-click menu and checks the item list logged with `SEARCH_TESTING=1` and
+the visible screenshot: **Go to …** first for an address or one address among
+words, none for plain words, two addresses or `go-to-selection=false`, after
+**Copy Clean Link** on a link, and choosing it opens a new tab in front at
+the address. `tests/test_gotoselection.c` and `tests/test_selection_js.js`
+cover the selection rules headless.
 
 `tests/ui_pip_xvfb.sh` runs under `Xvfb :61` (`UI_DISPLAY` overrides) inside a
 private `dbus-run-session` so `org.mpris.MediaPlayer2.search` can be queried.
@@ -1718,6 +1742,8 @@ WebKit libraries to the helpers.
 | `src/extensions.c` | Lightweight Chrome-style extension loader: manifest JSON parser, registry, match patterns, chrome shim, storage, CRX2/CRX3 containers, native-messaging framing/one-shot |
 | `src/menu.c` | The main menu table: entries, keys, enable/tick rules, `GMenuModel` |
 | `src/address.c` | Typed text → URL or search (`Address.swift`, `Engine.swift`), IDN hosts to punycode |
+| `src/gotoselection.c` | Go to a selected address (`GoToSelection.swift`): address/prose selection detection, trimming, menu item title and search-item anchor |
+| `data/selection.js` | Page right-click selection relay in an isolated script world (active field first, password fields give nothing, link selection rule) |
 | `src/omnibox.c` | Keywords, fuzzy matching, e-mail typo correction, Clean Link, IDN display, address bar commands |
 | `src/history.c` | History file, JSON-lines, suggestions, delete/clear, JSON/HTML export; optional AES-256-GCM sealing via `atrest.c` |
 | `src/atrest.c` | AES-256-GCM at-rest encryption (Nettle), random keys, key file/base64 helpers, 0600/0700 permission hardening |
@@ -1783,7 +1809,7 @@ WebKit libraries to the helpers.
 | `search-mcp` | Stdio MCP server for AI tools (stdlib Python) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), `test_media_js.js` (What's playing watcher: cached media scan and state), `test_spaceproxy.c` and `ui_space_proxy_xvfb.sh` (per-space proxy parsing/routing; Work/Home/Direct routes, invalid address refused, unreachable proxy fails closed; display `:246`), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `test_screenshots.c` and `ui_downloads_xvfb.sh` (screenshots list in Downloads: naming rules, newest-first listing, open/show/remove, empty state, live desktop folder update; display `:137`), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_gotoselection.c`/`test_selection_js.js` (Go to selected address rules), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), `test_media_js.js` (What's playing watcher: cached media scan and state), `test_spaceproxy.c` and `ui_space_proxy_xvfb.sh` (per-space proxy parsing/routing; Work/Home/Direct routes, invalid address refused, unreachable proxy fails closed; display `:246`), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `test_screenshots.c` and `ui_downloads_xvfb.sh` (screenshots list in Downloads: naming rules, newest-first listing, open/show/remove, empty state, live desktop folder update; display `:137`), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
 
 ## Memory and CPU
 

@@ -97,6 +97,10 @@ int main(void) {
     EXPECT(results_contain(hits, "keyboard.shortcuts"), "search shortcut");
     g_ptr_array_unref(hits);
 
+    hits = settings_index_search("selected address");
+    EXPECT(results_contain(hits, "keyboard.go-to-selection"), "search selected address");
+    g_ptr_array_unref(hits);
+
     hits = settings_index_search("glass");
     EXPECT(results_contain(hits, "appearance.glass"), "search glass");
     g_ptr_array_unref(hits);

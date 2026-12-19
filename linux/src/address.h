@@ -11,6 +11,11 @@
 // non-empty text: anything that is not an address is searched for.
 char *address_url_from_text(const char *typed, const char *template);
 
+// Only an address: the URL address_url_from_text would open for `typed` when
+// it is one, NULL when it would search instead. No file system lookup is
+// skipped: a path that exists is still an address.
+char *address_url_if_address(const char *typed);
+
 // The words, percent-encoded the way a query string needs them.
 char *address_escape_words(const char *words);
 

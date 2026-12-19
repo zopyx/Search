@@ -83,6 +83,7 @@ typedef struct {
     gboolean suggest;         // live suggestions from the search engine (off by default)
     gboolean clean_links;     // strip tracking parameters from opened/copied links (on)
     gboolean omnibox_commands; // words like "priv tab" or "hide el" run commands (on)
+    gboolean go_to_selection; // right-click selected address: Go to … (on)
     gboolean web_inspector;   // WebKit developer extras: Inspect Element everywhere (on)
     gboolean developer_local; // Developer Mode on local sites by itself (on)
     gboolean encrypt_at_rest; // Seal history, session and closed tabs (AES-256-GCM, key in keyring)

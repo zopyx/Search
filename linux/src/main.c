@@ -3,6 +3,7 @@
 // the engine the Mac app uses too (WebKit), on the libraries a Linux desktop
 // already has. See linux/README.md.
 #include "address.h"
+#include "gotoselection.h"
 #include "omnibox.h"
 #include "taboffers.h"
 #include "history.h"
@@ -77,6 +78,7 @@
 #define SIDEBAR_ICONS_WIDTH 52
 #define SUGGESTIONS 8
 #define TRANSLATE_WORLD "search-translate"
+#define SELECTION_WORLD "search-selection"
 #define TRANSLATE_MAX_REQUESTS 4
 #define AI_WORLD "search-ai"
 
@@ -144,6 +146,8 @@ typedef struct {
     gboolean translated; // page text currently replaced by a translation
     char *translate_target; // language code of the current translation
     guint translate_gen; // bumps to discard results of an older translation job
+    char *selection_text; // words selected on the right-click (Go to Selection)
+    gint64 selection_at;  // monotonic time the page told of them
 
     // Tab memory / sleep state
     guint state_id;         // key in App->tabstates
@@ -497,6 +501,7 @@ struct App {
     char *autofill_js;
     char *peek_js;
     char *translate_js;
+    char *selection_js; // data/selection.js (Go to selected address)
     char *outline_js;
     char *find_js;
     char *autoscroll_js;
@@ -711,6 +716,7 @@ static void tab_clear_net_error(Tab *tab);
 static void netbar_hide(App *app);
 static void on_hide_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void on_login_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
+static void on_selection_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void on_autofill_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void on_scroll_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
 static void secure_input_window_init(App *app);
@@ -1797,6 +1803,7 @@ static void close_tab(App *app, Tab *tab) {
     if (tab->network_session != NULL) g_object_unref(tab->network_session);
     g_free(tab->adblock_host);
     g_free(tab->translate_target);
+    g_free(tab->selection_text);
     g_free(tab->media_title);
     g_free(tab->pip_host);
     g_free(tab->doc_path);
@@ -2459,6 +2466,17 @@ static void install_content_scripts_for_uri(App *app, Tab *tab, const char *uri)
                                              NULL, NULL);
         webkit_user_content_manager_add_script(manager, translate_script);
         webkit_user_script_unref(translate_script);
+    }
+    if (app->selection_js != NULL) {
+        // Every frame, in an isolated script world: Go to a selected address
+        // needs the selection as the right-click menu opens, not as its item
+        // is chosen (GoToSelection.swift, data/selection.js).
+        WebKitUserScript *selection_script =
+            webkit_user_script_new_for_world(app->selection_js, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+                                             WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+                                             SELECTION_WORLD, NULL, NULL);
+        webkit_user_content_manager_add_script(manager, selection_script);
+        webkit_user_script_unref(selection_script);
     }
     // Chrome-style extensions: each content script becomes a WebKitUserScript
     // restricted by its match-pattern allow list. This is the port's own
@@ -3416,6 +3434,10 @@ static void tab_setup_view(App *app, Tab *tab, gboolean is_private, WebKitNetwor
     webkit_user_content_manager_register_script_message_handler(manager, "searchhide", NULL);
     g_signal_connect(manager, "script-message-received::searchlogin", G_CALLBACK(on_login_message), tab);
     webkit_user_content_manager_register_script_message_handler(manager, "searchlogin", NULL);
+    g_signal_connect(manager, "script-message-received::searchselection",
+                     G_CALLBACK(on_selection_message), tab);
+    webkit_user_content_manager_register_script_message_handler(manager, "searchselection",
+                                                                 SELECTION_WORLD);
     g_signal_connect(manager, "script-message-received::searchautofill", G_CALLBACK(on_autofill_message), tab);
     webkit_user_content_manager_register_script_message_handler(manager, "searchautofill", NULL);
     g_signal_connect(manager, "script-message-received::searchmedia", G_CALLBACK(on_media_message), tab);
@@ -4292,6 +4314,82 @@ static void translate_restore_activated(GSimpleAction *action, GVariant *paramet
     restore_translation(tab->app, tab);
 }
 
+typedef struct {
+    Tab *tab;
+    char *uri;
+} GotoMenuCtx;
+
+static void goto_menu_ctx_free(gpointer data) {
+    GotoMenuCtx *ctx = data;
+    if (ctx == NULL) return;
+    g_free(ctx->uri);
+    g_free(ctx);
+}
+
+static void on_goto_selection_activate(GSimpleAction *action, GVariant *parameter, gpointer data) {
+    (void)parameter;
+    (void)data;
+    GotoMenuCtx *ctx = g_object_get_data(G_OBJECT(action), "goto-menu-ctx");
+    if (ctx == NULL || ctx->tab == NULL || ctx->uri == NULL) return;
+    Tab *tab = ctx->tab;
+    if (tab->app == NULL || !tab_still_open(tab->app, tab)) return;
+    // A new tab in front, as Search with opens its search, private from a
+    // private tab (Browser.swift's onGoTo).
+    App *app = tab->app;
+    Space *space = tab->space != NULL ? tab->space : app->active_space;
+    gboolean stay_private = tab->is_private;
+    WebKitNetworkSession *shared = stay_private ? tab->network_session : NULL;
+    Tab *opened = app_open_tab_ex(app, space, ctx->uri, FALSE, NULL, stay_private, TRUE, shared, NULL);
+    if (opened != NULL) activate_tab(app, opened);
+}
+
+static WebKitContextMenuItem *goto_selection_menu_item(Tab *tab, const char *uri) {
+    GSimpleAction *action = g_simple_action_new("search-go-to-selection", NULL);
+    GotoMenuCtx *ctx = g_new0(GotoMenuCtx, 1);
+    ctx->tab = tab;
+    ctx->uri = g_strdup(uri);
+    g_object_set_data_full(G_OBJECT(action), "goto-menu-ctx", ctx, goto_menu_ctx_free);
+    g_signal_connect(action, "activate", G_CALLBACK(on_goto_selection_activate), NULL);
+    char *label = gotoselection_title(uri);
+    WebKitContextMenuItem *item =
+        webkit_context_menu_item_new_from_gaction(G_ACTION(action), label, NULL);
+    g_free(label);
+    g_object_unref(action);
+    return item;
+}
+
+// Where WebKit's own search item ("Search the Web", German "Im Netz suchen")
+// sits, so Go to can go above it as on the Mac above Search with.
+static int context_menu_search_position(WebKitContextMenu *menu) {
+    GList *items = webkit_context_menu_get_items(menu);
+    int index = 0;
+    for (GList *l = items; l != NULL; l = l->next, index++) {
+        WebKitContextMenuItem *item = l->data;
+        if (webkit_context_menu_item_is_separator(item)) continue;
+        if (gotoselection_is_search_title(webkit_context_menu_item_get_title(item))) return index;
+    }
+    return -1;
+}
+
+// Under SEARCH_TESTING the items of every page menu are logged for the UI
+// tests (the Mac bench's linkmenu returns the same list in Store.testing).
+static void context_menu_log_titles(WebKitContextMenu *menu) {
+    const char *testing = g_getenv("SEARCH_TESTING");
+    if (testing == NULL || testing[0] == '\0') return;
+    GString *line = g_string_new(NULL);
+    GList *items = webkit_context_menu_get_items(menu);
+    for (GList *l = items; l != NULL; l = l->next) {
+        WebKitContextMenuItem *item = l->data;
+        if (webkit_context_menu_item_is_separator(item)) continue;
+        const char *title = webkit_context_menu_item_get_title(item);
+        if (title == NULL) continue;
+        if (line->len > 0) g_string_append(line, " | ");
+        g_string_append(line, title);
+    }
+    g_message("search: context menu: %s", line->str);
+    g_string_free(line, TRUE);
+}
+
 static gboolean on_context_menu(WebKitWebView *view, WebKitContextMenu *menu,
                                 WebKitHitTestResult *hit, gpointer data) {
     (void)view;
@@ -4301,6 +4399,16 @@ static gboolean on_context_menu(WebKitWebView *view, WebKitContextMenu *menu,
     gboolean inspector = app->settings->web_inspector;
     const char *uri = NULL;
     if (webkit_hit_test_result_context_is_link(hit)) uri = webkit_hit_test_result_get_link_uri(hit);
+
+    // Go to a selected address (GoToSelection.swift): the selection the page
+    // told of as this right-click came, kept for a moment only.
+    char *goto_url = NULL;
+    if (app->settings->go_to_selection && tab->selection_text != NULL && tab->selection_text[0] != '\0' &&
+        tab->selection_at > 0 &&
+        g_get_monotonic_time() - tab->selection_at <
+            (gint64)(GOTOSELECTION_FRESH_SECONDS * G_USEC_PER_SEC)) {
+        goto_url = gotoselection_url(tab->selection_text);
+    }
 
     if (uri != NULL && uri[0] != '\0') {
         webkit_context_menu_remove_all(menu);
@@ -4314,7 +4422,16 @@ static gboolean on_context_menu(WebKitWebView *view, WebKitContextMenu *menu,
                                       LINK_MENU_COPY);
         context_menu_append_link_item(menu, "search-link-copy-clean", "Copy Clean Link", tab, uri,
                                       LINK_MENU_COPY_CLEAN);
+        // On a link, whose menu has no Search with, after Copy Link and Copy
+        // Clean Link (#2532).
+        if (goto_url != NULL) {
+            WebKitContextMenuItem *goto_item = goto_selection_menu_item(tab, goto_url);
+            webkit_context_menu_append(menu, goto_item);
+        }
         if (inspector) context_menu_append_inspect(menu);
+        context_menu_log_titles(menu);
+        g_free(goto_url);
+        g_clear_pointer(&tab->selection_text, g_free);
         return FALSE;
     }
 
@@ -4353,12 +4470,26 @@ static gboolean on_context_menu(WebKitWebView *view, WebKitContextMenu *menu,
         webkit_context_menu_append(menu, sub);
     }
 
+    // Go to example.com, above Search with, when the selected words are an
+    // address or have one in them. WebKitGTK's GTK menu has no Search the Web
+    // item (WebCore leaves it out with #if !PLATFORM(GTK)), so the entry goes
+    // first, above Copy.
+    if (goto_url != NULL && webkit_context_menu_get_n_items(menu) > 0) {
+        int at = context_menu_search_position(menu);
+        if (at < 0) at = 0;
+        WebKitContextMenuItem *goto_item = goto_selection_menu_item(tab, goto_url);
+        webkit_context_menu_insert(menu, goto_item, at);
+    }
+
     WebKitContextMenuItem *inspect = context_menu_find_inspect(menu);
     if (inspector) {
         if (inspect == NULL) context_menu_append_inspect(menu);
     } else if (inspect != NULL) {
         webkit_context_menu_remove(menu, inspect);
     }
+    context_menu_log_titles(menu);
+    g_free(goto_url);
+    g_clear_pointer(&tab->selection_text, g_free);
     return FALSE;
 }
 
@@ -4787,6 +4918,7 @@ static void free_space_tabs(App *app, Space *space) {
         if (tab->network_session != NULL) g_object_unref(tab->network_session);
         g_free(tab->adblock_host);
         g_free(tab->translate_target);
+        g_free(tab->selection_text);
         g_free(tab->pip_host);
         g_free(tab);
         if (view != NULL) g_object_unref(view);
@@ -13747,6 +13879,13 @@ static GtkWidget *build_developer_page(App *app) {
     return box;
 }
 
+static void on_go_to_selection_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->go_to_selection = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+}
+
 static GtkWidget *build_keyboard_page(SettingsUi *ui) {
     App *app = ui->app;
     GtkWidget *scroll = gtk_scrolled_window_new();
@@ -13768,6 +13907,15 @@ static GtkWidget *build_keyboard_page(SettingsUi *ui) {
     gtk_box_append(GTK_BOX(box),
                    settings_label_row("Space number keys", "What the number row jumps to while its modifier is held.",
                                       space_drop));
+
+    GtkWidget *goto_switch = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(goto_switch), app->settings->go_to_selection);
+    g_signal_connect(goto_switch, "notify::active", G_CALLBACK(on_go_to_selection_switch), app);
+    gtk_box_append(GTK_BOX(box), settings_label_row(
+        "Go to selected address",
+        "Right-click selected text on a page: when it is an address, or has one in it, "
+        "Go to \xe2\x80\xa6 sits above Search the Web and opens it in a new tab.",
+        goto_switch));
 
     static const char *peek_names[] = {"Shift", "Alt (Option)", "Ctrl", "Super", "Off", NULL};
     GtkWidget *peek_drop = gtk_drop_down_new_from_strings(peek_names);
@@ -22107,6 +22255,18 @@ static void on_media_message(WebKitUserContentManager *manager, JSCValue *value,
     g_free(title);
 }
 
+// Every frame reports what is selected as the right-click comes
+// (data/selection.js): remembered with its time for the menu about to open.
+static void on_selection_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
+    (void)manager;
+    Tab *tab = data;
+    if (tab == NULL || value == NULL) return;
+    char *text = jsc_string_prop(value, "text");
+    g_free(tab->selection_text);
+    tab->selection_text = text != NULL ? text : g_strdup("");
+    tab->selection_at = g_get_monotonic_time();
+}
+
 static void on_login_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
     (void)manager;
     Tab *tab = data;
@@ -28206,6 +28366,7 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     app->login_js = load_script("/app/search/login.js");
     app->peek_js = load_script("/app/search/peek.js");
     app->translate_js = load_script("/app/search/translate.js");
+    app->selection_js = load_script("/app/search/selection.js");
     app->pip_js = load_script("/app/search/pip.js");
     app->media_js = load_script("/app/search/media.js");
 

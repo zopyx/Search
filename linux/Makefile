@@ -79,7 +79,7 @@ CFLAGS ?= -O2 -g
 ALL_CFLAGS := $(CFLAGS) $(WARN) $(INCLUDES) $(GLIB_CFLAGS)
 
 RESOURCES := $(BUILD)/resources.c
-CORE := src/address.c src/omnibox.c src/taboffers.c src/history.c src/atrest.c src/secureinput.c src/settings.c src/settings_index.c src/settings_transfer.c src/bookmarks.c src/session.c src/spaceproxy.c src/tabstate.c src/profiles.c src/spaces_export.c src/hides.c src/importer.c src/migration.c src/devmode.c src/sites.c src/reach_local.c src/secrets.c src/autofill.c src/autofill_secrets.c src/password_tools.c src/otp.c src/otp_secrets.c src/internal.c src/zoom.c src/privacy.c src/downloads.c src/screenshots.c src/menu.c src/shortcuts.c src/filters.c src/adblock.c src/suggest.c src/translate.c src/jsonx.c src/ai.c src/ai_engine.c src/scripting.c src/agent.c src/ai_secrets.c src/reading.c src/markdown.c src/archive.c src/textfile.c src/docview.c src/extensions.c src/pip.c src/updater.c src/http_auth.c src/http_auth_secrets.c src/neterror.c src/desktop.c src/titles.c src/i18n.c src/main.c
+CORE := src/address.c src/gotoselection.c src/omnibox.c src/taboffers.c src/history.c src/atrest.c src/secureinput.c src/settings.c src/settings_index.c src/settings_transfer.c src/bookmarks.c src/session.c src/spaceproxy.c src/tabstate.c src/profiles.c src/spaces_export.c src/hides.c src/importer.c src/migration.c src/devmode.c src/sites.c src/reach_local.c src/secrets.c src/autofill.c src/autofill_secrets.c src/password_tools.c src/otp.c src/otp_secrets.c src/internal.c src/zoom.c src/privacy.c src/downloads.c src/screenshots.c src/menu.c src/shortcuts.c src/filters.c src/adblock.c src/suggest.c src/translate.c src/jsonx.c src/ai.c src/ai_engine.c src/scripting.c src/agent.c src/ai_secrets.c src/reading.c src/markdown.c src/archive.c src/textfile.c src/docview.c src/extensions.c src/pip.c src/updater.c src/http_auth.c src/http_auth_secrets.c src/neterror.c src/desktop.c src/titles.c src/i18n.c src/main.c
 OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE)) $(BUILD)/resources.o
 
 .PHONY: all test run clean install-desktop
@@ -90,7 +90,7 @@ all: search.bin
 search.bin: $(OBJS)
 	$(CC) $(ALL_CFLAGS) -o $@ $(OBJS) $(LIBS)
 
-$(BUILD)/%.o: src/%.c src/address.h src/omnibox.h src/taboffers.h src/history.h src/atrest.h src/secureinput.h src/settings.h src/settings_index.h src/settings_transfer.h src/bookmarks.h src/session.h src/spaceproxy.h src/tabstate.h src/profiles.h src/spaces_export.h src/hides.h src/importer.h src/migration.h src/devmode.h src/secrets.h src/autofill.h src/autofill_secrets.h src/password_tools.h src/otp.h src/otp_secrets.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h src/screenshots.h src/sites.h src/reach_local.h src/filters.h src/adblock.h src/suggest.h src/translate.h src/jsonx.h src/ai.h src/ai_engine.h src/scripting.h src/agent.h src/ai_secrets.h src/reading.h src/markdown.h src/archive.h src/textfile.h src/docview.h src/extensions.h src/pip.h src/updater.h src/http_auth.h src/neterror.h src/desktop.h src/titles.h src/i18n.h src/i18n_gtk.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/address.h src/gotoselection.h src/omnibox.h src/taboffers.h src/history.h src/atrest.h src/secureinput.h src/settings.h src/settings_index.h src/settings_transfer.h src/bookmarks.h src/session.h src/spaceproxy.h src/tabstate.h src/profiles.h src/spaces_export.h src/hides.h src/importer.h src/migration.h src/devmode.h src/secrets.h src/autofill.h src/autofill_secrets.h src/password_tools.h src/otp.h src/otp_secrets.h src/internal.h src/zoom.h src/menu.h src/shortcuts.h src/privacy.h src/downloads.h src/screenshots.h src/sites.h src/reach_local.h src/filters.h src/adblock.h src/suggest.h src/translate.h src/jsonx.h src/ai.h src/ai_engine.h src/scripting.h src/agent.h src/ai_secrets.h src/reading.h src/markdown.h src/archive.h src/textfile.h src/docview.h src/extensions.h src/pip.h src/updater.h src/http_auth.h src/neterror.h src/desktop.h src/titles.h src/i18n.h src/i18n_gtk.h | $(BUILD)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 
 $(RESOURCES): $(wildcard data/*) | $(BUILD)
@@ -106,6 +106,9 @@ $(BUILD):
 # suggestions. Plain glib, no GTK, so they run headless.
 $(BUILD)/test_address: tests/test_address.c src/address.c src/address.h src/omnibox.c src/omnibox.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_address.c src/address.c src/omnibox.c -lglib-2.0
+
+$(BUILD)/test_gotoselection: tests/test_gotoselection.c src/gotoselection.c src/gotoselection.h src/address.c src/address.h src/omnibox.c src/omnibox.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_gotoselection.c src/gotoselection.c src/address.c src/omnibox.c -lglib-2.0
 
 $(BUILD)/test_omnibox: tests/test_omnibox.c src/omnibox.c src/omnibox.h src/address.c src/address.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_omnibox.c src/omnibox.c src/address.c -lglib-2.0
@@ -260,8 +263,9 @@ $(BUILD)/test_titles: tests/test_titles.c src/titles.c src/titles.h | $(BUILD)
 $(BUILD)/test_i18n: tests/test_i18n.c src/i18n.c src/i18n.h src/menu.c src/menu.h src/settings_index.c src/settings_index.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_i18n.c src/i18n.c src/menu.c src/settings_index.c $(GLIB_LIBS)
 
-test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)/test_atrest $(BUILD)/test_secureinput $(BUILD)/test_settings $(BUILD)/test_settings_index $(BUILD)/test_settings_transfer $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_spaceproxy $(BUILD)/test_tabsleep $(BUILD)/test_taboffers $(BUILD)/test_profiles $(BUILD)/test_spaces_export $(BUILD)/test_hides $(BUILD)/test_sites $(BUILD)/test_reach_local $(BUILD)/test_importer $(BUILD)/test_migration $(BUILD)/test_password_tools $(BUILD)/test_otp $(BUILD)/test_autofill $(BUILD)/test_devmode $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_downloads $(BUILD)/test_screenshots $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_filters $(BUILD)/test_adblock $(BUILD)/test_updater $(BUILD)/test_suggest $(BUILD)/test_translate $(BUILD)/test_ai $(BUILD)/test_ai_engine $(BUILD)/test_scripting $(BUILD)/test_agent $(BUILD)/test_privacy $(BUILD)/test_reading $(BUILD)/test_markdown $(BUILD)/test_textfile $(BUILD)/test_archive $(BUILD)/test_docview $(BUILD)/test_extensions $(BUILD)/test_pip $(BUILD)/test_http_auth $(BUILD)/test_neterror $(BUILD)/test_desktop $(BUILD)/test_titles $(BUILD)/test_i18n
+test: $(BUILD)/test_address $(BUILD)/test_gotoselection $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)/test_atrest $(BUILD)/test_secureinput $(BUILD)/test_settings $(BUILD)/test_settings_index $(BUILD)/test_settings_transfer $(BUILD)/test_bookmarks $(BUILD)/test_session $(BUILD)/test_spaceproxy $(BUILD)/test_tabsleep $(BUILD)/test_taboffers $(BUILD)/test_profiles $(BUILD)/test_spaces_export $(BUILD)/test_hides $(BUILD)/test_sites $(BUILD)/test_reach_local $(BUILD)/test_importer $(BUILD)/test_migration $(BUILD)/test_password_tools $(BUILD)/test_otp $(BUILD)/test_autofill $(BUILD)/test_devmode $(BUILD)/test_internal $(BUILD)/test_zoom $(BUILD)/test_downloads $(BUILD)/test_screenshots $(BUILD)/test_menu $(BUILD)/test_shortcuts $(BUILD)/test_filters $(BUILD)/test_adblock $(BUILD)/test_updater $(BUILD)/test_suggest $(BUILD)/test_translate $(BUILD)/test_ai $(BUILD)/test_ai_engine $(BUILD)/test_scripting $(BUILD)/test_agent $(BUILD)/test_privacy $(BUILD)/test_reading $(BUILD)/test_markdown $(BUILD)/test_textfile $(BUILD)/test_archive $(BUILD)/test_docview $(BUILD)/test_extensions $(BUILD)/test_pip $(BUILD)/test_http_auth $(BUILD)/test_neterror $(BUILD)/test_desktop $(BUILD)/test_titles $(BUILD)/test_i18n
 	$(BUILD)/test_address
+	$(BUILD)/test_gotoselection
 	$(BUILD)/test_omnibox
 	$(BUILD)/test_history
 	$(BUILD)/test_atrest
@@ -286,6 +290,7 @@ test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)
 	$(BUILD)/test_autofill
 	node tests/test_autofill_js.js
 	node tests/test_login_js.js
+	node tests/test_selection_js.js
 	node tests/test_peek_js.js
 	node tests/test_reach_local_js.js
 	python3 tests/test_peek_mission_source.py

@@ -233,7 +233,7 @@ static char *normalize_idn_url(const char *url) {
     return g_string_free(out, FALSE);
 }
 
-char *address_url_from_text(const char *typed, const char *template) {
+char *address_url_if_address(const char *typed) {
     if (typed == NULL) return NULL;
     char *text = g_strstrip(g_strdup(typed));
     if (*text == '\0') {
@@ -247,8 +247,7 @@ char *address_url_from_text(const char *typed, const char *template) {
         g_ascii_strncasecmp(text, "data:", 5) == 0) {
         if (is_ours_scheme(text)) result = normalize_idn_url(text);
         g_free(text);
-        if (result) return result;
-        return search_for(typed, template);
+        return result;
     }
 
     // A path on this machine: only when it exists.
@@ -321,6 +320,16 @@ char *address_url_from_text(const char *typed, const char *template) {
     }
 
     g_free(text);
-    if (result) return result;
+    return result;
+}
+
+char *address_url_from_text(const char *typed, const char *template) {
+    if (typed == NULL) return NULL;
+    char *address = address_url_if_address(typed);
+    if (address != NULL) return address;
+    char *trim = g_strstrip(g_strdup(typed));
+    gboolean empty = trim[0] == '\0';
+    g_free(trim);
+    if (empty) return NULL;
     return search_for(typed, template);
 }

@@ -17,6 +17,7 @@
     <file>autofill.js</file>
     <file>peek.js</file>
     <file>translate.js</file>
+    <file>selection.js</file>
     <file>pip.js</file>
     <file>media.js</file>
     <file>ai-page.js</file>

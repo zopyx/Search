@@ -25,12 +25,12 @@ The original **Search for macOS** by Office Commun is available at [searchbrowse
 [![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
 [![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
 [![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
-[![Linux tests: 102 files](https://img.shields.io/badge/Linux_tests-102_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Linux-specific tests: 66](https://img.shields.io/badge/Linux--specific_tests-66-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Ported from macOS: 35 test files](https://img.shields.io/badge/Ported_from_macOS-35_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
-[![Tests passing: 102/102](https://img.shields.io/badge/Tests_passing-102%2F102-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![UI tests passing: 38/38](https://img.shields.io/badge/UI_tests_passing-38%2F38-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Parity tracked: 149/986](https://img.shields.io/badge/Parity_tracked-149%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 106 files](https://img.shields.io/badge/Linux_tests-106_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux-specific tests: 67](https://img.shields.io/badge/Linux--specific_tests-67-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Ported from macOS: 37 test files](https://img.shields.io/badge/Ported_from_macOS-37_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 106/106](https://img.shields.io/badge/Tests_passing-106%2F106-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![UI tests passing: 39/39](https://img.shields.io/badge/UI_tests_passing-39%2F39-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Parity tracked: 151/986](https://img.shields.io/badge/Parity_tracked-151%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
 [![Coverage: not measured](https://img.shields.io/badge/Coverage-not_measured-9f9f9f)](linux/tests/TEST_OVERVIEW.md)
 <!-- test-badges:end -->
 
@@ -97,7 +97,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Themes / new-tab background | ✅ murals, sticker packs, gradients, own image | ✅ | Colour/gradient/mural CSS presets, ten code-drawn sticker packs (`data/stickers.js`: canvas scatter with die-cut edges, density/scale, 10 packs, `search://newtab`), own image (copied to config)
 | Darken light pages | ✅ per-site toggle | ✅ | Global setting plus per-site override in Site Settings (both ways); CSS filter limits (cross-origin frames, fixed elements) |
 | Settings: multi-page, search, transfer, reset | ✅ ~40 sections | ✅ | Sidebar pages, live search, export/import settings+shortcuts, reset; some Mac-only sections absent |
-| Omnibox commands / keywords / clean links | ✅ | ✅ | `@keyword` searches, `priv tab`, `hide el`, fuzzy, email typo, CleanLink open/copy, IDN; Go-to-Selection absent |
+| Omnibox commands / keywords / clean links | ✅ | ✅ | `@keyword` searches, `priv tab`, `hide el`, fuzzy, email typo, CleanLink open/copy, IDN; **Go to selected address** in the page right-click menu (top of the selection menu; on a link after Copy Clean Link; `go-to-selection` setting; `src/gotoselection.c`, `data/selection.js`, `test_gotoselection.c`, `test_selection_js.js`, `ui_goto_selection_xvfb.sh`) |
 | Local files: Markdown preview/editor | ✅ local + remote | ✅ | Safe Markdown renderer, Edit/Ctrl+S save, remote fetch/reload |
 | Text viewer / archives / PDF | ✅ | ✅ | Encoding detection, ZIP/TAR list + safe extract, PDF via WebKit; no ZIP64/encrypted ZIP |
 | Import / export / welcome / what's new | ✅ all browsers + passwords + extensions | ✅ | Import dialog (Netscape, Chrome/Edge/Brave JSON, Firefox JSON, Safari `Bookmarks.plist` XML or binary plist, Chrome History/Firefox `places.sqlite`/Safari `History.db` SQLite, Search or Safari-export history JSON, password CSV incl. Safari, spaces/settings), open tabs from Chrome/Chromium/Edge/Brave session files (SNSS) into a new space, unpacked Chrome-style extension folders, Export menu incl. Folder, Welcome/What's New; keychain password extraction, Safari extension import, Safari-export ZIP and Arc/Zen session formats are not supported (`docs/import-export.md`) |

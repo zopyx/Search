@@ -352,7 +352,7 @@ Tests/SearchTests/ScriptProfilesTests.swift	swift	3	linux/tests/test_scripting.c
 Tests/SearchTests/ScrollRelayTests.swift	swift	1		pending	Reading-progress scroll relay setting not ported
 Tests/SearchTests/ScrollbarsTests.swift	swift	3	linux/tests/test_settings.c,linux/tests/ui_polish_xvfb.sh	ported	overlay scrollbar setting/default/CSS and UI covered by test_settings.c and ui_polish_xvfb.sh
 Tests/SearchTests/SecureInputReleaseTests.swift	swift	5	linux/tests/test_secureinput.c, linux/tests/test_login_js.js, linux/tests/ui_secureinput_xvfb.sh	ported	State machine mirrors SecureInput.swift release rules (focus/blur, hidden/detached holder, inactive window, drain, retry); X11 keyboard grab and real page focus reports verified in ui_secureinput_xvfb.sh
-Tests/SearchTests/SelectedAddressTests.swift	swift	7		pending	Go to Selection absent in Linux port
+Tests/SearchTests/SelectedAddressTests.swift	swift	7	linux/tests/test_gotoselection.c, linux/tests/test_selection_js.js, linux/tests/ui_goto_selection_xvfb.sh	ported	Address detection/trimming/title and search-item anchor in test_gotoselection.c; selection relay rules in test_selection_js.js; placement and action in ui_goto_selection_xvfb.sh (WebKitGTK's GTK menu has no Search the Web item, the entry goes first)
 Tests/SearchTests/SessionCookiesTests.swift	swift	19		pending	session cookie persistence/restore/backoff not implemented or untested in Linux
 Tests/SearchTests/SessionImportTests.swift	swift	11		pending	Chromium session-file tab/group parser ported (migration_tabs_chromium_session, test_migration.c); encrypted sessions, caps UI and Arc/other session formats not in Linux
 Tests/SearchTests/SettingsFindTimingTests.swift	swift	3		pending	Settings index search covered by test_settings_index.c; per-key timing assertion missing
@@ -697,7 +697,7 @@ Tests/fullscreen_exit.py	python	1		pending	F11 fullscreen covered by ui_polish_x
 Tests/fullscreen_lights.py	python	1		macos-only	macOS full-screen traffic-light window buttons
 Tests/gecko_tabs.py	python	1		pending	Firefox/Zen open-tab sessionstore import not ported to Linux
 Tests/glyph_default.py	python	1		pending	site-icon vs letter glyph preference missing in Linux port
-Tests/go_to_selection.py	python	1		pending	Go to selected address in page context menu not ported (README notes Go-to-Selection absent)
+Tests/go_to_selection.py	python	1	linux/tests/ui_goto_selection_xvfb.sh	ported	Page right-click menu: address and prose address Go to items, no item without/two addresses and switch off, opens a new tab in front; link menu after Copy Clean Link covered
 Tests/group_band.py	python	1		pending	tab groups tested in ui_tabs_xvfb.sh; top-strip group band geometry test missing
 Tests/group_to_space.py	python	1		pending	Move Group to Space not implemented in Linux; switcher shortcut rebinding not tested
 Tests/handoff_scene.py	python	1		macos-only	Handoff/NSUserActivity routed through SwiftUI scene, macOS-only
