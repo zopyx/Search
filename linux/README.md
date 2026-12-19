@@ -1794,7 +1794,7 @@ keep the screenshots and app log.
 `tests/ui_updater_xvfb.sh` runs under `Xvfb :57` (`SEARCH_UPDATER_UI_DISPLAY`
 overrides) against a local mock GitHub Releases API with a throw-away Ed25519
 signing key (`SEARCH_UPDATE_PUBKEY`, only with `SEARCH_TESTING=1`): the About
-page shows Version 0.01.1, the startup check reads the release list (stable
+page shows Version 0.02.0, the startup check reads the release list (stable
 channel skips the beta entry) and shows the update banner, **Download Tarball**
 saves and verifies the signed x86_64 tarball in Downloads, **Install Update**
 unpacks it into the user install folder (`current`/`bin` symlinks),

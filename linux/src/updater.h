@@ -13,7 +13,7 @@
 
 #include <glib.h>
 
-#define SEARCH_LINUX_VERSION "0.01.1"
+#define SEARCH_LINUX_VERSION "0.02.0"
 #define UPDATER_LATEST_API_URL "https://api.github.com/repos/zopyx/Search/releases/latest"
 #define UPDATER_RELEASES_API_URL "https://api.github.com/repos/zopyx/Search/releases?per_page=30"
 #define UPDATER_RELEASES_URL "https://github.com/zopyx/Search/releases"
