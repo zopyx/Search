@@ -1436,7 +1436,8 @@ The Mac app registers itself as the default browser, shares via iCloud and
 Handoff, shows notifications and integrates with Apple services. On Linux the
 freedesktop/XDG stack and GTK's `GApplication`/`GNotification` provide the
 mappings below; Apple-only services are documented as unavailable rather than
-silently missing.
+silently missing. The consolidated status, Linux alternatives and portable
+sub-points checked are in [`../docs/macos-services.md`](../docs/macos-services.md).
 
 ### Default browser and `.desktop` entry
 
@@ -1587,20 +1588,30 @@ resolution. To move data today, use the existing explicit tools:
   `~/.local/share/search-linux/`; copy those directories to migrate a profile
   manually.
 
+See [`../docs/macos-services.md`](../docs/macos-services.md#icloud-sync) for
+the consolidated iCloud/Handoff/Apple-services status and the portable
+sub-points decision table.
+
 ### macOS-only services and their Linux status
 
-These are shown as unavailable in Settings › Integration and on
-`search://about`:
+These are documented as unavailable where they apply: Settings › Integration
+shows a “macOS-only services” row (iCloud sync, Handoff, Messages verification
+codes, Apple Passwords/Keychain shared groups, the App Store and the Mac
+auto-updater), `search://about` repeats that status, and Settings › Passwords
+(passkeys/verification codes) and Settings › Developer (scripting API) carry
+the notes for their services. The consolidated reference with the portable
+sub-points checked and the existing Linux alternatives is
+[`../docs/macos-services.md`](../docs/macos-services.md):
 
 | macOS service | Linux status / equivalent |
 |---|---|
-| iCloud sync (`ICloudSync.swift`, `Sync*.swift`) | Not available. Folder sync is out of scope; manual export/import as above. |
-| Handoff (`Handoff.swift`) | Not available; no freedesktop equivalent. Use bookmark/URL copy or send via another app. |
-| Messages verification codes | Not available (Messages is Apple-only). Linux equivalents: clipboard one-time-code suggestions (`src/password_tools.c`/`data/login.js`) and optional local TOTP authenticator codes in the system keyring (`src/otp.c`, `src/otp_secrets.c`); see [`docs/otp-sources.md`](../docs/otp-sources.md). |
-| Apple Passwords / Keychain shared groups | Not available. Local logins and autofill addresses/cards use the desktop keyring through libsecret (Secret Service); shared groups have no counterpart. Passkeys (WebAuthn) are blocked on WebKitGTK: stable 2.54.5 is built with `ENABLE_WEB_AUTHN=OFF`, 2.55.x has no public GTK/GLib WebAuthn API yet (`docs/webauthn-status.md`); sign in with password, clipboard one-time code or local TOTP code. |
-| App Store, Sparkle/Office Commun auto-updater, notarization | Not available as on macOS. The Linux port has its own GitHub Releases update policy (stable/beta channel, exact target version), Ed25519-signed SHA-256 checksum verification against a built-in release key, verified user-local installation and Relaunch — see [`../docs/linux-updates.md`](../docs/linux-updates.md). |
-| Safari extensions / Share extension | WebKitGTK has no Safari extension model; there is no share sheet. Use the system file manager and page actions. |
-| System Settings Automation / AppleScript (`Scripting.swift`) | AppleScript is not available; the same read-only model (windows, non-private tabs, profiles, switching the profile in front) is a JSON Unix-socket API (`Script/script.sock`, opt-in Settings › Developer › Scripting API) with the `linux/search-script` CLI — see [`../docs/ai-agent-scripting.md`](../docs/ai-agent-scripting.md). Settings are edited in Settings › General…Advanced (`settings.ini`); CLI helper options cover desktop install/status. |
+| iCloud sync (`ICloudSync.swift`, `Sync*.swift`) | Not available. Folder sync is out of scope; manual export/import as above (see [`../docs/macos-services.md`](../docs/macos-services.md#icloud-sync), [`../docs/import-export.md`](../docs/import-export.md)). |
+| Handoff (`Handoff.swift`) | Not available; no freedesktop cross-device equivalent. Local link handover uses the `.desktop` entry, `xdg-mime`/`xdg-settings` and single-instance command-line forwarding; otherwise use bookmark/URL copy or send via another app (see [`../docs/macos-services.md`](../docs/macos-services.md#handoff)). |
+| Messages verification codes | Not available (Messages is Apple-only). Linux equivalents: clipboard one-time-code suggestions (`src/password_tools.c`/`data/login.js`) and optional local TOTP authenticator codes in the system keyring (`src/otp.c`, `src/otp_secrets.c`); see [`../docs/otp-sources.md`](../docs/otp-sources.md) and [`../docs/macos-services.md`](../docs/macos-services.md#messages-verification-codes). |
+| Apple Passwords / Keychain shared groups | Not available. Local logins, autofill addresses/cards and TOTP use the desktop keyring through libsecret (Secret Service); shared groups have no counterpart, and Chromium/Safari keychain extraction is macOS-only (use the CSV export, [`../docs/import-export.md`](../docs/import-export.md)). Passkeys (WebAuthn) are blocked on WebKitGTK: stable 2.54.5 is built with `ENABLE_WEB_AUTHN=OFF`, 2.55.x has no public GTK/GLib WebAuthn API yet and rejects requests (`NotSupportedError`); sign in with password, clipboard one-time code or local TOTP code — see [`../docs/webauthn-status.md`](../docs/webauthn-status.md) and [`../docs/macos-services.md`](../docs/macos-services.md#apple-passwords-and-keychain). |
+| App Store, Sparkle/Office Commun auto-updater, notarization | Not available as on macOS, and not simulated. The Linux port has its own GitHub Releases update policy (stable/beta channel, exact target version), Ed25519-signed SHA-256 checksum verification against a built-in release key, verified user-local installation and Relaunch — see [`../docs/linux-updates.md`](../docs/linux-updates.md) and [`../docs/macos-services.md`](../docs/macos-services.md#app-store-and-notarized-updates). |
+| Safari extensions / Share extension | WebKitGTK has no Safari extension model and there is no share sheet; not simulated. Use the port's unpacked/CRX extension loader and the system file manager / page actions — see [`../docs/macos-services.md`](../docs/macos-services.md#safari-app-extensions-and-share-extension). |
+| System Settings Automation / AppleScript (`Scripting.swift`) | AppleScript is not available and not simulated; the same read-only model (windows, non-private tabs, profiles, switching the profile in front) is a JSON Unix-socket API (`Script/script.sock`, opt-in Settings › Developer › Scripting API) with the `linux/search-script` CLI — see [`../docs/ai-agent-scripting.md`](../docs/ai-agent-scripting.md) and [`../docs/macos-services.md`](../docs/macos-services.md#applescript-automation). Settings are edited in Settings › General…Advanced (`settings.ini`); CLI helper options cover desktop install/status. |
 | HotKey / status-bar menu extra | GTK window menu, shortcuts (`src/shortcuts.c`) and Settings replace global hotkeys/status item. |
 | Default browser / open links from other apps | Implemented with the `.desktop` entry, `xdg-mime`/`xdg-settings`, and single-instance command-line forwarding (above). |
 | Mail web links (`mailto:`) | Implemented: opt-in handler (off by default) in Settings › Integration; adds `x-scheme-handler/mailto` to the `.desktop` entry and `xdg-mime default` while enabled, translates `mailto:` URIs to a validated webmail compose URL template (Gmail/Outlook/Fastmail/custom) or falls back to `xdg-email` (above). |
@@ -2591,7 +2602,9 @@ not exist in `Sources/Search`).
   chips in the column).
 - Full Chrome extension execution (WebKit's engine is not built/usable here),
   iCloud sync, Handoff, Messages verification codes, Apple Passwords shared
-  groups: no Linux counterpart. The port's own lightweight loader is described
+  groups: no Linux counterpart (consolidated status, portable sub-points and
+  Linux alternatives: [`../docs/macos-services.md`](../docs/macos-services.md)).
+  The port's own lightweight loader is described
   under "Extensions" above; default-browser registration uses the .desktop
   entry, xdg-mime/xdg-settings and single-instance command-line forwarding.
 - Updater limits: there is no macOS-style automatic background installation or

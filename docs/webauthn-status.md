@@ -124,6 +124,8 @@ Re-check this note when one of these happens:
 
 - `linux/README.md` — "Passkeys and verification codes" section (links here),
   "Still to port" and the macOS-services table.
+- `docs/macos-services.md` — consolidated status of all macOS-only services
+  and their Linux alternatives.
 - `README.md` — feature parity table row "Passkeys / WebAuthn" and the intro
   list of macOS-only services.
 - `linux/src/main.c` — Settings › Passwords, row "Passkeys (WebAuthn)".
