@@ -204,6 +204,98 @@ int main(void) {
     g_free(path);
     g_free(dir);
 
+    // ── History cap: memory and reload keep HISTORY_MOST (5000) rows ─────
+    // Linux uses a fixed newest-first cap (Mac HistoryCapTests checks its
+    // memory cap/slack; there is no frequency ranking here).
+    dir = g_dir_make_tmp("search-history-cap-XXXXXX", NULL);
+    path = g_build_filename(dir, "history.jsonl", NULL);
+    History *capped = history_open(path);
+    const guint total = 5200;
+    const char **cap_urls = g_new0(const char *, total);
+    const char **cap_titles = g_new0(const char *, total);
+    gint64 *cap_times = g_new0(gint64, total);
+    char **cap_url_storage = g_new0(char *, total);
+    char **cap_title_storage = g_new0(char *, total);
+    for (guint i = 0; i < total; i++) {
+        cap_url_storage[i] = g_strdup_printf("https://site%u.example/", i);
+        cap_title_storage[i] = g_strdup_printf("Site %u", i);
+        cap_urls[i] = cap_url_storage[i];
+        cap_titles[i] = cap_title_storage[i];
+        cap_times[i] = (gint64)(i + 1);
+    }
+    EXPECT(history_add_many(capped, cap_urls, cap_titles, cap_times, total) == total,
+           "cap batch adds every valid visit");
+    EXPECT(history_count(capped) == 5000, "history cap holds at 5000");
+    GPtrArray *cap_rows = history_suggest(capped, "", 6000);
+    EXPECT(cap_rows->len == 5000, "cap rows returned");
+    if (cap_rows->len == 5000) {
+        HistoryEntry *newest = g_ptr_array_index(cap_rows, 0);
+        HistoryEntry *oldest = g_ptr_array_index(cap_rows, 4999);
+        EXPECT(strcmp(newest->url, "https://site5199.example/") == 0, "newest visit survives at the front");
+        EXPECT(strcmp(oldest->url, "https://site200.example/") == 0, "oldest visits beyond the cap were dropped");
+        EXPECT(strcmp(oldest->title, "Site 200") == 0, "titles follow surviving entries");
+    }
+    history_entries_free(cap_rows);
+
+    // Revisiting an existing url moves it to the front and keeps the cap.
+    history_add(capped, "https://site2500.example/", "Updated site", 999999999);
+    EXPECT(history_count(capped) == 5000, "revising a url keeps the cap");
+    cap_rows = history_suggest(capped, "", 6000);
+    EXPECT(cap_rows->len == 5000 && strcmp(((HistoryEntry *)g_ptr_array_index(cap_rows, 0))->url,
+                                           "https://site2500.example/") == 0,
+           "revised url moves to the front");
+    EXPECT(cap_rows->len == 5000 &&
+               strcmp(((HistoryEntry *)g_ptr_array_index(cap_rows, 0))->title, "Updated site") == 0,
+           "revised url takes the new title");
+    EXPECT(cap_rows->len == 5000 &&
+               strcmp(((HistoryEntry *)g_ptr_array_index(cap_rows, 4999))->url,
+                      "https://site200.example/") == 0,
+           "revision did not drop an extra entry");
+    history_entries_free(cap_rows);
+
+    // A brand-new visit past the cap drops the oldest entry.
+    history_add(capped, "https://site5200.example/", "Newest", 1000000000);
+    EXPECT(history_count(capped) == 5000, "new visit keeps the cap");
+    cap_rows = history_suggest(capped, "", 6000);
+    gboolean has_200 = FALSE, has_201 = FALSE;
+    for (guint i = 0; i < cap_rows->len; i++) {
+        const char *u = ((HistoryEntry *)g_ptr_array_index(cap_rows, i))->url;
+        if (strcmp(u, "https://site200.example/") == 0) has_200 = TRUE;
+        if (strcmp(u, "https://site201.example/") == 0) has_201 = TRUE;
+    }
+    EXPECT(strcmp(((HistoryEntry *)g_ptr_array_index(cap_rows, 0))->url,
+                  "https://site5200.example/") == 0,
+           "new visit heads the list");
+    EXPECT(!has_200, "oldest entry left when the cap overflowed");
+    EXPECT(has_201, "next oldest entry remains");
+    history_entries_free(cap_rows);
+    history_free(capped);
+
+    // The cap is applied again when the file is reloaded.
+    History *capped_again = history_open(path);
+    EXPECT(history_count(capped_again) == 5000, "cap persisted and reloaded");
+    cap_rows = history_suggest(capped_again, "", 6000);
+    EXPECT(cap_rows->len == 5000 &&
+               strcmp(((HistoryEntry *)g_ptr_array_index(cap_rows, 0))->url,
+                      "https://site5200.example/") == 0,
+           "reloaded cap keeps the newest row first");
+    history_entries_free(cap_rows);
+    history_free(capped_again);
+
+    for (guint i = 0; i < total; i++) {
+        g_free(cap_url_storage[i]);
+        g_free(cap_title_storage[i]);
+    }
+    g_free(cap_url_storage);
+    g_free(cap_title_storage);
+    g_free(cap_urls);
+    g_free(cap_titles);
+    g_free(cap_times);
+    g_remove(path);
+    g_rmdir(dir);
+    g_free(path);
+    g_free(dir);
+
     if (failures) {
         fprintf(stderr, "%d failed\n", failures);
         return 1;

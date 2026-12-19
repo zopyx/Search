@@ -1669,6 +1669,13 @@ make               # ./search.bin, started by ./search
 ./search           # start it
 ```
 
+Tests: `make -C linux test` runs the headless unit suite; `make -C linux test-all` adds the Xvfb UI scenarios.
+`python3 tests/check_test_parity.py` validates the Mac-to-Linux parity ledger
+(`tests/TEST_PARITY.tsv`), `python3 tests/prioritize_parity.py --write`
+regenerates the deterministic pending-backlog report (`tests/TEST_PRIORITIES.md`),
+and `python3 tests/test_overview.py --write` refreshes `tests/TEST_OVERVIEW.md`
+and the README test badges.
+
 `tests/ui_passwords_test.sh` is an end-to-end check of Settings › Passwords
 (add, reveal, copy, search, edit, CSV import/errors, delete) against an
 isolated keyring under Xvfb `:80`, driven with `xdotool` (the task setup has
