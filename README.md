@@ -25,12 +25,12 @@ The original **Search for macOS** by Office Commun is available at [searchbrowse
 [![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
 [![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
 [![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
-[![Linux tests: 106 files](https://img.shields.io/badge/Linux_tests-106_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Linux-specific tests: 67](https://img.shields.io/badge/Linux--specific_tests-67-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Ported from macOS: 37 test files](https://img.shields.io/badge/Ported_from_macOS-37_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
-[![Tests passing: 106/106](https://img.shields.io/badge/Tests_passing-106%2F106-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![UI tests passing: 39/39](https://img.shields.io/badge/UI_tests_passing-39%2F39-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Parity tracked: 151/986](https://img.shields.io/badge/Parity_tracked-151%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 112 files](https://img.shields.io/badge/Linux_tests-112_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux-specific tests: 70](https://img.shields.io/badge/Linux--specific_tests-70-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Ported from macOS: 39 test files](https://img.shields.io/badge/Ported_from_macOS-39_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 112/112](https://img.shields.io/badge/Tests_passing-112%2F112-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![UI tests passing: 44/44](https://img.shields.io/badge/UI_tests_passing-44%2F44-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Parity tracked: 153/986](https://img.shields.io/badge/Parity_tracked-153%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
 [![Coverage: not measured](https://img.shields.io/badge/Coverage-not_measured-9f9f9f)](linux/tests/TEST_OVERVIEW.md)
 <!-- test-badges:end -->
 
@@ -50,6 +50,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Split View (up to 4 panes) | ✅ drag dividers, focus outline, shortcuts | ✅ | Draggable `GtkPaned` dividers, focus outline, Ctrl+Alt+N/Shift+N, Ctrl+Alt+←/→, pane size in session |
 | Tab groups | ✅ groups, headers, rename/delete | ✅ | Group header/collapse, New/Move/Leave Group, persisted |
 | Tab memory / Keep Site Awake | ✅ | ✅ | Sleep after idle/limit, restore URL+scroll+history; per-tab/pin Keep Awake. WebKitGTK runs one web process per tab (blank page ~190 MB) and keeps a closed/slept tab's process cached for up to 5 minutes; see "Memory and CPU" in [`linux/README.md`](linux/README.md) (issue #18) |
+| Hung page / spinning tab (issue #17) | ✅ Reload recovers a hung page; a closed tab's spinning process is ended | ✅ | Reload pings the page, ends an unresponsive `WebKitWebProcess` after 3 s and loads the address in a fresh process (answering page keeps its process); closing/sleeping watches the detached view for 10 s and ends a still-blocked process while leaving idle cached/busy pages alone; `ui_hung_page_xvfb.sh`; see "Hung pages and stuck web processes" in [`linux/README.md`](linux/README.md) |
 | Scrolling / browsing speed | ✅ smooth wheel scrolling, 60 Hz or 120 Hz pages (Settings › Browsing › Advanced) | 🟡 | WebKitGTK defaults (smooth wheel scrolling, hardware acceleration) are on; frame rate follows the monitor refresh (no 120 Hz override, WebKitGTK cannot exceed the display); measured 60–62 fps on an 80,008-element long-chat page, identical to a bare WebKitGTK window, ~240,000 elements drops a few frames in both; page scripts do not rescan the DOM every 250 ms or every second (media detection cached, issues #15, #18, #19) |
 | Peek / hover tab previews | ✅ | ✅ | Delayed WebKit snapshot popover on tab rows (pins: tooltip/folder only) |
 | Peek at a link | ✅ panel, nested peeks, stays with tab | ✅ | Modified click or middle-click opens the link in a `GtkOverlay` panel with a `WebKitWebView`; nested peek stack, Escape/outside click/× closes only the innermost, tab-bound stacks hide/pause/restore with their tab, Keep as Tab; Settings › Keyboard & Mouse › Peek at a link (Off, Shift/Ctrl/Alt-click, Middle-click, Alt+Shift, Alt+Ctrl); opt-in Mission Control for peeks (Every Peek): whole-window overview grouped by owner tab with WebKit snapshots, pick/close/Close all peeks, media paused while open; `ui_link_peek_xvfb.sh` |

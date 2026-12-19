@@ -195,7 +195,7 @@ Tests/SearchTests/HomeFieldTuningTests.swift	swift	6		pending	home field tuning 
 Tests/SearchTests/HomeGridTests.swift	swift	5		pending	Home bookmark-folder grid on blank tabs is not in Linux (newtab shows background only)
 Tests/SearchTests/HomeTilesTests.swift	swift	17		pending	home/new-tab tiles not implemented in Linux
 Tests/SearchTests/HostPipeTests.swift	swift	25		pending	Native messaging round trip tested in test_extensions.c; host-pipe lifecycle not ported/tested
-Tests/SearchTests/HungPageReloadTests.swift	swift	3		pending	hung-process reload handling not ported
+Tests/SearchTests/HungPageReloadTests.swift	swift	3	linux/tests/ui_hung_page_xvfb.sh	ported	Reload pings page; hung web process ended after 3 s and URL loaded in a fresh process; answering page keeps its process
 Tests/SearchTests/ICloudSyncTests.swift	swift	94		macos-only	iCloud sync has no Linux counterpart
 Tests/SearchTests/IPhoneAskTests.swift	swift	4		pending	iPhone beta opt-in prompt flow is not in Linux port (no e-mail opt-in)
 Tests/SearchTests/IconBackdropTests.swift	swift	6		pending	pinned icon contrast plate missing in Linux port
@@ -940,7 +940,7 @@ Tests/split_selected.py	python	1		pending	Open 2 Tabs in Split View from selecti
 Tests/split_settings_pane.py	python	1		pending	Settings in Split View pane clipping untested on Linux
 Tests/split_view.py	python	1		pending	split persistence covered by test_session.c; split view model interaction not covered by Linux tests
 Tests/storage_access.py	python	1		pending	Storage Access API prompt handling not implemented/tested in Linux
-Tests/stuck_process.py	python	1		pending	Killing a spinning closed-tab web process not ported/tested
+Tests/stuck_process.py	python	1	linux/tests/ui_hung_page_xvfb.sh	pending	Spinning closed-tab web process kill and idle/busy controls ported/tested; extension page/background shared-process subcase not exercised (WebKitGTK runs it in its own WebProcess)
 Tests/sub_path_icons.py	python	1		pending	favicons displayed; sub-path per-app icon isolation untested
 Tests/svg_icons.py	python	1		pending	SVG-only favicon rendering not tested/ported
 Tests/swipe_intent.py	python	1		pending	trackpad swipe-back gesture intent not implemented in Linux

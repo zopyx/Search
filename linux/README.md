@@ -162,6 +162,14 @@ so the frame is rebuilt in GTK.
   single rebuild of the pinned box, not one rebuild per pin (issue #17: 1000
   pins in 200 folders kept the main thread busy for 13 s after the window
   appeared before this; `tests/ui_many_pins_xvfb.sh`).
+- **Hung pages and stuck web processes** (issue #17): Reload on a page whose
+  web process no longer answers pings it with a trivial script; if it does not
+  answer within 3 s, the port ends that `WebKitWebProcess` and loads the
+  address in a fresh one (an answering page keeps its process). Closing,
+  sleeping or rebinding a tab watches the detached view for 10 s, then pings
+  it once; a still-blocked process is ended, while WebKit's idle cache and
+  busy-but-answering pages are left alone (`tests/ui_hung_page_xvfb.sh`; see
+  "Hung pages and stuck web processes" below).
 - **One field**: a new tab shows it in the middle, `Ctrl+L` opens it over the
   page with the current address. Words are a search (engine from Settings,
   Google by default), otherwise the same rules as `Sources/Search/Address.swift`:
@@ -1623,6 +1631,7 @@ make               # ./search.bin, started by ./search
 ./tests/ui_site_panel_xvfb.sh  # website side panel with extension page scripts (display :82)
 ./tests/ui_sidebar_xvfb.sh     # sidebar/tabs layout UI test (display :66)
 ./tests/ui_many_pins_xvfb.sh   # session restore with 1500 pins/300 folders stays responsive (display :245)
+./tests/ui_hung_page_xvfb.sh   # reload on a spinning page starts a new process; closing one ends its process (display :247)
 ./tests/ui_themes_xvfb.sh      # optional Xvfb UI test (new-tab backgrounds/darken, display :65)
 ./tests/ui_goto_selection_xvfb.sh # Go to selected address in the page right-click menu (display :76)
 ./tests/ui_pip_xvfb.sh         # Picture-in-Picture, MPRIS and video fullscreen UI test (display :61)
@@ -1933,7 +1942,54 @@ WebKit libraries to the helpers.
 | `search-mcp` | Stdio MCP server for AI tools (stdlib Python) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_gotoselection.c`/`test_selection_js.js` (Go to selected address rules), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path, mailto/webmail template validation, mailto parsing, compose URL encoding, xdg-email fallback, xdg-mime registration and mimeapps removal), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), `test_media_js.js` (What's playing watcher: cached media scan and state), `test_spaceproxy.c` and `ui_space_proxy_xvfb.sh` (per-space proxy parsing/routing; Work/Home/Direct routes, invalid address refused, unreachable proxy fails closed; display `:246`), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `test_screenshots.c` and `ui_downloads_xvfb.sh` (screenshots list in Downloads: naming rules, newest-first listing, open/show/remove, empty state, live desktop folder update; display `:137`), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_window_geometry_xvfb.sh` (per-window/per-profile geometry save, restore and clamp, display `:203`), `ui_http_client_cert_xvfb.sh` (persistent client certificate picker, keyring remember/enumeration, mTLS restart, display `:202`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_mailto_xvfb.sh` (mailto/webmail handler, template validation, xdg-mime registration/removal, xdg-email fallback, display `:206`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), `ui_a11y_tidy_xvfb.sh` (TidyTitles rules, own-title offers/search, private tabs untouched, display `:207`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_gotoselection.c`/`test_selection_js.js` (Go to selected address rules), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path, mailto/webmail template validation, mailto parsing, compose URL encoding, xdg-email fallback, xdg-mime registration and mimeapps removal), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), `test_media_js.js` (What's playing watcher: cached media scan and state), `test_spaceproxy.c` and `ui_space_proxy_xvfb.sh` (per-space proxy parsing/routing; Work/Home/Direct routes, invalid address refused, unreachable proxy fails closed; display `:246`), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `test_screenshots.c` and `ui_downloads_xvfb.sh` (screenshots list in Downloads: naming rules, newest-first listing, open/show/remove, empty state, live desktop folder update; display `:137`), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_window_geometry_xvfb.sh` (per-window/per-profile geometry save, restore and clamp, display `:203`), `ui_http_client_cert_xvfb.sh` (persistent client certificate picker, keyring remember/enumeration, mTLS restart, display `:202`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_mailto_xvfb.sh` (mailto/webmail handler, template validation, xdg-mime registration/removal, xdg-email fallback, display `:206`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), `ui_a11y_tidy_xvfb.sh` (TidyTitles rules, own-title offers/search, private tabs untouched, display `:207`), `ui_hung_page_xvfb.sh` (hung-page reload and spinning closed-tab process cleanup, display `:247`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
+
+## Hung pages and stuck web processes (issue #17)
+
+Issue #17 ("Spinning wheel of death", migrated from
+driceroland/Search#2418) is a general report of Search freezing and spinning
+like Arc's beachball; the reporter had no sample or reproduction. On Linux the
+port's own blocking cases are covered separately: restoring a session with
+many pins used to rebuild every folder per pin and is fixed by the one-pass
+restore above (`ui_many_pins_xvfb.sh`); page scripts no longer rescan large
+DOMs on timers (issues #15, #18, #19). The page-process side was still missing
+and reproduced with the real app under Xvfb (WebKitGTK 2.54.5, local HTTP
+page whose script enters `for(;;)` 600 ms after load):
+
+- **Reload on a hung page.** Before the fix `Ctrl+R` (menu/menu-bar Reload
+  all call `doc_reload_tab`) sent the reload to the blocked web process: the
+  window title stayed `spin`, the same `WebKitWebProcess` stayed at ~80–95 %
+  CPU and nothing loaded. Now Reload pings the page with `1` and waits up to
+  3 s (WebKit's own unresponsive threshold). An answering page replies in
+  milliseconds and reloads in its own process; a page that does not answer
+  has its process ended with `webkit_web_view_terminate_web_process()` and the
+  address is loaded again in a new process. Measured: old PID ended and new
+  PID served `Reloaded OK` within ~4 s; reloading the answering page kept the
+  same PID.
+- **Closing or sleeping a spinning tab.** Before the fix `Ctrl+W` destroyed
+  the view while its process had no tab left, yet the process kept spinning
+  at ~96 % CPU (still alive 24 s later and after the browser exited, until
+  killed by hand). Now `close_tab`, tab sleep and view rebinding hand the
+  detached view to a watcher that keeps it for 10 s (macOS `Stuck.wait`),
+  then evaluates a trivial script with a 1 s answer limit. If the page
+  answers, the view is released as usual and WebKit's cache is untouched; if
+  it does not (or WebKit already marks it unresponsive), the process is
+  terminated and the view is dropped. Measured: closing the spinning tab
+  ended its PID after ~11 s, the app stayed up on a fresh blank tab; closing
+  an idle tab left its cached process alive after 12 s; a busy page in 45 ms
+  turns left open kept its process and answered.
+- **Platform notes.** macOS's spinning cursor/beachball is AppKit's
+  unresponsive-main-thread indicator; WebKitGTK runs page content in a
+  separate `WebKitWebProcess`, so a page script looping in a tab does not
+  freeze the window's UI. A UI-process freeze still comes from port code (the
+  pin-restore case above), not from this page-process path. WebKitGTK 6.0
+  exposes no public view-to-process PID or CPU API (see "Memory and CPU"), so
+  the watcher uses the held `WebKitWebView` as the handle and
+  `webkit_web_view_terminate_web_process()` to end it. Crash-loop recovery
+  with WebKit's termination reasons (macOS `CrashLoopTests`) is still not
+  ported; `Tests/stuck_process.py`'s extension page/background shared-process
+  case is not separately exercised because WebKitGTK gives extension pages
+  and their background their own processes. Test: `ui_hung_page_xvfb.sh`.
 
 ## Memory and CPU
 

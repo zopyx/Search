@@ -213,6 +213,7 @@ typedef struct {
     gboolean error_page_started; // the alternate HTML load has started (not the failed load)
     gboolean error_pending_failure; // a real retry load started and failed if load-failed fires
     guint net_token;             // discards captive portal probe results from older loads
+    guint reload_gen;            // discards an older Reload responsiveness check
     enum DocMode doc_mode; // built-in document view active in this tab, if any
     char *doc_path;        // local file being viewed/edited/extracted
     char *doc_uri;         // source URI (base URL for the document page)
@@ -931,6 +932,8 @@ static void tab_sleep_sweep(App *app);
 static void tab_sleep_update(Tab *tab);
 static void tab_unread_update(Tab *tab);
 static void tab_wake_all(App *app);
+static void web_view_release_watch(WebKitWebView *view);
+static Tab *tab_for_view(App *app, WebKitWebView *view);
 static void rebuild_pins(App *app);
 static void pin_folder_dialog(App *app, Pin *pin);
 static void peek_hide(Tab *tab);
@@ -1762,6 +1765,133 @@ static void tab_free_memory_state(Tab *tab) {
     tab->restore_current = NULL;
 }
 
+// ── a closed or slept tab whose web process is still spinning ───────────────
+//
+// Dropping a WebKitWebView asks its page process to wind down, and WebKit keeps
+// an idle process in its cache for reuse. A page whose main thread is stuck in
+// an endless loop never hears that request, so the process can keep a core at
+// 100% with no tab left to show it (issue #17; the macOS port kills it too,
+// Stuck.swift). We hold the detached view for a grace period, then ask its page
+// a trivial question. An idle or busy-but-answering page replies at once and the
+// view is released as usual, leaving WebKit's cache alone. One that does not
+// answer is ended through WebKit's own terminate call, which works from the UI
+// process even when the page's main thread is blocked.
+
+#define STUCK_WATCH_WAIT_SECONDS 10
+#define STUCK_WATCH_ANSWER_MS 1000
+#define STUCK_WATCH_RELEASE_MS 2000
+
+typedef struct {
+    WebKitWebView *view; // owned reference kept until the page answers or is ended
+    GCancellable *cancellable;
+    guint wait_id;
+    guint answer_id;
+    guint release_id;
+    gboolean ping_pending;
+    gboolean done;
+} StuckWatch;
+
+static void stuck_watch_free(StuckWatch *w) {
+    if (w == NULL) return;
+    if (w->wait_id) {
+        g_source_remove(w->wait_id);
+        w->wait_id = 0;
+    }
+    if (w->answer_id) {
+        g_source_remove(w->answer_id);
+        w->answer_id = 0;
+    }
+    if (w->release_id) {
+        g_source_remove(w->release_id);
+        w->release_id = 0;
+    }
+    if (w->cancellable != NULL) {
+        g_cancellable_cancel(w->cancellable);
+        g_object_unref(w->cancellable);
+        w->cancellable = NULL;
+    }
+    if (w->view != NULL) {
+        g_object_unref(w->view);
+        w->view = NULL;
+    }
+    g_free(w);
+}
+
+static void on_stuck_ping_finished(GObject *source, GAsyncResult *res, gpointer data) {
+    StuckWatch *w = data;
+    if (w == NULL) return;
+    GError *error = NULL;
+    JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), res, &error);
+    if (value != NULL) g_object_unref(value);
+    if (error != NULL) g_error_free(error);
+    // A reply means the page process's main thread ran; a cancelled request
+    // here is the timeout path, which already asked WebKit to end it.
+    w->ping_pending = FALSE;
+    w->done = TRUE;
+    stuck_watch_free(w);
+}
+
+static gboolean on_stuck_release_timeout(gpointer data) {
+    StuckWatch *w = data;
+    w->release_id = 0;
+    if (w->view != NULL && !w->done) {
+        w->done = TRUE;
+        webkit_web_view_terminate_web_process(w->view);
+    }
+    // If the cancelled JavaScript callback is still in flight, it owns the
+    // final free; only the view reference is dropped here.
+    if (w->view != NULL) {
+        g_object_unref(w->view);
+        w->view = NULL;
+    }
+    if (!w->ping_pending) stuck_watch_free(w);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean on_stuck_answer_timeout(gpointer data) {
+    StuckWatch *w = data;
+    w->answer_id = 0;
+    if (w->done) return G_SOURCE_REMOVE;
+    webkit_web_view_terminate_web_process(w->view);
+    w->release_id = g_timeout_add(STUCK_WATCH_RELEASE_MS, on_stuck_release_timeout, w);
+    // Cancel after taking the release timer: completion may free w during
+    // cancel, so nothing below may touch it.
+    if (w->cancellable != NULL) {
+        GCancellable *cancellable = g_object_ref(w->cancellable);
+        g_cancellable_cancel(cancellable);
+        g_object_unref(cancellable);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean on_stuck_wait(gpointer data) {
+    StuckWatch *w = data;
+    w->wait_id = 0;
+    if (!webkit_web_view_get_is_web_process_responsive(w->view)) {
+        webkit_web_view_terminate_web_process(w->view);
+        w->release_id = g_timeout_add(STUCK_WATCH_RELEASE_MS, on_stuck_release_timeout, w);
+        return G_SOURCE_REMOVE;
+    }
+    w->ping_pending = TRUE;
+    webkit_web_view_evaluate_javascript(w->view, "1", -1, NULL, NULL, w->cancellable,
+                                        on_stuck_ping_finished, w);
+    w->answer_id = g_timeout_add(STUCK_WATCH_ANSWER_MS, on_stuck_answer_timeout, w);
+    return G_SOURCE_REMOVE;
+}
+
+// Takes over the caller's reference to `view`, which has just been detached
+// from its tab or pane.
+static void web_view_release_watch(WebKitWebView *view) {
+    if (view == NULL) return;
+    StuckWatch *w = g_new0(StuckWatch, 1);
+    w->view = view; // caller's reference, owned by the watcher now
+    w->cancellable = g_cancellable_new();
+    if (webkit_web_view_get_is_web_process_responsive(view))
+        w->wait_id = g_timeout_add_seconds(STUCK_WATCH_WAIT_SECONDS, on_stuck_wait, w);
+    else
+        w->wait_id = g_timeout_add(0, on_stuck_wait, w);
+}
+
 static void close_tab(App *app, Tab *tab) {
     guint index = 0;
     Space *space = tab->space;
@@ -1825,7 +1955,10 @@ static void close_tab(App *app, Tab *tab) {
     g_free(tab->doc_path);
     g_free(tab->doc_uri);
     g_free(tab);
-    if (view != NULL) g_object_unref(view);
+    if (view != NULL) {
+        if (WEBKIT_IS_WEB_VIEW(view)) web_view_release_watch(WEBKIT_WEB_VIEW(view));
+        else g_object_unref(view);
+    }
     g_object_unref(row);
 
     if (space == app->active_space) rebuild_sidebar(app);
@@ -3917,7 +4050,7 @@ static void on_sleep_scroll(GObject *source_object, GAsyncResult *res, gpointer 
                 if (parent == app->stack) gtk_stack_remove(GTK_STACK(app->stack), view_widget);
                 else if (parent != NULL) gtk_widget_unparent(view_widget);
                 tab->view = NULL;
-                g_object_unref(view_widget);
+                web_view_release_watch(WEBKIT_WEB_VIEW(view_widget));
                 tab->sleeping = TRUE;
                 tab->sleep_pending = FALSE;
                 if (app->tabstates != NULL && tab->state_id)
@@ -3965,7 +4098,7 @@ static void tab_sleep_start(Tab *tab) {
         if (parent == app->stack) gtk_stack_remove(GTK_STACK(app->stack), view_widget);
         else if (parent != NULL) gtk_widget_unparent(view_widget);
         tab->view = NULL;
-        g_object_unref(view_widget);
+        web_view_release_watch(WEBKIT_WEB_VIEW(view_widget));
         tab->sleep_back = g_ptr_array_new_with_free_func(sleep_entry_free);
         tab->sleep_forward = g_ptr_array_new_with_free_func(sleep_entry_free);
         tab->sleeping = TRUE;
@@ -4948,7 +5081,10 @@ static void free_space_tabs(App *app, Space *space) {
         g_free(tab->selection_text);
         g_free(tab->pip_host);
         g_free(tab);
-        if (view != NULL) g_object_unref(view);
+        if (view != NULL) {
+            if (WEBKIT_IS_WEB_VIEW(view)) web_view_release_watch(WEBKIT_WEB_VIEW(view));
+            else g_object_unref(view);
+        }
         g_object_unref(row);
     }
     space->active = NULL;
@@ -22974,7 +23110,7 @@ static void tab_rebind_view(App *app, Tab *tab) {
     if (parent == app->stack) gtk_stack_remove(GTK_STACK(app->stack), old_view);
     else if (parent != NULL) gtk_widget_unparent(old_view);
     tab->view = NULL;
-    g_object_unref(old_view);
+    web_view_release_watch(WEBKIT_WEB_VIEW(old_view));
 
     tab_setup_view(app, tab, FALSE, NULL, NULL);
     if (tab->split_id != 0 && space != NULL) {
@@ -24910,25 +25046,121 @@ static void doc_request_save(Tab *tab) {
 
 // Reload for a document view goes back through its source URI so the file
 // is re-read or the remote Markdown refetched instead of reloading about:blank.
+// A page whose web process no longer answers cannot run a reload: the request
+// queues behind the blocked main thread, as the spinning-wheel reports showed
+// (issue #17; macOS Safari behaves the same, #2419). Before reloading, ask the
+// page a tiny script; if it does not answer within WebKit's own 3 s
+// unresponsive threshold, end that process and load the address again in a
+// fresh one. A page that answers keeps its process and reloads as before.
+
+#define RELOAD_CHECK_MS 3000
+
+typedef struct {
+    App *app;
+    WebKitWebView *view; // kept alive by the pending JavaScript request
+    GCancellable *cancellable;
+    guint timeout_id;
+    guint gen;
+    gboolean direct; // load uri instead of webkit_web_view_reload
+    gboolean timed_out;
+    char *uri;
+} ReloadCheck;
+
+static void reload_do_target(WebKitWebView *view, gboolean direct, const char *uri, gboolean hung) {
+    if (view == NULL) return;
+    if (hung) {
+        webkit_web_view_terminate_web_process(view);
+        if (uri != NULL && uri[0] != '\0') {
+            webkit_web_view_load_uri(view, uri);
+            return;
+        }
+        webkit_web_view_reload(view);
+        return;
+    }
+    if (direct && uri != NULL && uri[0] != '\0') webkit_web_view_load_uri(view, uri);
+    else webkit_web_view_reload(view);
+}
+
+static void on_reload_check_finished(GObject *source, GAsyncResult *res, gpointer data) {
+    ReloadCheck *rc = data;
+    if (rc == NULL) return;
+    GError *error = NULL;
+    JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), res, &error);
+    if (value != NULL) g_object_unref(value);
+    if (error != NULL) g_error_free(error);
+    if (rc->timeout_id) {
+        g_source_remove(rc->timeout_id);
+        rc->timeout_id = 0;
+    }
+    if (!rc->timed_out) {
+        Tab *tab = tab_for_view(rc->app, WEBKIT_WEB_VIEW(source));
+        if (tab != NULL && tab->reload_gen == rc->gen)
+            reload_do_target(WEBKIT_WEB_VIEW(source), rc->direct, rc->uri, FALSE);
+    }
+    g_clear_object(&rc->cancellable);
+    g_free(rc->uri);
+    g_free(rc);
+}
+
+static gboolean on_reload_check_timeout(gpointer data) {
+    ReloadCheck *rc = data;
+    rc->timeout_id = 0;
+    if (rc->timed_out) return G_SOURCE_REMOVE;
+    rc->timed_out = TRUE;
+    // Copy what we need before cancelling: the cancellation may complete the
+    // pending request and free rc before cancel returns.
+    WebKitWebView *view = rc->view;
+    App *app = rc->app;
+    guint gen = rc->gen;
+    gboolean direct = rc->direct;
+    char *uri = g_strdup(rc->uri);
+    GCancellable *cancellable = rc->cancellable != NULL ? g_object_ref(rc->cancellable) : NULL;
+    Tab *tab = tab_for_view(app, view);
+    if (tab != NULL && tab->reload_gen == gen) reload_do_target(view, direct, uri, TRUE);
+    g_free(uri);
+    if (cancellable != NULL) {
+        g_cancellable_cancel(cancellable);
+        g_object_unref(cancellable);
+    }
+    return G_SOURCE_REMOVE;
+}
+
 static void doc_reload_tab(Tab *tab) {
-    if (tab == NULL) return;
-    if (tab->error_uri != NULL && tab->error_uri[0] != '\0' && tab->view != NULL) {
+    if (tab == NULL || tab->view == NULL || !WEBKIT_IS_WEB_VIEW(tab->view)) return;
+    WebKitWebView *view = WEBKIT_WEB_VIEW(tab->view);
+    tab->reload_gen++;
+    guint gen = tab->reload_gen;
+    gboolean direct = FALSE;
+    char *uri = NULL;
+    if (tab->error_uri != NULL && tab->error_uri[0] != '\0') {
         if (tab->error_retry_source) {
             g_source_remove(tab->error_retry_source);
             tab->error_retry_source = 0;
         }
-        char *uri = g_strdup(tab->error_uri);
-        webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), uri);
+        uri = g_strdup(tab->error_uri);
+        direct = TRUE;
+    } else if (tab->doc_mode != DOC_NONE && tab->doc_uri != NULL && tab->doc_uri[0]) {
+        uri = g_strdup(tab->doc_uri);
+        direct = TRUE;
+    } else {
+        const char *current = tab_url(tab);
+        if (current != NULL) uri = g_strdup(current);
+    }
+    if (!webkit_web_view_get_is_web_process_responsive(view)) {
+        reload_do_target(view, direct, uri, TRUE);
         g_free(uri);
         return;
     }
-    if (tab->doc_mode != DOC_NONE && tab->doc_uri != NULL && tab->doc_uri[0]) {
-        char *uri = g_strdup(tab->doc_uri);
-        webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), uri);
-        g_free(uri);
-    } else {
-        webkit_web_view_reload(WEBKIT_WEB_VIEW(tab->view));
-    }
+    ReloadCheck *rc = g_new0(ReloadCheck, 1);
+    rc->app = tab->app;
+    rc->view = view;
+    rc->cancellable = g_cancellable_new();
+    rc->gen = gen;
+    rc->direct = direct;
+    rc->uri = uri;
+    webkit_web_view_evaluate_javascript(view, "1", -1, NULL, NULL, rc->cancellable,
+                                        on_reload_check_finished, rc);
+    rc->timeout_id = g_timeout_add(RELOAD_CHECK_MS, on_reload_check_timeout, rc);
 }
 
 static void doc_reset(Tab *tab) {
