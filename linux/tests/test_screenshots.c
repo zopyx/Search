@@ -128,6 +128,41 @@ int main(void) {
     g_rmdir(empty_dir);
     g_free(empty_dir);
 
+    // Desktop folder selection: override wins, then Pictures/Screenshots,
+    // then Pictures, then Desktop, then ~/Desktop.
+    char *pick_home = g_dir_make_tmp("search-shots-home-XXXXXX", NULL);
+    char *pick_pics = g_build_filename(pick_home, "Pictures", NULL);
+    char *pick_shots = g_build_filename(pick_pics, "Screenshots", NULL);
+    char *pick_desk = g_build_filename(pick_home, "Desktop", NULL);
+    g_mkdir(pick_pics, 0700);
+    g_mkdir(pick_desk, 0700);
+    g_mkdir(pick_shots, 0700);
+    char *picked = screenshots_desktop_dir_from("/explicit/override", pick_pics, pick_desk, pick_home);
+    EXPECT(g_strcmp0(picked, "/explicit/override") == 0, "desktop folder override wins");
+    g_free(picked);
+    picked = screenshots_desktop_dir_from(NULL, pick_pics, pick_desk, pick_home);
+    EXPECT(g_strcmp0(picked, pick_shots) == 0, "Pictures/Screenshots preferred");
+    g_free(picked);
+    g_rmdir(pick_shots);
+    picked = screenshots_desktop_dir_from("", pick_pics, pick_desk, pick_home);
+    EXPECT(g_strcmp0(picked, pick_pics) == 0, "Pictures folder when Screenshots is missing");
+    g_free(picked);
+    g_rmdir(pick_pics);
+    picked = screenshots_desktop_dir_from(NULL, pick_pics, pick_desk, pick_home);
+    EXPECT(g_strcmp0(picked, pick_desk) == 0, "Desktop folder when Pictures is missing");
+    g_free(picked);
+    g_rmdir(pick_desk);
+    char *pick_fallback = g_build_filename(pick_home, "Desktop", NULL);
+    picked = screenshots_desktop_dir_from(NULL, pick_pics, pick_desk, pick_home);
+    EXPECT(g_strcmp0(picked, pick_fallback) == 0, "home Desktop fallback");
+    g_free(picked);
+    g_free(pick_fallback);
+    g_free(pick_shots);
+    g_free(pick_pics);
+    g_free(pick_desk);
+    g_rmdir(pick_home);
+    g_free(pick_home);
+
     // Desktop folder: the override wins.
     g_setenv("SEARCH_SCREENSHOT_DIR", dir_a, TRUE);
     char *desktop = screenshots_desktop_dir();

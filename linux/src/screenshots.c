@@ -144,20 +144,26 @@ char *screenshots_download_dir(void) {
     return g_build_filename(g_get_home_dir(), "Downloads", NULL);
 }
 
-char *screenshots_desktop_dir(void) {
-    const char *override = g_getenv("SEARCH_SCREENSHOT_DIR");
+char *screenshots_desktop_dir_from(const char *override, const char *pictures,
+                                   const char *desktop, const char *home) {
     if (override != NULL && override[0] != '\0') return g_strdup(override);
-    const char *pictures = g_get_user_special_dir(G_USER_DIRECTORY_PICTURES);
     if (pictures != NULL && pictures[0] != '\0') {
         char *shots = g_build_filename(pictures, "Screenshots", NULL);
         if (g_file_test(shots, G_FILE_TEST_IS_DIR)) return shots;
         g_free(shots);
         if (g_file_test(pictures, G_FILE_TEST_IS_DIR)) return g_strdup(pictures);
     }
-    const char *desktop = g_get_user_special_dir(G_USER_DIRECTORY_DESKTOP);
     if (desktop != NULL && desktop[0] != '\0' && g_file_test(desktop, G_FILE_TEST_IS_DIR))
         return g_strdup(desktop);
+    if (home != NULL && home[0] != '\0') return g_build_filename(home, "Desktop", NULL);
     return g_build_filename(g_get_home_dir(), "Desktop", NULL);
+}
+
+char *screenshots_desktop_dir(void) {
+    const char *override = g_getenv("SEARCH_SCREENSHOT_DIR");
+    const char *pictures = g_get_user_special_dir(G_USER_DIRECTORY_PICTURES);
+    const char *desktop = g_get_user_special_dir(G_USER_DIRECTORY_DESKTOP);
+    return screenshots_desktop_dir_from(override, pictures, desktop, g_get_home_dir());
 }
 
 GPtrArray *screenshots_list(gboolean include_desktop) {
