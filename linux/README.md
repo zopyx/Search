@@ -909,17 +909,21 @@ so the frame is rebuilt in GTK.
   off, never logged). The Mac's Touch ID/Vault fill proof has no Linux
   equivalent: fills are click-only and private tabs never offer them — see
   [`../docs/secure-input-and-at-rest.md`](../docs/secure-input-and-at-rest.md).
-- **Extensions** (Settings › Extensions, `src/extensions.c`): a lightweight
+- **Extensions** (Settings › Extensions, `src/extensions.c`, `src/main.c`): a
   Chrome-style loader built for this port, because the installed WebKitGTK
   2.54.5 was built with `ENABLE_WK_WEB_EXTENSIONS=OFF` and its public API has
   no way to attach a WebExtension to a WebView. It loads unpacked MV2/MV3
   folders and CRX2/CRX3 packages, shows requested permissions before adding,
-  persists enable/disable/reload/remove, injects content scripts (JS and CSS)
-  with `WebKitUserScript`, and provides a small `chrome.*` shim
-  (`storage.local`, `tabs.query`, `runtime.id/name/getURL/sendNativeMessage`)
-  for pages, action popups and options pages. Sidebar letter buttons open the
-  action popup/options. Limits and the exact WebKit research are under
-  "Extensions" below.
+  persists enable/disable/reload/remove, **verifies CRX RSA/ECDSA signatures
+  (nettle) before unpacking**, serves extension files from a real
+  `chrome-extension://<id>/` origin, runs background service workers/MV2
+  scripts in a hidden WebView with a ServiceWorkerGlobalScope-style shim, and
+  injects content scripts (JS and CSS) with `WebKitUserScript`. The
+  `chrome.*` shim (`data/extension-shim.js`) covers storage, tabs, windows,
+  scripting, alarms, action/browserAction, i18n, runtime messaging and
+  one-shot native messaging for pages, popups, options and the background
+  context. Sidebar buttons open the action popup/options and show badge text.
+  Limits and the exact WebKit research are under "Extensions" below.
 
 ## Extensions
 
@@ -956,8 +960,14 @@ symbols in `libwebkitgtk-6.0.so.4`, and the WebKit source in `../WebKit`:
 
 So a real WebKit WebExtension engine is not available without rebuilding
 WebKit with experimental features on (and writing a new GLib extension-host
-API on top), which is out of scope for the port; the app uses its own small
-loader instead and says so in Settings › Extensions.
+API on top), which is out of scope for the port; the app uses its own loader
+instead and says so in Settings › Extensions. What can be built on the public
+WebKitGTK 2.54.5 API is built: a custom URI scheme for the
+`chrome-extension://<id>/` origin, `WebKitUserScript` injection, a script
+message handler for `chrome.*` calls, and a hidden `WebKitWebView` for the
+background context. What remains missing is engine-level behaviour WebKitGTK
+does not expose on Linux (isolated worlds, `FetchEvent` network interception,
+`webRequest`/`declarativeNetRequest`, native extension API objects).
 
 ### What the lightweight loader supports
 
@@ -977,8 +987,11 @@ loader instead and says so in Settings › Extensions.
   `__MSG_<key>__` strings in name, short_name, description and action title are
   resolved from `_locales/<default_locale>/messages.json` (falling back to
   `en`; `$$` becomes a literal `$`); the raw manifest is kept for
-  `chrome.runtime.getManifest()`. Unsafe paths (`..`, absolute paths,
-  backslashes) and invalid match patterns are rejected.
+  `chrome.runtime.getManifest()` and the message table is exposed to
+  `chrome.i18n.getMessage()` (with `$1`…`$9` substitutions and `@@extension_id`
+  / `@@ui_locale`). `background.type: "module"` is parsed; `background.scripts`
+  keep their manifest order. Unsafe paths (`..`, absolute paths, backslashes)
+  and invalid match patterns are rejected.
 - **Content scripts**: injected through `WebKitUserScript` on every tab and
   new page load, with allow lists built from Chrome match patterns
   (`<all_urls>` → `*://*/*` + `file:///*`); `document_start`/`document_end`
@@ -993,39 +1006,74 @@ loader instead and says so in Settings › Extensions.
   user-style sheets are cleared by the hide-rule path on each navigation).
   Extension IDs follow Chrome's unpacked rule (SHA-256 of the canonical folder
   path, first 16 bytes, a–p); CRX installs use the key-derived crx_id.
-- **`chrome.*` shim** (built in `extensions.c`, injected before content scripts
-  and into popup/options pages): `chrome.runtime.id/name/getManifest/getURL`,
-  `getManifest()` returns the extension's real parsed manifest with the
-  localized name, `storage.local.get/set/remove/clear` (persistent per
-  extension, promise or callback), a no-op `storage.onChanged`, `tabs.query`
-  ({active, url}; this window's tabs, URL pattern supported),
-  `sendNativeMessage(host, message, callback)` and a minimal
-  `runtime.sendMessage` local event (no cross-context messaging).
-  `storage.get` accepts null (all), a string, an array, or a defaults object.
-  Requests go over the `searchext` WebKit script message handler; the native
-  side replies by evaluating the shared `window.__searchExtReply` dispatcher.
-  Pending requests live in one `window.__searchExtRegistry` table keyed by
-  `<extension-id>:<seq>`, so replies from the host cannot resolve another
-  extension's request; extension pages (`extensions_open_page`) still get the
-  shim as `window.chrome`.
+- **`chrome-extension://<id>/` origin** (`on_chrome_extension_scheme`,
+  `main.c`): a registered WebKit custom URI scheme serves files from each
+  enabled extension's folder, marked secure/local/CORS-enabled so
+  `chrome.runtime.getURL()` returns real extension URLs that https pages can
+  load and fetch (relative scripts, web-accessible resources, `importScripts`).
+  Requests are restricted to the extension's own folder (canonicalised path
+  containment check) and never also consult another extension's folder.
+- **Background context** (`ext_worker_start`, `extensions_background_html`,
+  `extensions_service_worker_shim_js`): every enabled extension with
+  `background.service_worker` (MV3) or `background.scripts` (MV2) gets a
+  hidden `WebKitWebView` loaded from a generated HTML bootstrap on
+  `chrome-extension://<id>/`. The service-worker script (module scripts via
+  `type="module"`, MV2 scripts in order) runs with a `chrome` global plus a
+  `ServiceWorkerGlobalScope`-style shim: `self.addEventListener` for `install`,
+  `activate`, `message`, `fetch`, `alarm`, `notificationclick`, `periodicsync`,
+  `sync`, `push`; `event.waitUntil` and async listeners for `install`/
+  `activate`; `self.registration` (`scope`, `active`, `update`, `unregister`,
+  `showNotification`, `getNotifications`), `self.clients` (`matchAll` backed by
+  the port's tabs, `openWindow`, `claim`, `get`), `skipWaiting()`,
+  `importScripts()` and `ServiceWorkerGlobalScope`. On load the worker gets
+  `install` → `activate` → `chrome.runtime.onInstalled` / `onStartup`;
+  install/update detection persists in
+  `~/.local/share/search-linux/extension-state.ini`.
+- **`chrome.*` shim** (`data/extension-shim.js`, injected before content
+  scripts and into popup/options/background pages):
+  `runtime.id/name/getManifest/getURL/getPlatformInfo/sendNativeMessage/
+  sendMessage/onMessage/onInstalled/onStartup/openOptionsPage` (promise or
+  callback); `storage.local/sync/session` (`get/set/remove/clear/
+  getBytesInUse`), persistent per extension, with `storage.onChanged`
+  dispatched only to the matching extension; `tabs`
+  `query/get/create/update/remove/sendMessage` plus
+  `onUpdated/onRemoved/onActivated/onCreated`; `windows`
+  `getAll/getCurrent/getLastFocused`; `scripting`
+  `executeScript/insertCSS/removeCSS` (file or `func`/`args`, target tab,
+  results formatted as `[{frameId, result}]`); `alarms`
+  `create/get/getAll/clear/clearAll/onAlarm`; `i18n.getMessage/
+  getUILanguage/getAcceptLanguages`; `action`/`browserAction`
+  `setBadgeText/getBadgeText/setBadgeBackgroundColor/setTitle/getTitle/setIcon/
+  setPopup/onClicked`. `storage.get` accepts null (all), a string, an array,
+  or a defaults object. Requests go over the `searchext` WebKit script
+  message handler; the native side replies by evaluating the shared
+  `window.__searchExtReply` dispatcher. Pending requests live in one
+  `window.__searchExtRegistry` table keyed by `<extension-id>:<seq>`, so
+  replies from the host cannot resolve another extension's request; extension
+  pages (`extensions_open_page`) still get the shim as `window.chrome`.
+  `runtime.sendMessage`/`tabs.sendMessage`/`onMessage` are wired across the
+  port's content scripts, extension pages and background worker(s)
+  (async `sendResponse` with `return true` and promise returns supported).
 - **Popup/Options**: `action.default_popup` / `options_page` open in a
-  420×520 window loading the extension file (`file://`, with file access from
-  files enabled so relative scripts load) with the shim injected; the
-  sidebar shows a letter button per enabled extension that opens the popup
-  or options page.
+  420×520 window loading the extension page from `chrome-extension://<id>/`
+  with the shim injected; the sidebar shows a letter button per enabled
+  extension that opens the popup or options page and carries the
+  `action.setBadgeText` badge.
 - **CRX2/CRX3** (`crx_unwrap`, `extensions.c`): checks the `Cr24` magic,
   version, header lengths and protobuf header; for CRX3 parses
   `sha256_with_rsa`/`sha256_with_ecdsa` proofs and `signed_header_data.crx_id`,
-  requires at least one signature proof and that some proof's public key
-  hashes (SHA-256, first 16 bytes) to the signed crx_id; computes the payload
-  SHA-256 and extracts the ZIP payload through the existing safe archive
-  extractor into `~/.local/share/search-linux/extensions/` (keyed by the crx
-  id plus a timestamp). CRX2
-  derives the id from the public key. The install dialog states the payload
-  SHA-256 and that the RSA/ECDSA signature is **not cryptographically
-  verified** (no crypto library is linked into the port): a tampered payload
-  that keeps a valid key-id pair cannot be detected, so CRX packages are
-  treated as untrusted.
+  requires at least one signature proof, that a proof's public key hashes
+  (SHA-256, first 16 bytes) to the signed crx_id, and **cryptographically
+  verifies every proof** with nettle: RSA PKCS#1 v1.5 SHA-256 or ECDSA P-256
+  (secp256r1) SHA-256 over `"CRX3 SignedData\0"` || le32(len) ||
+  `signed_header_data` || ZIP payload. CRX2 derives the id from the public
+  key and verifies its RSA PKCS#1 v1.5 signature over the ZIP payload (SHA-256,
+  falling back to SHA-1 for legacy packages). A package whose signature,
+  key-id match or header fails is rejected before anything is unpacked; the
+  install dialog shows the signature algorithm and payload SHA-256. The ZIP
+  payload is extracted through the existing safe archive extractor into
+  `~/.local/share/search-linux/extensions/` (keyed by the crx id plus a
+  timestamp). No CRX creation/packing.
 - **Native messaging**: `sendNativeMessage` reads
   `<profile config>/NativeMessagingHosts/<host>.json`, requires the host name
   to match (safe `[A-Za-z0-9._-]` name), `type: "stdio"`, an absolute host
@@ -1035,40 +1083,46 @@ loader instead and says so in Settings › Extensions.
 
 ### What is not supported (honest limits)
 
-- No real WebKit WebExtension engine (see above): no background service
-  worker/page, no persistent background, no `chrome-extension://` extension
-  origin, no web accessible resources, no extension CSP/update/Chrome Web
-  Store downloads or recovery.
-- Most `chrome.*` APIs are absent: `webRequest`/declarativeNetRequest,
-  bookmarks, history, downloads, notifications, cookies, tabs create/update/
-  remove, windows, sessions, commands/shortcuts, context menus, side panel,
-  offscreen, fonts, speech, OAuth, `declarativeContent`, `userScripts`.
+- No real WebKit WebExtension engine (see above). The background context is a
+  hidden WebView running the extension's script with a ServiceWorkerGlobalScope
+  shim, not a browser-scheduled Service Worker: there is no engine-managed
+  worker start/stop/wake lifecycle or persistence, `fetch`/`FetchEvent`
+  handlers never intercept network requests, and there is no
+  `chrome.extension`/`WebExtension` engine validation. Timers/alarms live in
+  the hidden WebView and stop when the app exits; alarms are not persisted
+  across restarts. `webRequest`/`declarativeNetRequest` rules are never
+  evaluated. No extension CSP/update checks, no Chrome Web Store client,
+  downloads or recovery.
+- Most other `chrome.*` APIs are absent: bookmarks, history, downloads,
+  notifications, cookies, sessions, commands/shortcuts, context menus, side
+  panel, offscreen, fonts, speech, OAuth/identity, `declarativeContent`,
+  `userScripts`, `tabGroups`, `idle`, `contextMenus`, long-lived ports
+  (`runtime.connect`/`connectNative` throw "not supported by this loader").
   (`chrome.sidePanel` extension pages are not supported; the website side
   panel under View › Side Panel is a separate feature and does run extension
-  content scripts in its page.)
-  Unknown methods return a clear "not supported by this loader" rejection.
+  content scripts in its page.) Unknown methods return a clear "not supported
+  by this loader" rejection.
 - Content scripts still run in the page's JavaScript world (WebKitGTK has no
   public per-extension isolated worlds): each script is wrapped with its own
   local `chrome` object so extensions cannot read each other's id/storage, but
   page scripts can still see DOM globals and the shim is not a security
   boundary; permissions shown in the prompt are informational beyond
   match-pattern injection (no per-API permission enforcement).
-- No `chrome-extension://` origin means `chrome.runtime.getURL()` yields a
-  `file://` URL that the web process refuses to load from https pages (logged
-  as "Not allowed to load local resource" / cross-origin fetch failures), so
-  web-accessible resources (7TV `site.js`/styles/emoji, BTTV's own bundle
-  detection, Purple assets) cannot be fetched; `world: "MAIN"` bundles still
-  run inline. Background service workers and declarativeNetRequest rules are
-  not executed either.
+- `chrome-extension://` resources are served to any page that knows the URL:
+  `web_accessible_resources` gating and the MV3 extension CSP minimum are not
+  enforced, and responses carry `Access-Control-Allow-Origin: *`. Extensions
+  are still trusted local code; only install packages whose signer you trust.
 - Content scripts are attached at injection time and apply on the next
   navigation/reload (reload open tabs after loading/enabling an extension).
-  There is no dynamic `chrome.scripting` injection. CSS/JS content scripts
-  also run in private tabs.
-- `run_at: document_idle` is approximated as document end; CSS is injected via
-  script; `all_frames` only controls top/all frame injection; content scripts
-  do not rerun inside same-document navigations.
-- CRX signature verification is not implemented, only container/SHA-256/key-id
-  checks (see above). No CRX creation/packing.
+  `chrome.scripting.executeScript`/`insertCSS` work on tabs that are already
+  open, run in the page's JavaScript world and target the top frame only.
+  CSS/JS content scripts also run in private tabs.
+- `run_at: document_idle` is approximated as document end; content-script CSS
+  is injected via script; `all_frames` only controls top/all frame injection;
+  content scripts do not rerun inside same-document navigations. MV3
+  `background.type: "module"` is supported, `import` of extension files works
+  through the `chrome-extension://` origin, but there is no bundler/CSP
+  validation.
 - Native messaging has no `connectNative` long-lived port, no host-initiated
   messages, no background listener, and the host path manifest lives in the
   profile config dir rather than the system Chrome path.
@@ -1076,12 +1130,21 @@ loader instead and says so in Settings › Extensions.
 ### Tests
 
 `tests/test_extensions.c` covers JSON/manifest parsing (valid MV3 and MV2,
-invalid JSON/versions/names/paths/patterns), permission summaries, match
-patterns, allow lists, shim/content-script assembly, path-based ids, storage
-persistence/isolation, registry add/enable/reload/remove persistence, synthetic
-CRX3/CRX2 unwrapping with SHA-256/key-id checks and malformed/mismatched
-headers, native-messaging framing, host manifest validation and a round trip
-against `/bin/cat`.
+invalid JSON/versions/names/paths/patterns, `background.type: "module"`, MV2
+`background.scripts` order), permission summaries, match patterns, allow
+lists, shim/content-script assembly, background HTML and worker-shim
+generation, path-based ids, storage persistence/isolation, registry
+add/enable/reload/remove persistence, **real CRX3 RSA-SHA256 and ECDSA P-256
+and CRX2 RSA-SHA256/RSA-SHA1 signature verification** with generated keys
+(including tampered payloads, wrong-key proofs and corrupted signed
+`crx_id`), native-messaging framing, host manifest validation and a round
+trip against `/bin/cat`. `tests/test_extensions_js.js` executes the real
+generated shim in a Node VM for content scripts, extension pages and the
+worker: per-extension `id`/`getURL`/`getManifest`, `storage.onChanged`
+isolation, `runtime.onMessage` sync/async replies, `i18n.getMessage`
+substitutions, `runtime.getPlatformInfo`, `runtime.sendMessage` envelopes,
+alarms scheduling/firing/clearing, and worker `install`/`activate`/
+`onInstalled`/`onStartup`/`action.setBadgeText`/message/alarm dispatch.
 
 `tests/ui_extensions_xvfb.sh` runs under `Xvfb :59`
 (`SEARCH_EXT_UI_DISPLAY` overrides) with a minimal local unpacked MV3 test
@@ -2044,29 +2107,31 @@ Previews installed, Twitch pages slow down and the tab/browser crashes.
   Now: each isolated-world content script is a per-extension wrapper with its
   own local `chrome` object (the shim is not installed as `window.chrome`
   globally, so page/MAIN scripts see no leaked id); `runtime.getManifest()`
-  returns the real manifest with its localized name; `storage.onChanged` is a
-  no-op stub; `__MSG_*` names/descriptions/action titles are resolved from
+  returns the real manifest with its localized name; `storage.onChanged`
+  dispatches to the extension's own listeners; `__MSG_*` names/descriptions/action titles are resolved from
   `_locales`; `world: "MAIN"` (BetterTTV, Purple) runs unwrapped in the page
   world; host replies for several extensions route through one
   `window.__searchExtRegistry` keyed by `<extension-id>:<seq>` so they cannot
   resolve the wrong extension's pending request.
-- **Remaining platform limit.** The lightweight loader has no
-  `chrome-extension://` origin (WebKitGTK 2.54.5 is built without
-  `ENABLE_WK_WEB_EXTENSIONS`; see "Extensions"), so `chrome.runtime.getURL()`
-  produces `file://` URLs which the web process blocks on https pages
-  ("Not allowed to load local resource: …/7tv/site.js",
-  ".../7tv/assets/…", fetch failures). Features that depend on web-accessible
-  resources, background service workers or declarativeNetRequest rules
-  therefore do not fully work, and BTTV's own bundle detection logs failed
-  fetches for its known store ids; these are graceful in the loader, not
-  crashes. Twitch's remaining console errors in the run are its own
-  unauthenticated GraphQL/permission-policy messages.
+- **Remaining platform limits.** The loader is still not a real WebKit
+  extension engine (WebKitGTK 2.54.5 is built without
+  `ENABLE_WK_WEB_EXTENSIONS`; see "Extensions"). `chrome.runtime.getURL()`
+  now returns real `chrome-extension://<id>/` URLs served by the port's own
+  URI scheme, so web-accessible resources (7TV `site.js`/styles/emoji, BTTV's
+  own bundle detection, Purple assets) can be fetched; `world: "MAIN"` bundles
+  still run inline. Background service workers run as a hidden WebView with a
+  `ServiceWorkerGlobalScope` shim (not a network-intercepting Service Worker),
+  and `webRequest`/`declarativeNetRequest` rules are still not executed; these
+  are graceful in the loader, not crashes. Twitch's remaining console errors
+  in the run are its own unauthenticated GraphQL/permission-policy messages.
 - **Tests.** `tests/test_extensions.c` covers localized manifests, `world`
-  parsing/rejection and wrapper/MAIN emission; `tests/test_extensions_js.js`
-  (run by `make test`) executes the real generated sources in a Node VM with
-  two extensions on one page and asserts per-extension `id`/`getURL`/
-  `getManifest`, `storage.onChanged`, unwrapped MAIN scripts, no page
-  `window.chrome` pollution, and non-colliding namespaced reply routing.
+  parsing/rejection, wrapper/MAIN emission, background HTML/worker shim,
+  verified CRX2/CRX3 signatures (tampered packages rejected);
+  `tests/test_extensions_js.js` (run by `make test`) executes the real
+  generated sources in a Node VM with two extensions on one page and asserts
+  per-extension `id`/`getURL`/`getManifest`, `storage.onChanged`, unwrapped
+  MAIN scripts, no page `window.chrome` pollution, non-colliding namespaced
+  reply routing, runtime message replies and worker lifecycle/alarms.
 
 ## Reach Servers on This Computer (issue #28)
 

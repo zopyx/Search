@@ -7,9 +7,10 @@
 // small loader of its own: manifest.json parsing, an installed-extension
 // registry, Chrome match patterns, content-script assembly (injected by the
 // UI through WebKitUserScript), a chrome.* shim backed by native message
-// handlers, persistent storage, CRX2/CRX3 container parsing (SHA-256 and
-// key-id checks; RSA/ECDSA signature verification is NOT implemented), and
-// one-shot native messaging.
+// handlers (data/extension-shim.js), a ServiceWorkerGlobalScope-style
+// background context, persistent storage, CRX2/CRX3 container parsing with
+// cryptographic RSA/ECDSA signature verification (nettle) and one-shot native
+// messaging.
 //
 // Plain GLib/GIO, no GTK or WebKit, so everything except the tiny DOM/UI
 // glue is unit tested headless.
@@ -42,8 +43,10 @@ typedef struct {
     char *popup;                 // relative path or NULL
     char *options_page;          // relative path or NULL
     char *action_title;          // default_title or NULL
-    char *background_worker;     // service_worker path or NULL (not run)
-    GPtrArray *background_scripts; // char* (not run)
+    char *background_worker;     // service_worker path or NULL
+    GPtrArray *background_scripts; // char* (MV2 background.scripts)
+    gboolean background_module;  // background.type == "module"
+    GHashTable *messages;        // lowercase i18n key -> message (owned)
     char *manifest_json;         // raw manifest.json text (for runtime.getManifest)
     gboolean from_crx;
     char *crx_note;              // explanation shown in the UI for CRX installs
@@ -89,6 +92,22 @@ char *extension_content_script_source(const Extension *extension, const ExtConte
 // JS expression evaluating to the extension's chrome.* shim object (it also
 // installs window.chrome when no shim is there yet).
 char *extensions_chrome_shim_js(const Extension *extension);
+// Same, without installing a global: the returned expression evaluates to the
+// chrome.* shim object (used for chrome.scripting.executeScript isolated-like
+// injection).
+char *extensions_content_shim_js(const Extension *extension);
+// Same, plus the ServiceWorkerGlobalScope shim (self.addEventListener for
+// install/activate/message/fetch/alarm, registration, clients, skipWaiting,
+// importScripts) used by the hidden background WebView.
+char *extensions_service_worker_shim_js(const Extension *extension);
+// HTML bootstrap for the background context: loads background.service_worker
+// (or the MV2 background.scripts, in order) from chrome-extension://<id>/.
+// NULL when the extension has no background.
+char *extensions_background_html(const Extension *extension);
+// Read a file inside the extension folder (same path rules as content_script
+// assembly). Used for chrome.scripting.executeScript/insertCSS.
+gboolean extension_read_file(const Extension *extension, const char *rel_path, char **out,
+                             GError **error);
 
 // Persistent chrome.storage.local backing store (keyfile with hex-encoded keys
 // and base64 JSON values, one group per extension id).
@@ -118,15 +137,20 @@ gboolean extensions_store_set_enabled(ExtensionsStore *store, const char *id, gb
 gboolean extensions_store_reload(ExtensionsStore *store, const char *id, GError **error);
 gboolean extensions_store_save(ExtensionsStore *store, GError **error);
 
-// CRX2/CRX3 container parsing. Writes the ZIP payload to zip_out_path and
-// reports the payload SHA-256, the key-derived crx id and whether a proof's
-// public key hashes to that id. Cryptographic signature verification is not
-// implemented; info->signature_verified is always FALSE.
+// CRX2/CRX3 container parsing and signature verification. Writes the ZIP
+// payload to zip_out_path and reports the payload SHA-256, the key-derived
+// crx id and whether a proof's public key hashes to that id. CRX3 proofs are
+// verified cryptographically (RSA PKCS#1 v1.5 SHA-256 or ECDSA P-256 SHA-256
+// over "CRX3 SignedData\0" || le32(len) || signed_header_data || zip); CRX2
+// (legacy) is verified with RSA PKCS#1 v1.5 over the ZIP payload (SHA-256,
+// falling back to SHA-1 for old packages). crx_unwrap rejects a package whose
+// signature does not verify.
 typedef struct {
     guint32 version;
     guint proof_count;
     gboolean key_matches_id;
     gboolean signature_verified;
+    char *signature_algorithm; // "sha256_with_rsa", "sha256_with_ecdsa", "rsa_sha256", "rsa_sha1"
     char *crx_id;
     char *payload_sha256;
 } CrxInfo;

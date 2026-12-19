@@ -81,6 +81,8 @@
 #define AI_WORLD "search-ai"
 
 typedef struct App App;
+typedef struct ExtView ExtView;
+typedef struct ExtPending ExtPending;
 typedef struct Space Space;
 typedef struct AiChat AiChat;
 typedef struct Peek Peek;
@@ -211,6 +213,7 @@ typedef struct {
     char *doc_uri;         // source URI (base URL for the document page)
     guint doc_gen;         // bumps to discard an older remote Markdown fetch
     gboolean doc_internal_load; // loading our own generated HTML page
+    guint ext_tab_id; // stable chrome.tabs id for extensions
 } Tab;
 
 // One entry of a "Peek at a link" stack: a live WebKitWebView in a panel
@@ -458,6 +461,15 @@ struct App {
     gpointer settings_ui; // SettingsUi, NULL while the dialog is closed
     ExtensionsStore *extensions;
     ExtensionStorage *extension_storage;
+    GPtrArray *ext_workers;         // ExtView* hidden background contexts
+    GPtrArray *ext_pages;           // ExtView* open popup/options windows
+    GPtrArray *ext_pending;         // ExtPending* cross-context messages / scripting
+    GHashTable *ext_session_storage; // "extid\x1fkey" -> JSON value
+    GHashTable *ext_badges;         // ext id -> badge text
+    GHashTable *ext_badge_colors;   // ext id -> CSS colour string
+    GHashTable *ext_titles;         // ext id -> action title override
+    guint next_ext_tab_id;
+    guint next_ext_token;
     GtkWidget *extensions_bar;      // sidebar row of extension action buttons
     GtkWidget *extensions_page_box; // Settings › Extensions content (weak)
     GtkWidget *appearance_bg_dropdown;
@@ -851,6 +863,20 @@ static void apply_extensions_all(App *app);
 static void extensions_refresh_sidebar(App *app);
 static void extensions_page_refresh(App *app);
 static void on_ext_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data);
+static void ext_send_reply(WebKitWebView *view, const char *id, gboolean ok, const char *payload);
+static void extensions_sync_workers(App *app);
+static void extensions_stop_extension(App *app, const char *ext_id);
+static void ext_pending_drop_view(App *app, WebKitWebView *view);
+static void ext_scheme_ensure_registered(void);
+static void ext_scheme_rebuild(App *app);
+static void ext_broadcast_event(App *app, const char *event_name, const char *args_json);
+static char *ext_tab_json(App *app, Tab *tab);
+static void extensions_open_page(App *app, Extension *ext, const char *rel_page, const char *title);
+static void extensions_free_host(App *app);
+static char *ext_jsc_string_prop(JSCValue *obj, const char *name);
+static gboolean ext_jsc_bool_prop(JSCValue *obj, const char *name, gboolean fallback);
+static JSCValue *ext_jsc_prop(JSCValue *obj, const char *name);
+static void ext_append_object_member(GString *out, gboolean *first, const char *key, const char *json);
 static void open_hidden_dialog(App *app);
 static const char *site_permission_title(SitePermission permission);
 static const char *site_decision_title(SiteDecision decision);
@@ -1378,6 +1404,11 @@ static void activate_tab(App *app, Tab *tab) {
     // paused) and restore the new tab's stack, if it has one.
     link_peek_sync_visibility(app);
     secure_input_sync(app);
+    if (app->ext_workers != NULL || app->ext_pages != NULL) {
+        char *ext_args = g_strdup_printf("[{\"tabId\":%u,\"windowId\":1}]", tab->ext_tab_id);
+        ext_broadcast_event(app, "tabs.onActivated", ext_args);
+        g_free(ext_args);
+    }
 
     if (waking) {
         hide_entry(app);
@@ -1546,6 +1577,19 @@ static void on_view_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpo
             }
         }
     }
+    if ((event == WEBKIT_LOAD_STARTED || event == WEBKIT_LOAD_FINISHED) && app->ext_workers != NULL) {
+        const char *status = event == WEBKIT_LOAD_STARTED ? "loading" : "complete";
+        const char *page_url = webkit_web_view_get_uri(view);
+        if (page_url == NULL) page_url = "";
+        char *ext_tab = ext_tab_json(app, tab);
+        char *qpage_url = extensions_json_quote(page_url);
+        char *ext_args = g_strdup_printf("[%u,{\"url\":%s,\"status\":\"%s\"},%s]", tab->ext_tab_id,
+                                         qpage_url, status, ext_tab);
+        ext_broadcast_event(app, "tabs.onUpdated", ext_args);
+        g_free(ext_args);
+        g_free(qpage_url);
+        g_free(ext_tab);
+    }
     if (tab->restore_urls != NULL) {
         // Waking a sleeping tab replays its back/forward history; the URL
         // queue drives the loads, so skip the usual start/finish bookkeeping.
@@ -1697,6 +1741,7 @@ static void close_tab(App *app, Tab *tab) {
     guint index = 0;
     Space *space = tab->space;
     if (!g_ptr_array_find(space->tabs, tab, &index)) return;
+    guint ext_tab_id = tab->ext_tab_id;
     if (app->editing_tab == tab) cancel_tab_edit(app);
     ai_forget_tab(app, tab);
     // Closing the originating tab destroys its whole peek stack.
@@ -1719,6 +1764,7 @@ static void close_tab(App *app, Tab *tab) {
         WebKitWebInspector *inspector = tab_inspector(tab);
         if (inspector != NULL) g_signal_handlers_disconnect_by_data(inspector, tab);
         g_signal_handlers_disconnect_by_data(view, tab);
+        ext_pending_drop_view(app, WEBKIT_WEB_VIEW(view));
     }
     g_signal_handlers_disconnect_by_data(row, tab);
     g_signal_handlers_disconnect_by_data(tab->title, tab);
@@ -1726,6 +1772,11 @@ static void close_tab(App *app, Tab *tab) {
     if (app->active == tab) app->active = NULL;
     if (space->active == tab) space->active = NULL;
     g_ptr_array_remove(space->tabs, tab);
+    if (app->ext_workers != NULL) {
+        char *ext_args = g_strdup_printf("[%u,{\"windowId\":1}]", ext_tab_id);
+        ext_broadcast_event(app, "tabs.onRemoved", ext_args);
+        g_free(ext_args);
+    }
     rebuild_media_panel(app);
     if (view != NULL) {
         GtkWidget *view_parent = gtk_widget_get_parent(view);
@@ -3400,6 +3451,7 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
 
     Tab *tab = g_new0(Tab, 1);
     tab->app = app;
+    tab->ext_tab_id = ++app->next_ext_tab_id;
     tab->space = space;
     tab->zoom = 1.0;
     tab->touched = g_get_monotonic_time();
@@ -3544,6 +3596,13 @@ static Tab *app_open_tab_ex(App *app, Space *space, const char *uri, gboolean la
         activate_tab(app, tab);
     } else if (!app->restoring) {
         schedule_save(app);
+    }
+    if (app->ext_workers != NULL) {
+        char *ext_tab = ext_tab_json(app, tab);
+        char *ext_args = g_strdup_printf("[%s]", ext_tab);
+        ext_broadcast_event(app, "tabs.onCreated", ext_args);
+        g_free(ext_args);
+        g_free(ext_tab);
     }
     return tab;
 }
@@ -15700,6 +15759,8 @@ static void extensions_after_change(App *app) {
 
 static void apply_extensions_all(App *app) {
     if (app == NULL || app->spaces == NULL) return;
+    ext_scheme_rebuild(app);
+    extensions_sync_workers(app);
     for (guint i = 0; i < app->spaces->len; i++) {
         Space *space = g_ptr_array_index(app->spaces, i);
         for (guint j = 0; j < space->tabs->len; j++) {
@@ -15742,14 +15803,31 @@ static void extensions_refresh_sidebar(App *app) {
         } else {
             g_strlcpy(buf, "?", sizeof buf);
         }
-        GtkWidget *button = gtk_button_new_with_label(buf[0] ? buf : "?");
+        GtkWidget *button = gtk_button_new();
+        GtkWidget *content = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 1);
+        GtkWidget *letter_label = gtk_label_new(buf[0] ? buf : "?");
+        gtk_box_append(GTK_BOX(content), letter_label);
+        const char *badge = g_hash_table_lookup(app->ext_badges, ext->id);
+        if (badge != NULL && badge[0] != '\0') {
+            GtkWidget *badge_label = gtk_label_new(badge);
+            gtk_widget_add_css_class(badge_label, "extension-badge");
+            gtk_box_append(GTK_BOX(content), badge_label);
+        }
+        gtk_button_set_child(GTK_BUTTON(button), content);
         gtk_widget_add_css_class(button, "extension-button");
         gtk_widget_set_focusable(button, FALSE);
         gtk_widget_set_halign(button, GTK_ALIGN_START);
-        char *tip = g_strdup_printf("%s %s%s%s", ext->name, ext->version,
-            ext->popup != NULL ? " — click for popup" :
-            (ext->options_page != NULL ? " — click for options" : " — settings"),
-            ext->enabled ? "" : " (disabled)");
+        const char *title_override = g_hash_table_lookup(app->ext_titles, ext->id);
+        char *tip;
+        if (title_override != NULL && title_override[0] != '\0') {
+            tip = g_strdup_printf("%s — %s %s%s", title_override, ext->name, ext->version,
+                                  ext->enabled ? "" : " (disabled)");
+        } else {
+            tip = g_strdup_printf("%s %s%s%s", ext->name, ext->version,
+                ext->popup != NULL ? " — click for popup" :
+                (ext->options_page != NULL ? " — click for options" : " — settings"),
+                ext->enabled ? "" : " (disabled)");
+        }
         gtk_widget_set_tooltip_text(button, tip);
         g_free(tip);
         g_object_set_data_full(G_OBJECT(button), "ext-id", g_strdup(ext->id), g_free);
@@ -15758,6 +15836,897 @@ static void extensions_refresh_sidebar(App *app) {
         shown++;
     }
     gtk_widget_set_visible(app->extensions_bar, shown > 0);
+}
+
+// ── extension host: chrome-extension:// origin, background contexts, messaging ──
+
+struct ExtView {
+    App *app;
+    char *ext_id;
+    GtkWidget *view;   // WebKitWebView
+    GtkWidget *window; // NULL for hidden workers
+    gboolean is_worker;
+    gboolean loaded;
+    char *page_path;   // popup/options path (sender URL), NULL for workers
+};
+
+struct ExtPending {
+    App *app;
+    char *token;
+    GtkWidget *requester;
+    GtkWidget *target;
+    char *reply_id;
+    guint timeout_id;
+    int kind; // 0: runtime/tabs message envelope, 1: scripting.executeScript result
+};
+
+static GHashTable *ext_scheme_roots = NULL; // extension id -> canonical folder
+static gboolean ext_scheme_registered = FALSE;
+
+static void ext_pending_free(gpointer data) {
+    ExtPending *p = data;
+    if (p == NULL) return;
+    if (p->timeout_id != 0) {
+        g_source_remove(p->timeout_id);
+        p->timeout_id = 0;
+    }
+    g_free(p->token);
+    g_free(p->reply_id);
+    g_free(p);
+}
+
+static gboolean ext_pending_timeout(gpointer data) {
+    ExtPending *p = data;
+    App *app = p->app;
+    p->timeout_id = 0;
+    if (app != NULL && p->requester != NULL && p->reply_id != NULL) {
+        const char *message = p->kind == 1 ? "extension script timed out"
+                                           : "The message port closed before a response was received.";
+        ext_send_reply(WEBKIT_WEB_VIEW(p->requester), p->reply_id, FALSE, message);
+    }
+    if (app != NULL && app->ext_pending != NULL) g_ptr_array_remove(app->ext_pending, p);
+    return G_SOURCE_REMOVE;
+}
+
+static ExtPending *ext_pending_add(App *app, WebKitWebView *requester, WebKitWebView *target,
+                                   const char *reply_id, int kind) {
+    ExtPending *p = g_new0(ExtPending, 1);
+    p->app = app;
+    p->token = g_strdup_printf("t%u", ++app->next_ext_token);
+    p->requester = GTK_WIDGET(requester);
+    p->target = GTK_WIDGET(target);
+    p->reply_id = g_strdup(reply_id);
+    p->kind = kind;
+    p->timeout_id = g_timeout_add_seconds(30, ext_pending_timeout, p);
+    g_ptr_array_add(app->ext_pending, p);
+    return p;
+}
+
+static void ext_pending_drop_view(App *app, WebKitWebView *view) {
+    if (app == NULL || app->ext_pending == NULL || view == NULL) return;
+    GtkWidget *widget = GTK_WIDGET(view);
+    for (guint i = app->ext_pending->len; i > 0; i--) {
+        ExtPending *p = g_ptr_array_index(app->ext_pending, i - 1);
+        if (p->requester == widget) {
+            g_ptr_array_remove_index(app->ext_pending, i - 1);
+        } else if (p->target == widget) {
+            if (p->requester != NULL && p->reply_id != NULL)
+                ext_send_reply(WEBKIT_WEB_VIEW(p->requester), p->reply_id, FALSE,
+                               "Receiving end does not exist.");
+            g_ptr_array_remove_index(app->ext_pending, i - 1);
+        }
+    }
+}
+
+static void ext_eval_js_on_view(WebKitWebView *view, const char *js) {
+    if (view == NULL || js == NULL) return;
+    webkit_web_view_evaluate_javascript(view, js, -1, NULL, NULL, NULL, NULL, NULL);
+}
+
+static void ext_view_free(gpointer data) {
+    ExtView *ev = data;
+    if (ev == NULL) return;
+    if (ev->app != NULL && ev->view != NULL)
+        ext_pending_drop_view(ev->app, WEBKIT_WEB_VIEW(ev->view));
+    if (ev->view != NULL) g_object_unref(ev->view);
+    g_free(ev->ext_id);
+    g_free(ev->page_path);
+    g_free(ev);
+}
+
+static void ext_page_view_free(gpointer data) {
+    ExtView *ev = data;
+    if (ev == NULL) return;
+    g_free(ev->ext_id);
+    g_free(ev->page_path);
+    g_free(ev);
+}
+
+static char *ext_mime_for_path(const char *path) {
+    const char *dot = path != NULL ? strrchr(path, '.') : NULL;
+    if (dot != NULL) {
+        const char *ext = dot + 1;
+        if (g_ascii_strcasecmp(ext, "js") == 0 || g_ascii_strcasecmp(ext, "mjs") == 0)
+            return g_strdup("text/javascript");
+        if (g_ascii_strcasecmp(ext, "css") == 0) return g_strdup("text/css");
+        if (g_ascii_strcasecmp(ext, "html") == 0 || g_ascii_strcasecmp(ext, "htm") == 0)
+            return g_strdup("text/html");
+        if (g_ascii_strcasecmp(ext, "json") == 0 || g_ascii_strcasecmp(ext, "map") == 0)
+            return g_strdup("application/json");
+        if (g_ascii_strcasecmp(ext, "svg") == 0) return g_strdup("image/svg+xml");
+        if (g_ascii_strcasecmp(ext, "png") == 0) return g_strdup("image/png");
+        if (g_ascii_strcasecmp(ext, "jpg") == 0 || g_ascii_strcasecmp(ext, "jpeg") == 0)
+            return g_strdup("image/jpeg");
+        if (g_ascii_strcasecmp(ext, "gif") == 0) return g_strdup("image/gif");
+        if (g_ascii_strcasecmp(ext, "webp") == 0) return g_strdup("image/webp");
+        if (g_ascii_strcasecmp(ext, "woff2") == 0) return g_strdup("font/woff2");
+        if (g_ascii_strcasecmp(ext, "woff") == 0) return g_strdup("font/woff");
+        if (g_ascii_strcasecmp(ext, "ttf") == 0) return g_strdup("font/ttf");
+        if (g_ascii_strcasecmp(ext, "txt") == 0) return g_strdup("text/plain");
+    }
+    gboolean uncertain = FALSE;
+    char *content_type = g_content_type_guess(path, NULL, 0, &uncertain);
+    char *mime = content_type != NULL ? g_content_type_get_mime_type(content_type) : NULL;
+    g_free(content_type);
+    if (mime == NULL) mime = g_strdup("application/octet-stream");
+    return mime;
+}
+
+static void ext_scheme_finish_error(WebKitURISchemeRequest *request, GIOErrorEnum code,
+                                    const char *message) {
+    GError *error = g_error_new_literal(G_IO_ERROR, code, message);
+    webkit_uri_scheme_request_finish_error(request, error);
+    g_error_free(error);
+}
+
+// Serves files of installed extensions from chrome-extension://<id>/<path>.
+// Resource requests are answered with CORS headers so fetch() from web pages
+// and content scripts reaches files inside the extension folder.
+static void on_chrome_extension_scheme(WebKitURISchemeRequest *request, gpointer data) {
+    (void)data;
+    const char *uri = webkit_uri_scheme_request_get_uri(request);
+    const char *prefix = "chrome-extension://";
+    if (uri == NULL || !g_str_has_prefix(uri, prefix)) {
+        ext_scheme_finish_error(request, G_IO_ERROR_INVALID_ARGUMENT, "invalid extension URL");
+        return;
+    }
+    const char *rest = uri + strlen(prefix);
+    const char *slash = strchr(rest, '/');
+    char *ext_id = slash != NULL ? g_strndup(rest, (gsize)(slash - rest)) : g_strdup(rest);
+    gboolean valid_id = strlen(ext_id) == 32;
+    for (const char *p = ext_id; valid_id && *p != '\0'; p++) {
+        if (*p < 'a' || *p > 'p') valid_id = FALSE;
+    }
+    if (!valid_id || ext_scheme_roots == NULL) {
+        g_free(ext_id);
+        ext_scheme_finish_error(request, G_IO_ERROR_NOT_FOUND, "unknown extension");
+        return;
+    }
+    const char *root = g_hash_table_lookup(ext_scheme_roots, ext_id);
+    if (root == NULL) {
+        g_free(ext_id);
+        ext_scheme_finish_error(request, G_IO_ERROR_NOT_FOUND, "unknown extension");
+        return;
+    }
+    const char *raw = slash != NULL ? slash : "/";
+    const char *end = raw;
+    while (*end != '\0' && *end != '?' && *end != '#') end++;
+    char *raw_path = g_strndup(raw, (gsize)(end - raw));
+    char *decoded = g_uri_unescape_string(raw_path, NULL);
+    g_free(raw_path);
+    if (decoded == NULL) {
+        g_free(ext_id);
+        ext_scheme_finish_error(request, G_IO_ERROR_INVALID_ARGUMENT, "invalid extension URL");
+        return;
+    }
+    while (decoded[0] == '/') memmove(decoded, decoded + 1, strlen(decoded));
+    if (decoded[0] == '\0') {
+        g_free(decoded);
+        g_free(ext_id);
+        ext_scheme_finish_error(request, G_IO_ERROR_NOT_FOUND, "not a file");
+        return;
+    }
+    char *joined = g_build_filename(root, decoded, NULL);
+    char *canonical = g_canonicalize_filename(joined, NULL);
+    g_free(joined);
+    g_free(decoded);
+    gsize root_len = strlen(root);
+    gboolean inside = strncmp(canonical, root, root_len) == 0 && canonical[root_len] == G_DIR_SEPARATOR;
+    if (!inside || !g_file_test(canonical, G_FILE_TEST_IS_REGULAR)) {
+        g_free(canonical);
+        g_free(ext_id);
+        ext_scheme_finish_error(request, G_IO_ERROR_NOT_FOUND, "no such extension resource");
+        return;
+    }
+    char *contents = NULL;
+    gsize length = 0;
+    GError *read_error = NULL;
+    if (!g_file_get_contents(canonical, &contents, &length, &read_error)) {
+        g_free(canonical);
+        g_free(ext_id);
+        GError *error = g_error_new(G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "cannot read extension resource: %s",
+                                    read_error != NULL ? read_error->message : "unknown error");
+        if (read_error != NULL) g_error_free(read_error);
+        webkit_uri_scheme_request_finish_error(request, error);
+        g_error_free(error);
+        return;
+    }
+    char *mime = ext_mime_for_path(canonical);
+    g_free(canonical);
+    g_free(ext_id);
+    GInputStream *stream = g_memory_input_stream_new_from_data(contents, (gssize)length, g_free);
+    WebKitURISchemeResponse *response = webkit_uri_scheme_response_new(stream, (gint64)length);
+    webkit_uri_scheme_response_set_content_type(response, mime);
+    g_free(mime);
+    SoupMessageHeaders *headers = soup_message_headers_new(SOUP_MESSAGE_HEADERS_RESPONSE);
+    soup_message_headers_append(headers, "Access-Control-Allow-Origin", "*");
+    soup_message_headers_append(headers, "Cache-Control", "no-cache");
+    webkit_uri_scheme_response_set_http_headers(response, headers);
+    webkit_uri_scheme_request_finish_with_response(request, response);
+    g_object_unref(response);
+}
+
+static void ext_scheme_ensure_registered(void) {
+    if (ext_scheme_registered) return;
+    if (ext_scheme_roots == NULL)
+        ext_scheme_roots = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    WebKitWebContext *context = webkit_web_context_get_default();
+    webkit_web_context_register_uri_scheme(context, "chrome-extension", on_chrome_extension_scheme,
+                                           NULL, NULL);
+    WebKitSecurityManager *security = webkit_web_context_get_security_manager(context);
+    if (security != NULL) {
+        webkit_security_manager_register_uri_scheme_as_secure(security, "chrome-extension");
+        webkit_security_manager_register_uri_scheme_as_local(security, "chrome-extension");
+        webkit_security_manager_register_uri_scheme_as_cors_enabled(security, "chrome-extension");
+    }
+    ext_scheme_registered = TRUE;
+}
+
+static void ext_scheme_add_app(App *app) {
+    if (app == NULL || app->extensions == NULL) return;
+    for (guint i = 0; i < extensions_store_count(app->extensions); i++) {
+        Extension *ext = extensions_store_at(app->extensions, i);
+        if (ext == NULL || !ext->enabled || ext->id == NULL || ext->path == NULL) continue;
+        g_hash_table_replace(ext_scheme_roots, g_strdup(ext->id), g_strdup(ext->path));
+    }
+}
+
+static void ext_scheme_rebuild(App *app) {
+    ext_scheme_ensure_registered();
+    if (ext_scheme_roots == NULL) return;
+    g_hash_table_remove_all(ext_scheme_roots);
+    Runtime *rt = app_runtime(app);
+    if (rt != NULL) {
+        for (guint i = 0; i < rt->apps->len; i++) ext_scheme_add_app(g_ptr_array_index(rt->apps, i));
+    } else {
+        ext_scheme_add_app(app);
+    }
+}
+
+static ExtView *ext_worker_find(App *app, const char *ext_id) {
+    if (app == NULL || app->ext_workers == NULL) return NULL;
+    for (guint i = 0; i < app->ext_workers->len; i++) {
+        ExtView *ev = g_ptr_array_index(app->ext_workers, i);
+        if (g_strcmp0(ev->ext_id, ext_id) == 0) return ev;
+    }
+    return NULL;
+}
+
+static void ext_eval_all_views(App *app, const char *js) {
+    if (app == NULL || js == NULL) return;
+    if (app->spaces != NULL) {
+        for (guint i = 0; i < app->spaces->len; i++) {
+            Space *space = g_ptr_array_index(app->spaces, i);
+            if (space == NULL || space->tabs == NULL) continue;
+            for (guint j = 0; j < space->tabs->len; j++) {
+                Tab *tab = g_ptr_array_index(space->tabs, j);
+                if (tab != NULL && tab->view != NULL)
+                    ext_eval_js_on_view(WEBKIT_WEB_VIEW(tab->view), js);
+            }
+        }
+    }
+    GPtrArray *lists[2] = {app->ext_workers, app->ext_pages};
+    for (int l = 0; l < 2; l++) {
+        if (lists[l] == NULL) continue;
+        for (guint i = 0; i < lists[l]->len; i++) {
+            ExtView *ev = g_ptr_array_index(lists[l], i);
+            if (ev != NULL && ev->view != NULL) ext_eval_js_on_view(WEBKIT_WEB_VIEW(ev->view), js);
+        }
+    }
+}
+
+static void ext_broadcast_event(App *app, const char *event_name, const char *args_json) {
+    if (app == NULL || event_name == NULL) return;
+    GPtrArray *lists[2] = {app->ext_workers, app->ext_pages};
+    for (int l = 0; l < 2; l++) {
+        if (lists[l] == NULL) continue;
+        for (guint i = 0; i < lists[l]->len; i++) {
+            ExtView *ev = g_ptr_array_index(lists[l], i);
+            if (ev == NULL || ev->view == NULL || !ev->loaded) continue;
+            char *qext = extensions_json_quote(ev->ext_id);
+            char *qevent = extensions_json_quote(event_name);
+            char *js = g_strdup_printf(
+                "window.__searchExtDispatchEvent && window.__searchExtDispatchEvent(%s, %s, %s);",
+                qext, qevent, args_json != NULL ? args_json : "[]");
+            ext_eval_js_on_view(WEBKIT_WEB_VIEW(ev->view), js);
+            g_free(js);
+            g_free(qext);
+            g_free(qevent);
+        }
+    }
+}
+
+static void ext_broadcast_storage_changed(App *app, const char *ext_id, const char *area,
+                                          const char *changes_json) {
+    if (app == NULL || ext_id == NULL || changes_json == NULL) return;
+    char *qext = extensions_json_quote(ext_id);
+    char *qarea = extensions_json_quote(area);
+    char *js = g_strdup_printf(
+        "(function(){var c=%s;var out={};for(var k in c){if(Object.prototype.hasOwnProperty.call(c,k)){"
+        "var e=c[k];var o={areaName:%s};if('oldValue' in e)o.oldValue=e.oldValue;"
+        "if('newValue' in e)o.newValue=e.newValue;out[k]=o;}}"
+        "window.__searchExtStorageChanged && window.__searchExtStorageChanged(%s, JSON.stringify(out));})();",
+        changes_json, qarea, qext);
+    ext_eval_all_views(app, js);
+    g_free(js);
+    g_free(qext);
+    g_free(qarea);
+}
+
+// ── extension storage areas (local + sync alias, session in memory) ─────────
+
+static gboolean ext_area_is_session(const char *area) {
+    return area != NULL && strcmp(area, "session") == 0;
+}
+
+static char *ext_session_make_key(const char *ext_id, const char *key) {
+    return g_strdup_printf("%s\x1f%s", ext_id, key);
+}
+
+static char *ext_session_get(App *app, const char *ext_id, const char *key) {
+    if (app == NULL || app->ext_session_storage == NULL) return NULL;
+    char *full = ext_session_make_key(ext_id, key);
+    char *value = g_strdup(g_hash_table_lookup(app->ext_session_storage, full));
+    g_free(full);
+    return value;
+}
+
+static void ext_session_set(App *app, const char *ext_id, const char *key, const char *json) {
+    if (app == NULL || app->ext_session_storage == NULL) return;
+    char *full = ext_session_make_key(ext_id, key);
+    g_hash_table_replace(app->ext_session_storage, full, g_strdup(json));
+}
+
+static void ext_session_remove(App *app, const char *ext_id, const char *key) {
+    if (app == NULL || app->ext_session_storage == NULL) return;
+    char *full = ext_session_make_key(ext_id, key);
+    g_hash_table_remove(app->ext_session_storage, full);
+    g_free(full);
+}
+
+static gint ext_string_ptr_compare(gconstpointer a, gconstpointer b) {
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return g_strcmp0(sa, sb);
+}
+
+static char **ext_session_keys(App *app, const char *ext_id) {
+    GPtrArray *keys = g_ptr_array_new_with_free_func(g_free);
+    char *prefix = g_strdup_printf("%s\x1f", ext_id);
+    gsize prefix_len = strlen(prefix);
+    if (app != NULL && app->ext_session_storage != NULL) {
+        GHashTableIter iter;
+        gpointer key;
+        gpointer value;
+        g_hash_table_iter_init(&iter, app->ext_session_storage);
+        while (g_hash_table_iter_next(&iter, &key, &value)) {
+            (void)value;
+            const char *full = key;
+            if (g_str_has_prefix(full, prefix)) g_ptr_array_add(keys, g_strdup(full + prefix_len));
+        }
+    }
+    g_free(prefix);
+    g_ptr_array_sort(keys, ext_string_ptr_compare);
+    char **out = g_new0(char *, keys->len + 1);
+    for (guint i = 0; i < keys->len; i++) out[i] = g_strdup(g_ptr_array_index(keys, i));
+    g_ptr_array_unref(keys);
+    return out;
+}
+
+static void ext_session_clear(App *app, const char *ext_id) {
+    if (app == NULL || app->ext_session_storage == NULL) return;
+    char **keys = ext_session_keys(app, ext_id);
+    for (guint i = 0; keys != NULL && keys[i] != NULL; i++) ext_session_remove(app, ext_id, keys[i]);
+    g_strfreev(keys);
+}
+
+static char *ext_area_get(App *app, const char *ext_id, const char *area, const char *key) {
+    if (ext_area_is_session(area)) return ext_session_get(app, ext_id, key);
+    return extension_storage_get(app->extension_storage, ext_id, key);
+}
+
+static char **ext_area_keys(App *app, const char *ext_id, const char *area) {
+    if (ext_area_is_session(area)) return ext_session_keys(app, ext_id);
+    return extension_storage_keys(app->extension_storage, ext_id);
+}
+
+static void ext_changes_add(GString *changes, gboolean *first, const char *key, const char *old_json,
+                            const char *new_json) {
+    if (old_json == NULL && new_json == NULL) return;
+    if (!*first) g_string_append_c(changes, ',');
+    *first = FALSE;
+    char *qkey = extensions_json_quote(key);
+    g_string_append_printf(changes, "%s:{", qkey);
+    gboolean first_field = TRUE;
+    if (old_json != NULL) {
+        g_string_append_printf(changes, "\"oldValue\":%s", old_json);
+        first_field = FALSE;
+    }
+    if (new_json != NULL) {
+        if (!first_field) g_string_append_c(changes, ',');
+        g_string_append_printf(changes, "\"newValue\":%s", new_json);
+    }
+    g_string_append_c(changes, '}');
+    g_free(qkey);
+}
+
+static void ext_append_object_member(GString *out, gboolean *first, const char *key, const char *json);
+
+static char *ext_storage_get_json_area(App *app, const char *ext_id, const char *area, JSCValue *keys) {
+    GString *out = g_string_new("{");
+    gboolean first = TRUE;
+    if (keys == NULL) {
+        char **all = ext_area_keys(app, ext_id, area);
+        for (guint i = 0; all != NULL && all[i] != NULL; i++) {
+            char *value = ext_area_get(app, ext_id, area, all[i]);
+            if (value != NULL) {
+                ext_append_object_member(out, &first, all[i], value);
+                g_free(value);
+            }
+        }
+        g_strfreev(all);
+    } else if (jsc_value_is_string(keys)) {
+        char *key = jsc_value_to_string(keys);
+        char *value = ext_area_get(app, ext_id, area, key);
+        if (value != NULL) {
+            ext_append_object_member(out, &first, key, value);
+            g_free(value);
+        }
+        g_free(key);
+    } else if (jsc_value_is_array(keys)) {
+        JSCValue *length = jsc_value_object_get_property(keys, "length");
+        int count = length != NULL && jsc_value_is_number(length) ? jsc_value_to_int32(length) : 0;
+        if (length != NULL) g_object_unref(length);
+        for (int i = 0; i < count; i++) {
+            JSCValue *item = jsc_value_object_get_property_at_index(keys, (guint)i);
+            if (item != NULL && jsc_value_is_string(item)) {
+                char *key = jsc_value_to_string(item);
+                char *value = ext_area_get(app, ext_id, area, key);
+                if (value != NULL) {
+                    ext_append_object_member(out, &first, key, value);
+                    g_free(value);
+                }
+                g_free(key);
+            }
+            if (item != NULL) g_object_unref(item);
+        }
+    } else if (jsc_value_is_object(keys)) {
+        char **names = jsc_value_object_enumerate_properties(keys);
+        for (guint i = 0; names != NULL && names[i] != NULL; i++) {
+            char *stored = ext_area_get(app, ext_id, area, names[i]);
+            if (stored != NULL) {
+                ext_append_object_member(out, &first, names[i], stored);
+                g_free(stored);
+                continue;
+            }
+            JSCValue *def = jsc_value_object_get_property(keys, names[i]);
+            char *json = def != NULL ? jsc_value_to_json(def, 0) : NULL;
+            ext_append_object_member(out, &first, names[i], json);
+            g_free(json);
+            if (def != NULL) g_object_unref(def);
+        }
+        g_strfreev(names);
+    }
+    g_string_append_c(out, '}');
+    return g_string_free(out, FALSE);
+}
+
+static gboolean ext_storage_set_items_area(App *app, const char *ext_id, const char *area,
+                                           JSCValue *items, GString *changes, gboolean *first_change,
+                                           GError **error) {
+    if (items == NULL || !jsc_value_is_object(items)) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "storage.set needs an object");
+        return FALSE;
+    }
+    char **names = jsc_value_object_enumerate_properties(items);
+    for (guint i = 0; names != NULL && names[i] != NULL; i++) {
+        JSCValue *value = jsc_value_object_get_property(items, names[i]);
+        char *json = value != NULL ? jsc_value_to_json(value, 0) : NULL;
+        if (json == NULL) json = g_strdup("null");
+        char *old = ext_area_get(app, ext_id, area, names[i]);
+        if (ext_area_is_session(area))
+            ext_session_set(app, ext_id, names[i], json);
+        else
+            extension_storage_set(app->extension_storage, ext_id, names[i], json);
+        ext_changes_add(changes, first_change, names[i], old, json);
+        g_free(old);
+        g_free(json);
+        if (value != NULL) g_object_unref(value);
+    }
+    g_strfreev(names);
+    return TRUE;
+}
+
+static gboolean ext_storage_remove_keys_area(App *app, const char *ext_id, const char *area,
+                                             JSCValue *keys, GString *changes, gboolean *first_change,
+                                             GError **error) {
+    if (keys == NULL) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "storage.remove needs keys");
+        return FALSE;
+    }
+    if (jsc_value_is_string(keys)) {
+        char *key = jsc_value_to_string(keys);
+        char *old = ext_area_get(app, ext_id, area, key);
+        if (ext_area_is_session(area))
+            ext_session_remove(app, ext_id, key);
+        else
+            extension_storage_remove(app->extension_storage, ext_id, key);
+        ext_changes_add(changes, first_change, key, old, NULL);
+        g_free(old);
+        g_free(key);
+        return TRUE;
+    }
+    if (jsc_value_is_array(keys)) {
+        JSCValue *length = jsc_value_object_get_property(keys, "length");
+        int count = length != NULL && jsc_value_is_number(length) ? jsc_value_to_int32(length) : 0;
+        if (length != NULL) g_object_unref(length);
+        for (int i = 0; i < count; i++) {
+            JSCValue *item = jsc_value_object_get_property_at_index(keys, (guint)i);
+            if (item != NULL && jsc_value_is_string(item)) {
+                char *key = jsc_value_to_string(item);
+                char *old = ext_area_get(app, ext_id, area, key);
+                if (ext_area_is_session(area))
+                    ext_session_remove(app, ext_id, key);
+                else
+                    extension_storage_remove(app->extension_storage, ext_id, key);
+                ext_changes_add(changes, first_change, key, old, NULL);
+                g_free(old);
+                g_free(key);
+            }
+            if (item != NULL) g_object_unref(item);
+        }
+        return TRUE;
+    }
+    g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "storage.remove needs a string or array");
+    return FALSE;
+}
+
+static gboolean ext_storage_clear_area(App *app, const char *ext_id, const char *area, GString *changes,
+                                       gboolean *first_change) {
+    char **all = ext_area_keys(app, ext_id, area);
+    for (guint i = 0; all != NULL && all[i] != NULL; i++) {
+        char *old = ext_area_get(app, ext_id, area, all[i]);
+        ext_changes_add(changes, first_change, all[i], old, NULL);
+        g_free(old);
+    }
+    if (ext_area_is_session(area))
+        ext_session_clear(app, ext_id);
+    else
+        extension_storage_clear(app->extension_storage, ext_id);
+    g_strfreev(all);
+    return TRUE;
+}
+
+static char *ext_storage_bytes_in_use_area(App *app, const char *ext_id, const char *area,
+                                           JSCValue *keys) {
+    guint64 bytes = 0;
+    if (keys == NULL) {
+        char **all = ext_area_keys(app, ext_id, area);
+        for (guint i = 0; all != NULL && all[i] != NULL; i++) {
+            char *value = ext_area_get(app, ext_id, area, all[i]);
+            if (value != NULL) bytes += strlen(value);
+            g_free(value);
+        }
+        g_strfreev(all);
+    } else if (jsc_value_is_string(keys)) {
+        char *key = jsc_value_to_string(keys);
+        char *value = ext_area_get(app, ext_id, area, key);
+        if (value != NULL) bytes = strlen(value);
+        g_free(value);
+        g_free(key);
+    } else if (jsc_value_is_array(keys)) {
+        JSCValue *length = jsc_value_object_get_property(keys, "length");
+        int count = length != NULL && jsc_value_is_number(length) ? jsc_value_to_int32(length) : 0;
+        if (length != NULL) g_object_unref(length);
+        for (int i = 0; i < count; i++) {
+            JSCValue *item = jsc_value_object_get_property_at_index(keys, (guint)i);
+            if (item != NULL && jsc_value_is_string(item)) {
+                char *key = jsc_value_to_string(item);
+                char *value = ext_area_get(app, ext_id, area, key);
+                if (value != NULL) bytes += strlen(value);
+                g_free(value);
+                g_free(key);
+            }
+            if (item != NULL) g_object_unref(item);
+        }
+    }
+    return g_strdup_printf("%" G_GUINT64_FORMAT, bytes);
+}
+
+// ── tabs / windows JSON for the extension APIs ──────────────────────────────
+
+static Tab *ext_tab_by_id(App *app, guint tab_id) {
+    if (app == NULL || app->spaces == NULL) return NULL;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        if (space == NULL || space->tabs == NULL) continue;
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            if (tab != NULL && tab->ext_tab_id == tab_id) return tab;
+        }
+    }
+    return NULL;
+}
+
+static int ext_tab_index(App *app, Tab *tab) {
+    if (app == NULL || app->spaces == NULL || tab == NULL) return 0;
+    int index = 0;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        if (space == NULL || space->tabs == NULL) continue;
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *candidate = g_ptr_array_index(space->tabs, j);
+            if (candidate == tab) return index;
+            index++;
+        }
+    }
+    return index;
+}
+
+static char *ext_tab_json(App *app, Tab *tab) {
+    if (tab == NULL) return g_strdup("null");
+    const char *url = tab_url(tab);
+    if (url == NULL) url = "";
+    const char *title = tab->name != NULL ? tab->name : "";
+    char *qurl = extensions_json_quote(url);
+    char *qtitle = extensions_json_quote(title);
+    char *json = g_strdup_printf(
+        "{\"id\":%u,\"windowId\":1,\"index\":%d,\"url\":%s,\"title\":%s,\"active\":%s,\"status\":\"complete\"}",
+        tab->ext_tab_id, ext_tab_index(app, tab), qurl, qtitle, tab == app->active ? "true" : "false");
+    g_free(qurl);
+    g_free(qtitle);
+    return json;
+}
+
+static char *ext_tabs_query_json_area(App *app, JSCValue *query) {
+    gboolean active_only = ext_jsc_bool_prop(query, "active", FALSE);
+    char *url_pattern = ext_jsc_string_prop(query, "url");
+    GString *out = g_string_new("[");
+    gboolean first_tab = TRUE;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            gboolean is_active = tab == app->active;
+            if (active_only && !is_active) continue;
+            const char *url = tab_url(tab);
+            if (url == NULL) url = "";
+            if (url_pattern != NULL && !extensions_match_pattern(url_pattern, url)) continue;
+            if (!first_tab) g_string_append_c(out, ',');
+            first_tab = FALSE;
+            char *json = ext_tab_json(app, tab);
+            g_string_append(out, json);
+            g_free(json);
+        }
+    }
+    g_string_append_c(out, ']');
+    g_free(url_pattern);
+    return g_string_free(out, FALSE);
+}
+
+static char *ext_window_json(App *app, gboolean with_tabs) {
+    GString *out = g_string_new("{\"id\":1,\"focused\":true,\"type\":\"normal\",\"state\":\"normal\"");
+    if (with_tabs) {
+        g_string_append(out, ",\"tabs\":[");
+        gboolean first = TRUE;
+        for (guint i = 0; i < app->spaces->len; i++) {
+            Space *space = g_ptr_array_index(app->spaces, i);
+            for (guint j = 0; j < space->tabs->len; j++) {
+                Tab *tab = g_ptr_array_index(space->tabs, j);
+                if (!first) g_string_append_c(out, ',');
+                first = FALSE;
+                char *json = ext_tab_json(app, tab);
+                g_string_append(out, json);
+                g_free(json);
+            }
+        }
+        g_string_append_c(out, ']');
+    }
+    g_string_append_c(out, '}');
+    return g_string_free(out, FALSE);
+}
+
+// ── extension background contexts (MV3 service worker / MV2 background) ─────
+
+static char *ext_worker_state_path(App *app) {
+    return app_data_path(app, "extension-state.ini");
+}
+
+static void ext_worker_ready_eval(ExtView *ev, Extension *ext) {
+    char *state_path = ext_worker_state_path(ev->app);
+    GKeyFile *state = g_key_file_new();
+    g_key_file_load_from_file(state, state_path, G_KEY_FILE_NONE, NULL);
+    char *stored_version = g_key_file_get_string(state, ext->id, "version", NULL);
+    gboolean installed = g_key_file_get_boolean(state, ext->id, "installed", NULL);
+    char *reason = NULL;
+    char *previous = NULL;
+    if (!installed || stored_version == NULL) {
+        reason = g_strdup("install");
+    } else if (g_strcmp0(stored_version, ext->version) != 0) {
+        reason = g_strdup("update");
+        previous = g_strdup(stored_version);
+    }
+    if (reason != NULL) {
+        g_key_file_set_boolean(state, ext->id, "installed", TRUE);
+        g_key_file_set_string(state, ext->id, "version", ext->version != NULL ? ext->version : "0");
+        char *dir = g_path_get_dirname(state_path);
+        g_mkdir_with_parents(dir, 0700);
+        g_free(dir);
+        GError *save_error = NULL;
+        if (!g_key_file_save_to_file(state, state_path, &save_error)) {
+            if (save_error != NULL) {
+                g_warning("search: extension worker state: %s", save_error->message);
+                g_error_free(save_error);
+            }
+        }
+    }
+    g_free(stored_version);
+    char *qreason = extensions_json_quote(reason != NULL ? reason : "");
+    char *qprevious = extensions_json_quote(previous != NULL ? previous : "");
+    char *js = g_strdup_printf(
+        "window.__searchExtWorkerReady && window.__searchExtWorkerReady(%s, %s);", qreason, qprevious);
+    ext_eval_js_on_view(WEBKIT_WEB_VIEW(ev->view), js);
+    g_free(js);
+    g_free(qreason);
+    g_free(qprevious);
+    g_free(reason);
+    g_free(previous);
+    g_key_file_free(state);
+    g_free(state_path);
+}
+
+static void ext_worker_load_changed(WebKitWebView *view, WebKitLoadEvent load_event, gpointer data) {
+    (void)view;
+    ExtView *ev = data;
+    if (ev == NULL || load_event != WEBKIT_LOAD_FINISHED) return;
+    ev->loaded = TRUE;
+    Extension *ext = ev->app != NULL && ev->app->extensions != NULL
+                         ? extensions_store_find(ev->app->extensions, ev->ext_id)
+                         : NULL;
+    if (ext != NULL) ext_worker_ready_eval(ev, ext);
+}
+
+static void ext_worker_load_failed(WebKitWebView *view, WebKitLoadEvent load_event, char *failing_uri,
+                                   GError *error, gpointer data) {
+    (void)view;
+    (void)load_event;
+    (void)data;
+    g_warning("search: extension background failed to load %s: %s", failing_uri != NULL ? failing_uri : "?",
+              error != NULL ? error->message : "unknown error");
+}
+
+static void ext_page_load_changed(WebKitWebView *view, WebKitLoadEvent load_event, gpointer data) {
+    (void)view;
+    ExtView *ev = data;
+    if (ev != NULL && load_event == WEBKIT_LOAD_FINISHED) ev->loaded = TRUE;
+}
+
+static void ext_worker_start(App *app, Extension *ext) {
+    if (app == NULL || ext == NULL) return;
+    if (ext_worker_find(app, ext->id) != NULL) return;
+    char *html = extensions_background_html(ext);
+    if (html == NULL) return;
+    GtkWidget *view = webkit_web_view_new();
+    g_object_ref_sink(view);
+    WebKitUserContentManager *manager = webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(view));
+    g_object_set_data(G_OBJECT(manager), "search-app", app);
+    g_object_set_data(G_OBJECT(manager), "search-view", view);
+    g_signal_connect(manager, "script-message-received::searchext", G_CALLBACK(on_ext_message), NULL);
+    webkit_user_content_manager_register_script_message_handler(manager, "searchext", NULL);
+    char *shim = extensions_service_worker_shim_js(ext);
+    WebKitUserScript *script = webkit_user_script_new(
+        shim, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+    webkit_user_content_manager_add_script(manager, script);
+    webkit_user_script_unref(script);
+    g_free(shim);
+    WebKitSettings *ws = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(view));
+    webkit_settings_set_enable_developer_extras(ws, FALSE);
+    ExtView *ev = g_new0(ExtView, 1);
+    ev->app = app;
+    ev->ext_id = g_strdup(ext->id);
+    ev->view = view;
+    ev->is_worker = TRUE;
+    g_signal_connect(view, "load-changed", G_CALLBACK(ext_worker_load_changed), ev);
+    g_signal_connect(view, "load-failed", G_CALLBACK(ext_worker_load_failed), ev);
+    g_ptr_array_add(app->ext_workers, ev);
+    char *base = g_strdup_printf("chrome-extension://%s/", ext->id);
+    webkit_web_view_load_html(WEBKIT_WEB_VIEW(view), html, base);
+    g_free(base);
+    g_free(html);
+}
+
+static gboolean ext_extension_has_background(const Extension *ext) {
+    if (ext == NULL) return FALSE;
+    return (ext->background_worker != NULL && ext->background_worker[0] != '\0') ||
+           (ext->background_scripts != NULL && ext->background_scripts->len > 0);
+}
+
+static void extensions_sync_workers(App *app) {
+    if (app == NULL || app->extensions == NULL || app->ext_workers == NULL) return;
+    ext_scheme_rebuild(app);
+    for (guint i = app->ext_workers->len; i > 0; i--) {
+        ExtView *ev = g_ptr_array_index(app->ext_workers, i - 1);
+        Extension *ext = extensions_store_find(app->extensions, ev->ext_id);
+        if (ext == NULL || !ext->enabled || !ext_extension_has_background(ext))
+            g_ptr_array_remove_index(app->ext_workers, i - 1);
+    }
+    for (guint i = 0; i < extensions_store_count(app->extensions); i++) {
+        Extension *ext = extensions_store_at(app->extensions, i);
+        if (ext == NULL || !ext->enabled) continue;
+        if (ext_extension_has_background(ext)) ext_worker_start(app, ext);
+    }
+}
+
+static void extensions_stop_extension(App *app, const char *ext_id) {
+    if (app == NULL || app->ext_workers == NULL || ext_id == NULL) return;
+    for (guint i = app->ext_workers->len; i > 0; i--) {
+        ExtView *ev = g_ptr_array_index(app->ext_workers, i - 1);
+        if (g_strcmp0(ev->ext_id, ext_id) == 0) g_ptr_array_remove_index(app->ext_workers, i - 1);
+    }
+}
+
+static void extensions_free_host(App *app) {
+    if (app == NULL) return;
+    if (app->ext_workers != NULL) {
+        g_ptr_array_set_size(app->ext_workers, 0);
+        g_ptr_array_unref(app->ext_workers);
+        app->ext_workers = NULL;
+    }
+    if (app->ext_pages != NULL) {
+        while (app->ext_pages->len > 0) {
+            ExtView *ev = g_ptr_array_index(app->ext_pages, app->ext_pages->len - 1);
+            if (ev != NULL && ev->window != NULL && GTK_IS_WINDOW(ev->window)) {
+                GtkWidget *win = ev->window;
+                ev->window = NULL;
+                gtk_window_destroy(GTK_WINDOW(win));
+            } else {
+                g_ptr_array_remove_index(app->ext_pages, app->ext_pages->len - 1);
+            }
+        }
+        g_ptr_array_unref(app->ext_pages);
+        app->ext_pages = NULL;
+    }
+    if (app->ext_pending != NULL) {
+        g_ptr_array_set_size(app->ext_pending, 0);
+        g_ptr_array_unref(app->ext_pending);
+        app->ext_pending = NULL;
+    }
+    if (app->ext_session_storage != NULL) {
+        g_hash_table_unref(app->ext_session_storage);
+        app->ext_session_storage = NULL;
+    }
+    if (app->ext_badges != NULL) {
+        g_hash_table_unref(app->ext_badges);
+        app->ext_badges = NULL;
+    }
+    if (app->ext_badge_colors != NULL) {
+        g_hash_table_unref(app->ext_badge_colors);
+        app->ext_badge_colors = NULL;
+    }
+    if (app->ext_titles != NULL) {
+        g_hash_table_unref(app->ext_titles);
+        app->ext_titles = NULL;
+    }
 }
 
 static void extensions_show_message(App *app, const char *title, const char *message) {
@@ -15870,7 +16839,9 @@ static void extensions_prompt_and_add(App *app, Extension *ext) {
     }
     GtkWidget *warn = gtk_label_new(
         "Only add extensions you trust. Content scripts run in web pages with the permissions shown above. "
-        "Background scripts/service workers are not executed and CRX signatures are not cryptographically verified.");
+        "Background scripts run in a hidden WebView with a ServiceWorkerGlobalScope-style shim (not a real "
+        "network-intercepting Service Worker), content scripts share the page's JavaScript world, and CRX "
+        "packages are checked with their RSA/ECDSA signature before they are unpacked.");
     gtk_label_set_xalign(GTK_LABEL(warn), 0.0f);
     gtk_label_set_wrap(GTK_LABEL(warn), TRUE);
     gtk_widget_add_css_class(warn, "hint");
@@ -15984,9 +16955,9 @@ static void ext_install_crx_file(App *app, const char *crx_path) {
     ext->crx_id = g_strdup(info->crx_id);
     g_free(ext->crx_note);
     ext->crx_note = g_strdup_printf(
-        "CRX%u package: payload SHA-256 %s, crx_id matches the public key. "
-        "RSA/ECDSA signature verification is NOT implemented; treat this package as untrusted.",
-        info->version, info->payload_sha256);
+        "CRX%u package: payload SHA-256 %s, crx_id matches the public key; %s signature verified.",
+        info->version, info->payload_sha256,
+        info->signature_algorithm != NULL ? info->signature_algorithm : "unknown");
     crx_info_free(info);
     g_free(target_dir);
     g_free(zip_path);
@@ -16046,10 +17017,13 @@ static void on_ext_reload_clicked(GtkButton *button, gpointer data) {
     if (ext == NULL) return;
     char *id = g_strdup(ext->id);
     GError *error = NULL;
-    if (!extensions_store_reload(app->extensions, id, &error)) {
+    gboolean reloaded = extensions_store_reload(app->extensions, id, &error);
+    if (!reloaded) {
         extensions_show_message(app, "Could not reload extension",
                                 error != NULL ? error->message : "manifest.json could not be parsed.");
         if (error != NULL) g_error_free(error);
+    } else {
+        extensions_stop_extension(app, id);
     }
     g_free(id);
     extensions_after_change(app);
@@ -16076,12 +17050,21 @@ static void on_ext_open_page_clicked(GtkButton *button, gpointer data) {
         extensions_open_page(app, ext, ext->popup, "Extension Popup");
 }
 
+static void on_ext_page_destroy(GtkWidget *widget, gpointer data) {
+    (void)widget;
+    ExtView *ev = data;
+    App *app = ev->app;
+    if (app != NULL && ev->view != NULL)
+        ext_pending_drop_view(app, WEBKIT_WEB_VIEW(ev->view));
+    if (app != NULL && app->ext_pages != NULL) g_ptr_array_remove(app->ext_pages, ev);
+}
+
 static void extensions_open_page(App *app, Extension *ext, const char *rel_page, const char *title) {
     if (app == NULL || ext == NULL || rel_page == NULL || rel_page[0] == '\0') return;
-    char *full = g_build_filename(ext->path, rel_page, NULL);
-    char *uri = g_filename_to_uri(full, NULL, NULL);
-    g_free(full);
-    if (uri == NULL) return;
+    ext_scheme_rebuild(app);
+    char *escaped = g_uri_escape_string(rel_page, "/", FALSE);
+    char *uri = g_strdup_printf("chrome-extension://%s/%s", ext->id, escaped);
+    g_free(escaped);
     GtkWidget *win = gtk_window_new();
     gtk_window_set_title(GTK_WINDOW(win), title != NULL ? title : "Extension");
     gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(app->settings_window != NULL
@@ -16102,6 +17085,15 @@ static void extensions_open_page(App *app, Extension *ext, const char *rel_page,
     webkit_user_content_manager_add_script(manager, script);
     webkit_user_script_unref(script);
     g_free(shim);
+    ExtView *ev = g_new0(ExtView, 1);
+    ev->app = app;
+    ev->ext_id = g_strdup(ext->id);
+    ev->view = view;
+    ev->window = win;
+    ev->page_path = g_strdup(rel_page);
+    g_signal_connect(view, "load-changed", G_CALLBACK(ext_page_load_changed), ev);
+    g_ptr_array_add(app->ext_pages, ev);
+    g_signal_connect(win, "destroy", G_CALLBACK(on_ext_page_destroy), ev);
     gtk_window_set_child(GTK_WINDOW(win), view);
     webkit_web_view_load_uri(WEBKIT_WEB_VIEW(view), uri);
     g_free(uri);
@@ -16200,13 +17192,12 @@ static void extensions_page_refresh(App *app) {
     if (box == NULL || !GTK_IS_WIDGET(box)) return;
     ext_clear_box(box);
     GtkWidget *intro = gtk_label_new(
-        "Chrome-style extensions are loaded by this port's own lightweight loader. "
-        "WebKitGTK 2.54.5 exposes WebKitWebExtension, but this WebKit build has "
-        "ENABLE_WK_WEB_EXTENSIONS=OFF (webkit_web_extension_new() returns NULL) and the public "
-        "API has no way to attach an extension to a WebView. Supported: manifest.json (MV2/MV3), "
-        "content scripts, action popup, options page, chrome.storage.local, chrome.tabs.query, "
-        "runtime.getURL, sendNativeMessage. Not supported: background service workers/scripts, "
-        "most chrome.* APIs, isolated content-script worlds, and CRX RSA/ECDSA signature verification.");
+        "Chrome-style extensions are loaded by this port's own loader. WebKitGTK 2.54.5 exposes "
+        "WebKitWebExtension, but this build has ENABLE_WK_WEB_EXTENSIONS=OFF and no API attaches an "
+        "extension to a WebView. Supported: manifest.json (MV2/MV3), content scripts, popup/options, "
+        "chrome-extension:// origin, background worker shim, storage/tabs/scripting/alarms/action/i18n/"
+        "messaging, verified CRX2/CRX3. Missing: fetch interception, webRequest/declarativeNetRequest, "
+        "isolated worlds, notifications/sidePanel.");
     gtk_label_set_xalign(GTK_LABEL(intro), 0.0f);
     gtk_label_set_wrap(GTK_LABEL(intro), TRUE);
     gtk_widget_add_css_class(intro, "extension-note");
@@ -16462,140 +17453,6 @@ static void ext_append_object_member(GString *out, gboolean *first, const char *
     g_free(q);
 }
 
-static void ext_append_stored_value(GString *out, gboolean *first, App *app, const char *ext_id,
-                                    const char *key) {
-    char *value = extension_storage_get(app->extension_storage, ext_id, key);
-    if (value == NULL) return;
-    ext_append_object_member(out, first, key, value);
-    g_free(value);
-}
-
-static char *ext_storage_get_json(App *app, const char *ext_id, JSCValue *keys) {
-    GString *out = g_string_new("{");
-    gboolean first = TRUE;
-    if (keys == NULL) {
-        char **all = extension_storage_keys(app->extension_storage, ext_id);
-        for (guint i = 0; all != NULL && all[i] != NULL; i++)
-            ext_append_stored_value(out, &first, app, ext_id, all[i]);
-        g_strfreev(all);
-    } else if (jsc_value_is_string(keys)) {
-        char *key = jsc_value_to_string(keys);
-        ext_append_stored_value(out, &first, app, ext_id, key);
-        g_free(key);
-    } else if (jsc_value_is_array(keys)) {
-        JSCValue *length = jsc_value_object_get_property(keys, "length");
-        int count = length != NULL && jsc_value_is_number(length) ? jsc_value_to_int32(length) : 0;
-        if (length != NULL) g_object_unref(length);
-        for (int i = 0; i < count; i++) {
-            JSCValue *item = jsc_value_object_get_property_at_index(keys, (guint)i);
-            if (item != NULL && jsc_value_is_string(item)) {
-                char *key = jsc_value_to_string(item);
-                ext_append_stored_value(out, &first, app, ext_id, key);
-                g_free(key);
-            }
-            if (item != NULL) g_object_unref(item);
-        }
-    } else if (jsc_value_is_object(keys)) {
-        char **names = jsc_value_object_enumerate_properties(keys);
-        for (guint i = 0; names != NULL && names[i] != NULL; i++) {
-            char *stored = extension_storage_get(app->extension_storage, ext_id, names[i]);
-            if (stored != NULL) {
-                ext_append_object_member(out, &first, names[i], stored);
-                g_free(stored);
-                continue;
-            }
-            JSCValue *def = jsc_value_object_get_property(keys, names[i]);
-            char *json = def != NULL ? jsc_value_to_json(def, 0) : NULL;
-            ext_append_object_member(out, &first, names[i], json);
-            g_free(json);
-            if (def != NULL) g_object_unref(def);
-        }
-        g_strfreev(names);
-    }
-    g_string_append_c(out, '}');
-    return g_string_free(out, FALSE);
-}
-
-static gboolean ext_storage_set_items(App *app, const char *ext_id, JSCValue *items, GError **error) {
-    if (items == NULL || !jsc_value_is_object(items)) {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "storage.set needs an object");
-        return FALSE;
-    }
-    char **names = jsc_value_object_enumerate_properties(items);
-    for (guint i = 0; names != NULL && names[i] != NULL; i++) {
-        JSCValue *v = jsc_value_object_get_property(items, names[i]);
-        char *json = v != NULL ? jsc_value_to_json(v, 0) : NULL;
-        if (json == NULL) json = g_strdup("null");
-        extension_storage_set(app->extension_storage, ext_id, names[i], json);
-        g_free(json);
-        if (v != NULL) g_object_unref(v);
-    }
-    g_strfreev(names);
-    return TRUE;
-}
-
-static gboolean ext_storage_remove_keys(App *app, const char *ext_id, JSCValue *keys, GError **error) {
-    if (keys == NULL) {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "storage.remove needs keys");
-        return FALSE;
-    }
-    if (jsc_value_is_string(keys)) {
-        char *key = jsc_value_to_string(keys);
-        extension_storage_remove(app->extension_storage, ext_id, key);
-        g_free(key);
-        return TRUE;
-    }
-    if (jsc_value_is_array(keys)) {
-        JSCValue *length = jsc_value_object_get_property(keys, "length");
-        int count = length != NULL && jsc_value_is_number(length) ? jsc_value_to_int32(length) : 0;
-        if (length != NULL) g_object_unref(length);
-        for (int i = 0; i < count; i++) {
-            JSCValue *item = jsc_value_object_get_property_at_index(keys, (guint)i);
-            if (item != NULL && jsc_value_is_string(item)) {
-                char *key = jsc_value_to_string(item);
-                extension_storage_remove(app->extension_storage, ext_id, key);
-                g_free(key);
-            }
-            if (item != NULL) g_object_unref(item);
-        }
-        return TRUE;
-    }
-    g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "storage.remove needs a string or array");
-    return FALSE;
-}
-
-static char *ext_tabs_query_json(App *app, JSCValue *query) {
-    gboolean active_only = ext_jsc_bool_prop(query, "active", FALSE);
-    char *url_pattern = ext_jsc_string_prop(query, "url");
-    GString *out = g_string_new("[");
-    gboolean first_tab = TRUE;
-    guint next_id = 0;
-    for (guint i = 0; i < app->spaces->len; i++) {
-        Space *space = g_ptr_array_index(app->spaces, i);
-        for (guint j = 0; j < space->tabs->len; j++) {
-            Tab *tab = g_ptr_array_index(space->tabs, j);
-            gboolean is_active = tab == app->active;
-            if (active_only && !is_active) continue;
-            const char *url = tab_url(tab);
-            if (url == NULL) url = "";
-            if (url_pattern != NULL && !extensions_match_pattern(url_pattern, url)) continue;
-            const char *title = tab->name != NULL ? tab->name : "";
-            if (!first_tab) g_string_append_c(out, ',');
-            first_tab = FALSE;
-            char *qurl = extensions_json_quote(url);
-            char *qtitle = extensions_json_quote(title);
-            g_string_append_printf(out,
-                "{\"id\":%u,\"windowId\":1,\"url\":%s,\"title\":%s,\"active\":%s,\"status\":\"complete\"}",
-                ++next_id, qurl, qtitle, is_active ? "true" : "false");
-            g_free(qurl);
-            g_free(qtitle);
-        }
-    }
-    g_string_append_c(out, ']');
-    g_free(url_pattern);
-    return g_string_free(out, FALSE);
-}
-
 static void ext_send_reply(WebKitWebView *view, const char *id, gboolean ok, const char *payload) {
     if (view == NULL || id == NULL) return;
     char *qid = extensions_json_quote(id);
@@ -16606,6 +17463,268 @@ static void ext_send_reply(WebKitWebView *view, const char *id, gboolean ok, con
     g_free(js);
     g_free(qid);
     g_free(qpayload);
+}
+
+static gint64 ext_jsc_int_prop(JSCValue *obj, const char *name, gint64 fallback) {
+    if (obj == NULL || !jsc_value_is_object(obj) || !jsc_value_object_has_property(obj, name))
+        return fallback;
+    JSCValue *v = jsc_value_object_get_property(obj, name);
+    if (v == NULL) return fallback;
+    gint64 result = fallback;
+    if (jsc_value_is_number(v)) result = (gint64)jsc_value_to_int32(v);
+    g_object_unref(v);
+    return result;
+}
+
+static char *ext_sender_json(App *app, WebKitWebView *view, Extension *ext) {
+    GString *out = g_string_new("{");
+    char *qext = extensions_json_quote(ext != NULL ? ext->id : "");
+    g_string_append_printf(out, "\"id\":%s", qext);
+    g_free(qext);
+    Tab *tab = view != NULL ? g_object_get_data(G_OBJECT(view), "tab") : NULL;
+    if (tab != NULL) {
+        char *tab_json = ext_tab_json(app, tab);
+        const char *url = tab_url(tab);
+        char *qurl = extensions_json_quote(url != NULL ? url : "");
+        g_string_append_printf(out, ",\"tab\":%s,\"url\":%s,\"frameId\":0", tab_json, qurl);
+        g_free(tab_json);
+        g_free(qurl);
+    } else {
+        const char *page_path = NULL;
+        gboolean is_worker = FALSE;
+        GPtrArray *lists[2] = {app->ext_pages, app->ext_workers};
+        for (int l = 0; l < 2 && page_path == NULL && !is_worker; l++) {
+            if (lists[l] == NULL) continue;
+            for (guint i = 0; i < lists[l]->len; i++) {
+                ExtView *ev = g_ptr_array_index(lists[l], i);
+                if (ev != NULL && ev->view == GTK_WIDGET(view)) {
+                    if (ev->is_worker)
+                        is_worker = TRUE;
+                    else
+                        page_path = ev->page_path;
+                    break;
+                }
+            }
+        }
+        char *url = is_worker
+                        ? g_strdup_printf("chrome-extension://%s/service-worker.js", ext->id)
+                        : g_strdup_printf("chrome-extension://%s/%s", ext->id,
+                                          page_path != NULL ? page_path : "");
+        char *qurl = extensions_json_quote(url);
+        g_string_append_printf(out, ",\"url\":%s,\"frameId\":0", qurl);
+        g_free(url);
+        g_free(qurl);
+    }
+    g_string_append_c(out, '}');
+    return g_string_free(out, FALSE);
+}
+
+static void ext_deliver_message(App *app, Extension *ext, GtkWidget *target_widget,
+                                WebKitWebView *requester, const char *reply_id,
+                                const char *message_json, const char *sender_json) {
+    if (app == NULL || ext == NULL || target_widget == NULL) return;
+    ExtPending *p = ext_pending_add(app, requester, WEBKIT_WEB_VIEW(target_widget), reply_id, 0);
+    char *qext = extensions_json_quote(ext->id);
+    char *qtok = extensions_json_quote(p->token);
+    char *qmsg = extensions_json_quote(message_json != NULL ? message_json : "null");
+    char *qsender = extensions_json_quote(sender_json != NULL ? sender_json : "{}");
+    char *js = g_strdup_printf(
+        "(function(){var ext=%s,tok=%s,msg=%s,sender=%s;"
+        "if(typeof window.__searchExtDeliverMessage==='function'){"
+        "window.__searchExtDeliverMessage(ext,tok,msg,sender);return;}"
+        "try{window.webkit.messageHandlers.searchext.postMessage({id:ext+':0',ext:ext,"
+        "method:'runtime.messageReply',args:{token:tok,hasResponse:false,noReceiver:true}});}catch(e){}})();",
+        qext, qtok, qmsg, qsender);
+    ext_eval_js_on_view(WEBKIT_WEB_VIEW(target_widget), js);
+    g_free(js);
+    g_free(qext);
+    g_free(qtok);
+    g_free(qmsg);
+    g_free(qsender);
+}
+
+static GtkWidget *ext_message_target(App *app, const char *ext_id, WebKitWebView *requester) {
+    ExtView *worker = ext_worker_find(app, ext_id);
+    if (worker != NULL && worker->view != NULL && worker->loaded &&
+        worker->view != GTK_WIDGET(requester))
+        return worker->view;
+    if (app->ext_pages != NULL) {
+        for (guint i = 0; i < app->ext_pages->len; i++) {
+            ExtView *ev = g_ptr_array_index(app->ext_pages, i);
+            if (ev != NULL && ev->view != NULL && ev->loaded && ev->view != GTK_WIDGET(requester) &&
+                g_strcmp0(ev->ext_id, ext_id) == 0)
+                return ev->view;
+        }
+    }
+    return NULL;
+}
+
+static ExtPending *ext_pending_take(App *app, const char *token, int kind) {
+    if (app == NULL || app->ext_pending == NULL || token == NULL) return NULL;
+    for (guint i = 0; i < app->ext_pending->len; i++) {
+        ExtPending *p = g_ptr_array_index(app->ext_pending, i);
+        if (p->kind == kind && g_strcmp0(p->token, token) == 0) {
+            g_ptr_array_steal_index(app->ext_pending, i);
+            if (p->timeout_id != 0) {
+                g_source_remove(p->timeout_id);
+                p->timeout_id = 0;
+            }
+            return p;
+        }
+    }
+    return NULL;
+}
+
+static Tab *ext_details_target_tab(App *app, JSCValue *details, GError **error) {
+    JSCValue *target = details != NULL ? ext_jsc_prop(details, "target") : NULL;
+    gint64 tab_id = -1;
+    if (target != NULL) tab_id = ext_jsc_int_prop(target, "tabId", -1);
+    if (target != NULL) g_object_unref(target);
+    Tab *tab = tab_id >= 0 ? ext_tab_by_id(app, (guint)tab_id) : app->active;
+    if (tab == NULL) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "No tab with id: %" G_GINT64_FORMAT,
+                    tab_id);
+        return NULL;
+    }
+    if (tab->view == NULL) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "The tab is sleeping or has no page");
+        return NULL;
+    }
+    return tab;
+}
+
+static char *ext_scripting_css(Extension *ext, JSCValue *details, GError **error) {
+    if (details == NULL || !jsc_value_is_object(details)) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "scripting needs details");
+        return NULL;
+    }
+    JSCValue *css_value = ext_jsc_prop(details, "css");
+    if (css_value != NULL) {
+        char *css = jsc_value_is_string(css_value) ? jsc_value_to_string(css_value) : NULL;
+        g_object_unref(css_value);
+        if (css != NULL && css[0] != '\0') return css;
+        g_free(css);
+    }
+    JSCValue *files = ext_jsc_prop(details, "files");
+    GString *out = g_string_new(NULL);
+    if (files != NULL && jsc_value_is_array(files)) {
+        JSCValue *length = jsc_value_object_get_property(files, "length");
+        int count = length != NULL && jsc_value_is_number(length) ? jsc_value_to_int32(length) : 0;
+        if (length != NULL) g_object_unref(length);
+        for (int i = 0; i < count; i++) {
+            JSCValue *item = jsc_value_object_get_property_at_index(files, (guint)i);
+            if (item != NULL && jsc_value_is_string(item)) {
+                char *rel = jsc_value_to_string(item);
+                char *src = NULL;
+                GError *read_error = NULL;
+                if (!extension_read_file(ext, rel, &src, &read_error)) {
+                    g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "cannot read %s: %s", rel,
+                                read_error != NULL ? read_error->message : "error");
+                    if (read_error != NULL) g_error_free(read_error);
+                    g_free(rel);
+                    if (item != NULL) g_object_unref(item);
+                    if (files != NULL) g_object_unref(files);
+                    g_string_free(out, TRUE);
+                    return NULL;
+                }
+                g_string_append(out, src);
+                g_string_append_c(out, '\n');
+                g_free(src);
+                g_free(rel);
+            }
+            if (item != NULL) g_object_unref(item);
+        }
+    }
+    if (files != NULL) g_object_unref(files);
+    if (out->len == 0) {
+        g_string_free(out, TRUE);
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "scripting needs css or files");
+        return NULL;
+    }
+    return g_string_free(out, FALSE);
+}
+
+static char *ext_scripting_script_body(Extension *ext, JSCValue *details, GError **error) {
+    if (details == NULL || !jsc_value_is_object(details)) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "scripting needs details");
+        return NULL;
+    }
+    JSCValue *files = ext_jsc_prop(details, "files");
+    if (files != NULL) {
+        GString *body = g_string_new(NULL);
+        if (jsc_value_is_array(files)) {
+            JSCValue *length = jsc_value_object_get_property(files, "length");
+            int count = length != NULL && jsc_value_is_number(length) ? jsc_value_to_int32(length) : 0;
+            if (length != NULL) g_object_unref(length);
+            for (int i = 0; i < count; i++) {
+                JSCValue *item = jsc_value_object_get_property_at_index(files, (guint)i);
+                if (item != NULL && jsc_value_is_string(item)) {
+                    char *rel = jsc_value_to_string(item);
+                    char *src = NULL;
+                    GError *read_error = NULL;
+                    if (!extension_read_file(ext, rel, &src, &read_error)) {
+                        g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "cannot read %s: %s", rel,
+                                    read_error != NULL ? read_error->message : "error");
+                        if (read_error != NULL) g_error_free(read_error);
+                        g_free(rel);
+                        if (item != NULL) g_object_unref(item);
+                        g_object_unref(files);
+                        g_string_free(body, TRUE);
+                        return NULL;
+                    }
+                    char *qsrc = extensions_json_quote(src);
+                    g_string_append_printf(body, "var __searchExtScriptResult = eval(%s);\n", qsrc);
+                    g_free(qsrc);
+                    g_free(src);
+                    g_free(rel);
+                }
+                if (item != NULL) g_object_unref(item);
+            }
+        }
+        g_object_unref(files);
+        if (body->len > 0) {
+            g_string_append(body, "return __searchExtScriptResult;\n");
+            return g_string_free(body, FALSE);
+        }
+        g_string_free(body, TRUE);
+    }
+    JSCValue *func = ext_jsc_prop(details, "func");
+    if (func != NULL) {
+        char *func_src = jsc_value_to_string(func);
+        JSCValue *args = ext_jsc_prop(details, "args");
+        char *args_json = args != NULL ? jsc_value_to_json(args, 0) : NULL;
+        if (args_json == NULL) args_json = g_strdup("[]");
+        char *body = g_strdup_printf("return (%s).apply(null, %s);\n", func_src, args_json);
+        g_free(func_src);
+        g_free(args_json);
+        if (args != NULL) g_object_unref(args);
+        g_object_unref(func);
+        return body;
+    }
+    g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "scripting needs files or func");
+    return NULL;
+}
+
+static void ext_collect_tab_ids(JSCValue *value, GArray *ids) {
+    if (value == NULL) return;
+    if (jsc_value_is_number(value)) {
+        guint id = (guint)jsc_value_to_int32(value);
+        g_array_append_val(ids, id);
+        return;
+    }
+    if (jsc_value_is_array(value)) {
+        JSCValue *length = jsc_value_object_get_property(value, "length");
+        int count = length != NULL && jsc_value_is_number(length) ? jsc_value_to_int32(length) : 0;
+        if (length != NULL) g_object_unref(length);
+        for (int i = 0; i < count; i++) {
+            JSCValue *item = jsc_value_object_get_property_at_index(value, (guint)i);
+            if (item != NULL && jsc_value_is_number(item)) {
+                guint id = (guint)jsc_value_to_int32(item);
+                g_array_append_val(ids, id);
+            }
+            if (item != NULL) g_object_unref(item);
+        }
+    }
 }
 
 static void on_ext_message(WebKitUserContentManager *manager, JSCValue *value, gpointer data) {
@@ -16622,6 +17741,8 @@ static void on_ext_message(WebKitUserContentManager *manager, JSCValue *value, g
     Extension *ext = extensions_store_find(app->extensions, ext_id);
     GError *error = NULL;
     char *reply = NULL;
+    gboolean deferred = FALSE;
+
     if (id == NULL) {
         // Nothing to reply to.
     } else if (ext == NULL || !ext->enabled) {
@@ -16630,26 +17751,362 @@ static void on_ext_message(WebKitUserContentManager *manager, JSCValue *value, g
     } else if (method == NULL) {
         g_set_error(&error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "missing chrome method");
     } else if (strcmp(method, "storage.get") == 0) {
+        char *area = args != NULL ? ext_jsc_string_prop(args, "area") : NULL;
+        if (area == NULL) area = g_strdup("local");
+        if (strcmp(area, "sync") == 0) {
+            g_free(area);
+            area = g_strdup("local");
+        }
         JSCValue *keys = args != NULL ? ext_jsc_prop(args, "keys") : NULL;
-        reply = ext_storage_get_json(app, ext->id, keys);
+        reply = ext_storage_get_json_area(app, ext->id, area, keys);
         if (keys != NULL) g_object_unref(keys);
-    } else if (strcmp(method, "storage.set") == 0) {
-        JSCValue *items = args != NULL ? ext_jsc_prop(args, "items") : NULL;
-        if (ext_storage_set_items(app, ext->id, items, &error))
+        g_free(area);
+    } else if (strcmp(method, "storage.set") == 0 || strcmp(method, "storage.remove") == 0 ||
+               strcmp(method, "storage.clear") == 0) {
+        char *area = args != NULL ? ext_jsc_string_prop(args, "area") : NULL;
+        if (area == NULL) area = g_strdup("local");
+        if (strcmp(area, "sync") == 0) {
+            g_free(area);
+            area = g_strdup("local");
+        }
+        GString *changes = g_string_new("{");
+        gboolean first_change = TRUE;
+        gboolean ok = TRUE;
+        if (strcmp(method, "storage.set") == 0) {
+            JSCValue *items = args != NULL ? ext_jsc_prop(args, "items") : NULL;
+            ok = ext_storage_set_items_area(app, ext->id, area, items, changes, &first_change, &error);
+            if (items != NULL) g_object_unref(items);
+        } else if (strcmp(method, "storage.remove") == 0) {
+            JSCValue *keys = args != NULL ? ext_jsc_prop(args, "keys") : NULL;
+            ok = ext_storage_remove_keys_area(app, ext->id, area, keys, changes, &first_change, &error);
+            if (keys != NULL) g_object_unref(keys);
+        } else {
+            ext_storage_clear_area(app, ext->id, area, changes, &first_change);
+        }
+        if (ok) {
+            g_string_append_c(changes, '}');
+            if (!first_change)
+                ext_broadcast_storage_changed(app, ext->id, ext_area_is_session(area) ? "session" : "local",
+                                              changes->str);
             reply = g_strdup("null");
-        if (items != NULL) g_object_unref(items);
-    } else if (strcmp(method, "storage.remove") == 0) {
+        }
+        g_string_free(changes, TRUE);
+        g_free(area);
+    } else if (strcmp(method, "storage.getBytesInUse") == 0) {
+        char *area = args != NULL ? ext_jsc_string_prop(args, "area") : NULL;
+        if (area == NULL) area = g_strdup("local");
+        if (strcmp(area, "sync") == 0) {
+            g_free(area);
+            area = g_strdup("local");
+        }
         JSCValue *keys = args != NULL ? ext_jsc_prop(args, "keys") : NULL;
-        if (ext_storage_remove_keys(app, ext->id, keys, &error))
-            reply = g_strdup("null");
+        reply = ext_storage_bytes_in_use_area(app, ext->id, area, keys);
         if (keys != NULL) g_object_unref(keys);
-    } else if (strcmp(method, "storage.clear") == 0) {
-        extension_storage_clear(app->extension_storage, ext->id);
-        reply = g_strdup("null");
+        g_free(area);
     } else if (strcmp(method, "tabs.query") == 0) {
         JSCValue *query = args != NULL ? ext_jsc_prop(args, "query") : NULL;
-        reply = ext_tabs_query_json(app, query);
+        reply = ext_tabs_query_json_area(app, query);
         if (query != NULL) g_object_unref(query);
+    } else if (strcmp(method, "tabs.get") == 0) {
+        gint64 tab_id = args != NULL ? ext_jsc_int_prop(args, "tabId", -1) : -1;
+        Tab *tab = tab_id >= 0 ? ext_tab_by_id(app, (guint)tab_id) : NULL;
+        if (tab == NULL)
+            g_set_error(&error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "No tab with id: %" G_GINT64_FORMAT,
+                        tab_id);
+        else
+            reply = ext_tab_json(app, tab);
+    } else if (strcmp(method, "tabs.create") == 0) {
+        JSCValue *props = args != NULL ? ext_jsc_prop(args, "props") : NULL;
+        char *url = props != NULL ? ext_jsc_string_prop(props, "url") : NULL;
+        gboolean active = props != NULL ? ext_jsc_bool_prop(props, "active", TRUE) : TRUE;
+        if (app->active_space == NULL) {
+            Space *space = add_space_ui(app, "Personal", TRUE);
+            switch_space(app, space);
+        }
+        Tab *tab = app_open_tab_in(app, app->active_space, url != NULL && url[0] != '\0' ? url : NULL,
+                                   FALSE, NULL);
+        if (tab != NULL && active) activate_tab(app, tab);
+        reply = tab != NULL ? ext_tab_json(app, tab) : g_strdup("null");
+        g_free(url);
+        if (props != NULL) g_object_unref(props);
+    } else if (strcmp(method, "tabs.update") == 0) {
+        JSCValue *props = args != NULL ? ext_jsc_prop(args, "props") : NULL;
+        gint64 tab_id = args != NULL ? ext_jsc_int_prop(args, "tabId", -1) : -1;
+        Tab *tab = tab_id >= 0 ? ext_tab_by_id(app, (guint)tab_id) : NULL;
+        if (tab == NULL) {
+            g_set_error(&error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "No tab with id: %" G_GINT64_FORMAT,
+                        tab_id);
+        } else {
+            char *url = props != NULL ? ext_jsc_string_prop(props, "url") : NULL;
+            gboolean active = props != NULL ? ext_jsc_bool_prop(props, "active", FALSE) : FALSE;
+            if (url != NULL && url[0] != '\0' && tab->view != NULL)
+                webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), url);
+            if (active) activate_tab(app, tab);
+            reply = ext_tab_json(app, tab);
+            g_free(url);
+        }
+        if (props != NULL) g_object_unref(props);
+    } else if (strcmp(method, "tabs.remove") == 0) {
+        JSCValue *tab_ids = args != NULL ? ext_jsc_prop(args, "tabIds") : NULL;
+        GArray *ids = g_array_new(FALSE, FALSE, sizeof(guint));
+        ext_collect_tab_ids(tab_ids, ids);
+        if (tab_ids != NULL) g_object_unref(tab_ids);
+        for (guint i = 0; i < ids->len; i++) {
+            guint tab_id = g_array_index(ids, guint, i);
+            Tab *tab = ext_tab_by_id(app, tab_id);
+            if (tab != NULL) close_tab(app, tab);
+        }
+        g_array_unref(ids);
+        reply = g_strdup("null");
+    } else if (strcmp(method, "tabs.sendMessage") == 0) {
+        gint64 tab_id = args != NULL ? ext_jsc_int_prop(args, "tabId", -1) : -1;
+        Tab *tab = tab_id >= 0 ? ext_tab_by_id(app, (guint)tab_id) : NULL;
+        JSCValue *message = args != NULL ? ext_jsc_prop(args, "message") : NULL;
+        char *message_json = message != NULL ? jsc_value_to_json(message, 0) : NULL;
+        if (message_json == NULL) message_json = g_strdup("null");
+        if (tab == NULL) {
+            g_set_error(&error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "No tab with id: %" G_GINT64_FORMAT,
+                        tab_id);
+        } else if (tab->view == NULL) {
+            g_set_error(&error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "The tab is sleeping or has no page");
+        } else {
+            char *sender_json = ext_sender_json(app, view, ext);
+            ext_deliver_message(app, ext, tab->view, view, id, message_json, sender_json);
+            deferred = TRUE;
+            g_free(sender_json);
+        }
+        g_free(message_json);
+        if (message != NULL) g_object_unref(message);
+    } else if (strcmp(method, "windows.getAll") == 0) {
+        char *window = ext_window_json(app, TRUE);
+        reply = g_strdup_printf("[%s]", window);
+        g_free(window);
+    } else if (strcmp(method, "windows.getCurrent") == 0) {
+        reply = ext_window_json(app, TRUE);
+    } else if (strcmp(method, "runtime.sendMessage") == 0) {
+        JSCValue *message = args != NULL ? ext_jsc_prop(args, "message") : NULL;
+        char *message_json = message != NULL ? jsc_value_to_json(message, 0) : NULL;
+        if (message_json == NULL) message_json = g_strdup("null");
+        GtkWidget *target = ext_message_target(app, ext->id, view);
+        if (target == NULL) {
+            g_set_error(&error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                        "Could not establish connection. Receiving end does not exist.");
+        } else {
+            char *sender_json = ext_sender_json(app, view, ext);
+            ext_deliver_message(app, ext, target, view, id, message_json, sender_json);
+            deferred = TRUE;
+            g_free(sender_json);
+        }
+        g_free(message_json);
+        if (message != NULL) g_object_unref(message);
+    } else if (strcmp(method, "runtime.messageReply") == 0) {
+        char *token = args != NULL ? ext_jsc_string_prop(args, "token") : NULL;
+        gboolean has_response = args != NULL ? ext_jsc_bool_prop(args, "hasResponse", FALSE) : FALSE;
+        gboolean no_receiver = args != NULL ? ext_jsc_bool_prop(args, "noReceiver", FALSE) : FALSE;
+        ExtPending *p = ext_pending_take(app, token, 0);
+        if (p != NULL) {
+            if (p->requester != NULL && p->reply_id != NULL) {
+                if (no_receiver) {
+                    ext_send_reply(WEBKIT_WEB_VIEW(p->requester), p->reply_id, FALSE,
+                                   "Could not establish connection. Receiving end does not exist.");
+                } else if (has_response) {
+                    JSCValue *response = ext_jsc_prop(args, "response");
+                    char *response_json = response != NULL ? jsc_value_to_json(response, 0) : NULL;
+                    if (response_json == NULL) response_json = g_strdup("null");
+                    char *envelope = g_strdup_printf(
+                        "{\"__searchExtEnvelope\":true,\"hasResponse\":true,\"response\":%s}",
+                        response_json);
+                    ext_send_reply(WEBKIT_WEB_VIEW(p->requester), p->reply_id, TRUE, envelope);
+                    g_free(envelope);
+                    g_free(response_json);
+                    if (response != NULL) g_object_unref(response);
+                } else {
+                    ext_send_reply(WEBKIT_WEB_VIEW(p->requester), p->reply_id, TRUE,
+                                   "{\"__searchExtEnvelope\":true,\"hasResponse\":false}");
+                }
+            }
+            ext_pending_free(p);
+        }
+        g_free(token);
+        reply = g_strdup("null");
+    } else if (strcmp(method, "runtime.openOptionsPage") == 0) {
+        if (ext->options_page == NULL) {
+            g_set_error(&error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "extension has no options page");
+        } else {
+            extensions_open_page(app, ext, ext->options_page, "Extension Options");
+            reply = g_strdup("null");
+        }
+    } else if (strcmp(method, "scripting.executeScript") == 0) {
+        JSCValue *details = args != NULL ? ext_jsc_prop(args, "details") : NULL;
+        Tab *tab = ext_details_target_tab(app, details, &error);
+        if (tab != NULL) {
+            char *body = ext_scripting_script_body(ext, details, &error);
+            if (body != NULL) {
+                char *shim = extensions_content_shim_js(ext);
+                ExtPending *p = ext_pending_add(app, view, WEBKIT_WEB_VIEW(tab->view), id, 1);
+                char *qext = extensions_json_quote(ext->id);
+                char *qtok = extensions_json_quote(p->token);
+                char *js = g_strdup_printf(
+                    "(function(){var __tok=%s,__ext=%s;"
+                    "function __done(ok,result){try{window.webkit.messageHandlers.searchext.postMessage("
+                    "{id:__ext+':0',ext:__ext,method:'scripting.result',"
+                    "args:{token:__tok,ok:ok,result:result===undefined?null:result}});}catch(e){}}"
+                    "try{var __r=(function(chrome){%s}).call(window, %s);"
+                    "if(__r&&typeof __r.then==='function')__r.then(function(v){__done(true,v);},"
+                    "function(e){__done(false,String(e&&e.message||e));});else __done(true,__r);}"
+                    "catch(e){__done(false,String(e&&e.message||e));}})();",
+                    qtok, qext, body, shim);
+                ext_eval_js_on_view(WEBKIT_WEB_VIEW(tab->view), js);
+                deferred = TRUE;
+                g_free(js);
+                g_free(qext);
+                g_free(qtok);
+                g_free(shim);
+                g_free(body);
+            }
+        }
+        if (details != NULL) g_object_unref(details);
+    } else if (strcmp(method, "scripting.insertCSS") == 0 ||
+               strcmp(method, "scripting.removeCSS") == 0) {
+        JSCValue *details = args != NULL ? ext_jsc_prop(args, "details") : NULL;
+        char *css = ext_scripting_css(ext, details, &error);
+        if (css != NULL) {
+            Tab *tab = ext_details_target_tab(app, details, &error);
+            if (tab != NULL) {
+                char *qcss = extensions_json_quote(css);
+                char *style_id = g_strdup_printf("search-ext-script-css-%s-%u", ext->id,
+                                                 g_str_hash(css));
+                char *qstyle_id = extensions_json_quote(style_id);
+                char *js;
+                if (strcmp(method, "scripting.insertCSS") == 0) {
+                    js = g_strdup_printf(
+                        "(function(){var css=%s;var sid=%s;var s=document.getElementById(sid);"
+                        "if(!s){s=document.createElement('style');s.id=sid;"
+                        "(document.head||document.documentElement).appendChild(s);}"
+                        "s.textContent=css;})();",
+                        qcss, qstyle_id);
+                } else {
+                    js = g_strdup_printf(
+                        "(function(){var s=document.getElementById(%s);if(s&&s.parentNode)s.parentNode.removeChild(s);})();",
+                        qstyle_id);
+                }
+                ext_eval_js_on_view(WEBKIT_WEB_VIEW(tab->view), js);
+                g_free(js);
+                g_free(style_id);
+                g_free(qstyle_id);
+                g_free(qcss);
+                reply = g_strdup("null");
+            }
+            g_free(css);
+        }
+        if (details != NULL) g_object_unref(details);
+    } else if (strcmp(method, "scripting.result") == 0) {
+        char *token = args != NULL ? ext_jsc_string_prop(args, "token") : NULL;
+        gboolean ok = args != NULL ? ext_jsc_bool_prop(args, "ok", FALSE) : FALSE;
+        ExtPending *p = ext_pending_take(app, token, 1);
+        if (p != NULL) {
+            if (p->requester != NULL && p->reply_id != NULL) {
+                if (ok) {
+                    JSCValue *result = ext_jsc_prop(args, "result");
+                    char *result_json = result != NULL ? jsc_value_to_json(result, 0) : NULL;
+                    if (result_json == NULL) result_json = g_strdup("null");
+                    char *payload = g_strdup_printf("[{\"frameId\":0,\"result\":%s}]", result_json);
+                    ext_send_reply(WEBKIT_WEB_VIEW(p->requester), p->reply_id, TRUE, payload);
+                    g_free(payload);
+                    g_free(result_json);
+                    if (result != NULL) g_object_unref(result);
+                } else {
+                    JSCValue *result = ext_jsc_prop(args, "result");
+                    char *message = result != NULL && jsc_value_is_string(result)
+                                        ? jsc_value_to_string(result)
+                                        : g_strdup("script failed");
+                    ext_send_reply(WEBKIT_WEB_VIEW(p->requester), p->reply_id, FALSE, message);
+                    g_free(message);
+                    if (result != NULL) g_object_unref(result);
+                }
+            }
+            ext_pending_free(p);
+        }
+        g_free(token);
+        reply = g_strdup("null");
+    } else if (strcmp(method, "action.setBadgeText") == 0) {
+        JSCValue *details = args != NULL ? ext_jsc_prop(args, "details") : NULL;
+        char *text = details != NULL ? ext_jsc_string_prop(details, "text") : NULL;
+        if (text == NULL) text = g_strdup("");
+        if (app->ext_badges != NULL) {
+            if (text[0] == '\0')
+                g_hash_table_remove(app->ext_badges, ext->id);
+            else
+                g_hash_table_replace(app->ext_badges, g_strdup(ext->id), g_strdup(text));
+        }
+        g_free(text);
+        if (details != NULL) g_object_unref(details);
+        extensions_refresh_sidebar(app);
+        reply = g_strdup("null");
+    } else if (strcmp(method, "action.getBadgeText") == 0) {
+        JSCValue *details = args != NULL ? ext_jsc_prop(args, "details") : NULL;
+        if (details != NULL) g_object_unref(details);
+        const char *badge = app->ext_badges != NULL
+                                ? g_hash_table_lookup(app->ext_badges, ext->id)
+                                : NULL;
+        reply = extensions_json_quote(badge != NULL ? badge : "");
+    } else if (strcmp(method, "action.setBadgeBackgroundColor") == 0 ||
+               strcmp(method, "action.setIcon") == 0 || strcmp(method, "action.setPopup") == 0) {
+        JSCValue *details = args != NULL ? ext_jsc_prop(args, "details") : NULL;
+        if (strcmp(method, "action.setBadgeBackgroundColor") == 0 && details != NULL &&
+            app->ext_badge_colors != NULL) {
+            char *color = ext_jsc_string_prop(details, "color");
+            if (color != NULL && color[0] != '\0')
+                g_hash_table_replace(app->ext_badge_colors, g_strdup(ext->id), g_strdup(color));
+            g_free(color);
+        }
+        if (details != NULL) g_object_unref(details);
+        reply = g_strdup("null");
+    } else if (strcmp(method, "action.setTitle") == 0) {
+        JSCValue *details = args != NULL ? ext_jsc_prop(args, "details") : NULL;
+        char *title = details != NULL ? ext_jsc_string_prop(details, "title") : NULL;
+        if (app->ext_titles != NULL) {
+            if (title == NULL || title[0] == '\0')
+                g_hash_table_remove(app->ext_titles, ext->id);
+            else
+                g_hash_table_replace(app->ext_titles, g_strdup(ext->id), g_strdup(title));
+        }
+        g_free(title);
+        if (details != NULL) g_object_unref(details);
+        extensions_refresh_sidebar(app);
+        reply = g_strdup("null");
+    } else if (strcmp(method, "action.getTitle") == 0) {
+        const char *override = app->ext_titles != NULL
+                                   ? g_hash_table_lookup(app->ext_titles, ext->id)
+                                   : NULL;
+        const char *title = override != NULL && override[0] != '\0'
+                                ? override
+                                : (ext->action_title != NULL && ext->action_title[0] != '\0'
+                                       ? ext->action_title
+                                       : ext->name);
+        reply = extensions_json_quote(title != NULL ? title : "");
+    } else if (strcmp(method, "clients.matchAll") == 0) {
+        GString *out = g_string_new("[");
+        gboolean first = TRUE;
+        for (guint i = 0; i < app->spaces->len; i++) {
+            Space *space = g_ptr_array_index(app->spaces, i);
+            for (guint j = 0; j < space->tabs->len; j++) {
+                Tab *tab = g_ptr_array_index(space->tabs, j);
+                const char *url = tab_url(tab);
+                if (url == NULL) url = "";
+                char *qurl = extensions_json_quote(url);
+                if (!first) g_string_append_c(out, ',');
+                first = FALSE;
+                g_string_append_printf(
+                    out,
+                    "{\"id\":\"%u\",\"url\":%s,\"focused\":%s,\"visibilityState\":\"visible\","
+                    "\"frameType\":\"top-level\",\"type\":\"window\"}",
+                    tab->ext_tab_id, qurl, tab == app->active ? "true" : "false");
+                g_free(qurl);
+            }
+        }
+        g_string_append_c(out, ']');
+        reply = g_string_free(out, FALSE);
     } else if (strcmp(method, "native.sendMessage") == 0) {
         char *host = ext_jsc_string_prop(args, "host");
         JSCValue *message = args != NULL ? ext_jsc_prop(args, "message") : NULL;
@@ -16669,7 +18126,7 @@ static void on_ext_message(WebKitUserContentManager *manager, JSCValue *value, g
         g_set_error(&error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
                     "chrome method %s is not supported by this loader", method);
     }
-    if (id != NULL) {
+    if (!deferred && id != NULL) {
         if (error == NULL && reply != NULL)
             ext_send_reply(view, id, TRUE, reply);
         else
@@ -25417,6 +26874,7 @@ static gboolean on_window_close(GtkWindow *window, gpointer data) {
     if (g_front_app == app) {
         g_front_app = rt != NULL && rt->apps->len > 0 ? g_ptr_array_index(rt->apps, rt->apps->len - 1) : NULL;
     }
+    extensions_free_host(app);
     app->window = NULL;
     return FALSE;
 }
@@ -26536,6 +27994,13 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     char *ext_storage_path = app_data_path(app, "extension-storage.ini");
     app->extension_storage = extension_storage_open(ext_storage_path);
     g_free(ext_storage_path);
+    app->ext_workers = g_ptr_array_new_with_free_func(ext_view_free);
+    app->ext_pages = g_ptr_array_new_with_free_func(ext_page_view_free);
+    app->ext_pending = g_ptr_array_new_with_free_func(ext_pending_free);
+    app->ext_session_storage = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    app->ext_badges = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    app->ext_badge_colors = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    app->ext_titles = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 
     Shared *shared = shared_for_profile(rt, pid);
     app->history = shared->history;
@@ -27432,6 +28897,7 @@ static void app_build_window(App *app, gboolean restore) {
         }
         if (rt != NULL) rt->local_scheme_registered = TRUE;
     }
+    extensions_sync_workers(app);
 
     gboolean restored = FALSE;
     if (restore && app->settings->restore_session) restored = restore_session(app);

@@ -341,14 +341,14 @@ static const SettingsEntry entries[] = {
      "Pick a folder with manifest.json; its permissions are shown before anything is added.",
      "extensions unpacked load folder manifest json permissions content script popup"},
     {"extensions.crx", "extensions", "Install from CRX",
-     "Unpack a CRX2/CRX3 package after container, SHA-256 and key-id checks (signature not cryptographically verified).",
+     "Unpack a CRX2/CRX3 package after container, key-id and RSA/ECDSA signature verification.",
      "extensions crx chrome web store package install signature sha256"},
     {"extensions.installed", "extensions", "Installed extensions",
      "Enable, disable, reload, remove or open popup/options pages of installed extensions.",
      "extensions list installed enable disable toggle reload remove popup options"},
     {"extensions.limits", "extensions", "Extension engine limits",
-     "The port uses its own lightweight loader because WebKitGTK 2.54.5 here has ENABLE_WK_WEB_EXTENSIONS=OFF.",
-     "extensions webkit web extension engine limits unsupported background service worker native messaging"},
+     "The port uses its own loader because WebKitGTK 2.54.5 here has ENABLE_WK_WEB_EXTENSIONS=OFF: no engine Service Worker/fetch interception, isolated worlds or webRequest.",
+     "extensions webkit web extension engine limits unsupported background service worker native messaging chrome-extension scripting alarms"},
 };
 
 const SettingsPageInfo *settings_index_pages(gsize *count) {

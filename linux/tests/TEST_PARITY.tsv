@@ -70,7 +70,7 @@ Tests/SearchTests/ContactFillTests.swift	swift	19		macos-only	Contacts framework
 Tests/SearchTests/CopyAddressTabTests.swift	swift	1		pending	copy-address action exists (test_menu.c); peek/tab target behavior untested
 Tests/SearchTests/CrashCountTests.swift	swift	2		pending	crash-loop reload limit missing in Linux port
 Tests/SearchTests/CrashLoopTests.swift	swift	9		pending	Web-process crash-loop guard/reload recovery not ported to Linux
-Tests/SearchTests/CrxLengthTests.swift	swift	4		pending	CRX parse/key-id checked in test_extensions.c; cryptographic signature verification not implemented
+Tests/SearchTests/CrxLengthTests.swift	swift	4		pending	CRX parse/key-id/signature checked in test_extensions.c (RSA/ECDSA verified, tampered rejected); remaining length/truncation edge cases pending
 Tests/SearchTests/CustomFiltersTests.swift	swift	4		pending	custom rules covered by test_filters.c/test_adblock.c; subscription refresh/manifest tests missing
 Tests/SearchTests/DNSRetryTests.swift	swift	14		pending	DNS retry basic run covered by ui_http_auth_xvfb.sh; backoff/eligibility rules untested
 Tests/SearchTests/DataLossTests.swift	swift	13		pending	file backup/recovery before replace missing in Linux port
@@ -134,7 +134,7 @@ Tests/SearchTests/ExtensionUpdateTests.swift	swift	4		pending	Extension update s
 Tests/SearchTests/ExtensionWakeInjectTests.swift	swift	2		pending	extension worker wake injection dedupe missing in Linux port
 Tests/SearchTests/ExtensionWatchShimTests.swift	swift	8		pending	Shim tabGroups/idle event ports not implemented in Linux shim
 Tests/SearchTests/ExtensionWatchTests.swift	swift	13		pending	Extension tab-group/idle event watching not implemented in Linux lightweight extension loader
-Tests/SearchTests/ExtensionWorkerLinkTests.swift	swift	3		pending	extension workers not supported in Linux loader
+Tests/SearchTests/ExtensionWorkerLinkTests.swift	swift	3		pending	background worker shim exists (hidden WebView + ServiceWorkerGlobalScope, test_background_context); WebKit worker link/wake-up recovery not ported
 Tests/SearchTests/ExtensionWorkerPortTests.swift	swift	14		pending	extension worker port/observer behavior not in Linux lightweight loader
 Tests/SearchTests/ExtensionsAtAddressTests.swift	swift	7		pending	Extension icons beside address field layout feature missing in Linux UI (only sidebar extension button row)
 Tests/SearchTests/FaviconMemoryTests.swift	swift	3		pending	Linux uses WebKit favicon directly; no favicon cache memory cap/clear on history test
@@ -582,7 +582,7 @@ Tests/edge_to_edge.py	python	1		pending	Page-as-a-card / edge-to-edge chrome lay
 Tests/embedded_windows.py	python	1		pending	extension embedded panel/popup sign-in flow not in Linux lightweight extension loader
 Tests/engine_suggestions.py	python	1	linux/tests/test_suggest.c	ported	engine suggestion endpoints/privacy/parse/merge/HTTP
 Tests/escape_stops.py	python	1		pending	Escape-stops-loading setting and key layering missing in Linux port
-Tests/extension_background_page.py	python	1		pending	extension background page engine missing in Linux port
+Tests/extension_background_page.py	python	1		pending	hidden WebView background context with ServiceWorkerGlobalScope shim exists (test_background_context); real WebKit background page engine/wake semantics missing
 Tests/extension_chrome_version.py	python	1		pending	Linux extension shim does not report a Chrome version override; no test
 Tests/extension_clipboard_copy.py	python	1		pending	clipboardWrite extension API not implemented in Linux lightweight extension loader
 Tests/extension_command_keys.py	python	1		pending	extension manifest commands not ported

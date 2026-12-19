@@ -20,6 +20,7 @@
     <file>media.js</file>
     <file>ai-page.js</file>
     <file>doc.js</file>
+    <file>extension-shim.js</file>
     <file>whatsnew.txt</file>
   </gresource>
 </gresources>

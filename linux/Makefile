@@ -53,11 +53,11 @@ LIBS := \
 	-lwebkitgtk-6.0 -ljavascriptcoregtk-6.0 -lgtk-4 \
 	-lpangocairo-1.0 -lpango-1.0 -lcairo -lcairo-gobject \
 	-lgdk_pixbuf-2.0 -lgraphene-1.0 -lharfbuzz -lsoup-3.0 \
-	-lsecret-1 -lnettle -lgio-2.0 -lgmodule-2.0 -lgobject-2.0 -lglib-2.0 -lm -lz
+	-lsecret-1 -lnettle -lhogweed -lgmp -lgio-2.0 -lgmodule-2.0 -lgobject-2.0 -lglib-2.0 -lm -lz
 else
 PKG_MODULES := gtk4 webkitgtk-6.0 libsecret-1 libsoup-3.0
 INCLUDES := $(shell pkg-config --cflags $(PKG_MODULES))
-LIBS := $(shell pkg-config --libs $(PKG_MODULES)) -lgmodule-2.0 -lnettle -lm -lz
+LIBS := $(shell pkg-config --libs $(PKG_MODULES)) -lgmodule-2.0 -lnettle -lhogweed -lgmp -lm -lz
 endif
 
 GLIB_CFLAGS := $(shell pkg-config --cflags glib-2.0 gobject-2.0 gio-2.0 2>/dev/null)
@@ -236,8 +236,8 @@ $(BUILD)/test_archive: tests/test_archive.c src/archive.c src/archive.h | $(BUIL
 $(BUILD)/test_docview: tests/test_docview.c src/docview.c src/docview.h src/markdown.c src/markdown.h src/textfile.c src/textfile.h src/internal.c src/internal.h src/archive.c src/archive.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_docview.c src/docview.c src/markdown.c src/textfile.c src/internal.c src/archive.c -lglib-2.0 -lz
 
-$(BUILD)/test_extensions: tests/test_extensions.c src/extensions.c src/extensions.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_extensions.c src/extensions.c -lglib-2.0 -lgio-2.0 -lgobject-2.0
+$(BUILD)/test_extensions: tests/test_extensions.c src/extensions.c src/extensions.h $(BUILD)/resources.o | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_extensions.c src/extensions.c $(BUILD)/resources.o -lglib-2.0 -lgio-2.0 -lgobject-2.0 -lnettle -lhogweed -lgmp
 
 $(BUILD)/test_reading: tests/test_reading.c src/reading.c src/reading.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_reading.c src/reading.c -lglib-2.0 -lm

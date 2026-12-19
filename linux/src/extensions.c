@@ -1,6 +1,14 @@
 #include "extensions.h"
 
 #include <gio/gio.h>
+#include <gmp.h>
+#include <nettle/dsa.h>
+#include <nettle/ecc.h>
+#include <nettle/ecc-curve.h>
+#include <nettle/ecdsa.h>
+#include <nettle/rsa.h>
+#include <nettle/sha1.h>
+#include <nettle/sha2.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -931,11 +939,17 @@ gboolean extension_manifest_parse(const char *dir, Extension **out, GError **err
         if (!parse_string_list(jv_get(background, "scripts"), ext->background_scripts, FALSE,
                                "background.scripts", error))
             goto done;
+        const char *bg_type = jv_string(jv_get(background, "type"));
+        ext->background_module = bg_type != NULL && strcmp(bg_type, "module") == 0;
     }
     ext->id = extension_id_for_path(ext->path);
     ok = TRUE;
 done:
-    if (messages != NULL) g_hash_table_unref(messages);
+    if (!ok && messages != NULL) {
+        g_hash_table_unref(messages);
+        messages = NULL;
+    }
+    ext->messages = messages;
     jval_free(root);
     if (!ok) {
         extension_free(ext);
@@ -958,6 +972,7 @@ void extension_free(Extension *ext) {
     if (ext->host_permissions != NULL) g_ptr_array_unref(ext->host_permissions);
     if (ext->content_scripts != NULL) g_ptr_array_unref(ext->content_scripts);
     if (ext->background_scripts != NULL) g_ptr_array_unref(ext->background_scripts);
+    if (ext->messages != NULL) g_hash_table_unref(ext->messages);
     g_free(ext->popup);
     g_free(ext->options_page);
     g_free(ext->action_title);
@@ -1019,7 +1034,9 @@ char *extension_permission_summary(const Extension *ext) {
     g_ptr_array_unref(seen);
     if (out->len == 0) g_string_append(out, "No special permissions requested.\n");
     if (ext->background_worker != NULL || ext->background_scripts->len > 0)
-        g_string_append(out, "Note: background service worker/scripts are not run.\n");
+        g_string_append(out, "Note: the background script runs in a hidden WebView with a "
+                             "ServiceWorkerGlobalScope-style shim (not a real network-intercepting "
+                             "Service Worker).\n");
     if (out->len > 0 && out->str[out->len - 1] == '\n')
         g_string_truncate(out, out->len - 1);
     return g_string_free(out, FALSE);
@@ -1027,126 +1044,146 @@ char *extension_permission_summary(const Extension *ext) {
 
 // ── chrome.* shim and content-script assembly ──────────────────────────────
 
-static char *chrome_shim_js(const Extension *ext, gboolean install_global) {
-    char *qid = js_quote_string(ext != NULL ? ext->id : "");
-    char *qname = js_quote_string(ext != NULL ? ext->name : "");
+static char *ext_detect_language(void) {
+    const char *names[] = {"SEARCH_LANG", "LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG", NULL};
+    for (int i = 0; names[i] != NULL; i++) {
+        const char *value = g_getenv(names[i]);
+        if (value == NULL || value[0] == '\0') continue;
+        if (!g_ascii_isalpha(value[0]) || !g_ascii_isalpha(value[1])) continue;
+        char lang[3] = {g_ascii_tolower(value[0]), g_ascii_tolower(value[1]), '\0'};
+        if (strcmp(lang, "de") == 0) return g_strdup("de-DE");
+        if (strcmp(lang, "en") == 0) return g_strdup("en-US");
+        if (strcmp(lang, "fr") == 0) return g_strdup("fr-FR");
+        if (strcmp(lang, "es") == 0) return g_strdup("es-ES");
+        if (strcmp(lang, "it") == 0) return g_strdup("it-IT");
+        if (strcmp(lang, "nl") == 0) return g_strdup("nl-NL");
+        return g_strdup(lang);
+    }
+    return g_strdup("en-US");
+}
+
+static char *ext_shim_config_json(const Extension *ext, gboolean worker, gboolean install_global) {
+    const char *ext_id = ext != NULL && ext->id != NULL ? ext->id : "";
+    const char *ext_name = ext != NULL && ext->name != NULL ? ext->name : "";
+    char *qid = extensions_json_quote(ext_id);
+    char *qname = extensions_json_quote(ext_name);
     char *qmanifest = extensions_json_quote(
         ext != NULL && ext->manifest_json != NULL ? ext->manifest_json : "{}");
-    char *base_uri = ext != NULL ? g_filename_to_uri(ext->path, NULL, NULL) : NULL;
-    char *qbase = js_quote_string(base_uri != NULL ? base_uri : "");
-    g_free(base_uri);
-    const char *reuse_existing = install_global
-        ? "  if (window.chrome && window.chrome.runtime && window.chrome.runtime.__searchExtShim && window.chrome.runtime.id === __extId) return window.chrome;\n"
-        : "";
-    const char *install = install_global
-        ? "  if (!window.chrome || !window.chrome.runtime || !window.chrome.runtime.__searchExtShim) {\n"
-          "    try { window.chrome = __extChrome; } catch (e) {}\n"
-          "  }\n"
-        : "";
-    char *js = g_strdup_printf(
-        "(function(){\n"
-        "  var __extId = %s;\n"
-        "%s"
-        "  var __extName = %s;\n"
-        "  var __extBase = %s;\n"
-        "  // One pending table per page, shared by all extension shims. Several\n"
-        "  // extensions can run on the same page: each request is keyed by its\n"
-        "  // extension id, so replies can never land in another extension's shim.\n"
-        "  var __reg = window.__searchExtRegistry;\n"
-        "  if (!__reg || !__reg.pending) { __reg = window.__searchExtRegistry = {pending: {}, seq: 0}; }\n"
-        "  function __send(method, args) {\n"
-        "    return new Promise(function(resolve, reject) {\n"
-        "      if (!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.searchext)) {\n"
-        "        reject(new Error('extension host unavailable')); return;\n"
-        "      }\n"
-        "      var id = __extId + ':' + (++__reg.seq);\n"
-        "      __reg.pending[id] = {resolve: resolve, reject: reject};\n"
-        "      try {\n"
-        "        window.webkit.messageHandlers.searchext.postMessage({id: id, ext: __extId, method: method, args: args || {}});\n"
-        "      } catch (e) { delete __reg.pending[id]; reject(e); }\n"
-        "    });\n"
-        "  }\n"
-        "  if (typeof window.__searchExtReply !== 'function' || !window.__searchExtReply.__searchExtShim) {\n"
-        "    window.__searchExtReply = function(id, ok, payload) {\n"
-        "      var p = __reg.pending[id];\n"
-        "      if (!p) return;\n"
-        "      delete __reg.pending[id];\n"
-        "      if (ok) {\n"
-        "        try { p.resolve(JSON.parse(payload)); } catch (e) { p.reject(e); }\n"
-        "      } else {\n"
-        "        p.reject(new Error(String(payload)));\n"
-        "      }\n"
-        "    };\n"
-        "    window.__searchExtReply.__searchExtShim = true;\n"
-        "  }\n"
-        "  function __cb(promise, callback) {\n"
-        "    if (typeof callback === 'function') {\n"
-        "      promise.then(function(v){ callback(v); }, function(e){\n"
-        "        __extChrome.runtime.lastError = {message: String(e && e.message || e)};\n"
-        "        callback(undefined);\n"
-        "        __extChrome.runtime.lastError = null;\n"
-        "      });\n"
-        "      return undefined;\n"
-        "    }\n"
-        "    return promise;\n"
-        "  }\n"
-        "  var __extChrome = {\n"
-        "    runtime: {\n"
-        "      id: __extId,\n"
-        "      name: __extName,\n"
-        "      __searchExtShim: true,\n"
-        "      lastError: null,\n"
-        "      getManifest: function(){ try { var m = JSON.parse(%s); if (m && typeof m === 'object') { if (typeof m.name === 'string') m.name = __extName; return m; } } catch (e) {} return {manifest_version: 3, name: __extName}; },\n"
-        "      getURL: function(path){\n"
-        "        var p = String(path || '').replace(/^\\/+/, '');\n"
-        "        return __extBase + '/' + p.split('/').map(encodeURIComponent).join('/');\n"
-        "      },\n"
-        "      sendMessage: function(message, callback){\n"
-        "        var p = new Promise(function(resolve){\n"
-        "          try { window.dispatchEvent(new CustomEvent('search-ext-message', {detail: message})); } catch(e) {}\n"
-        "          resolve(undefined);\n"
-        "        });\n"
-        "        return __cb(p, callback);\n"
-        "      },\n"
-        "      sendNativeMessage: function(host, message, callback){\n"
-        "        return __cb(__send('native.sendMessage', {host: String(host), message: message}), callback);\n"
-        "      },\n"
-        "      onMessage: {addListener: function(){}, removeListener: function(){}}\n"
-        "    },\n"
-        "    storage: {\n"
-        "      onChanged: {addListener: function(){}, removeListener: function(){}, hasListener: function(){ return false; }},\n"
-        "      local: {\n"
-        "        get: function(keys, callback){ return __cb(__send('storage.get', {keys: keys === undefined ? null : keys}), callback); },\n"
-        "        set: function(items, callback){ return __cb(__send('storage.set', {items: items || {}}), callback); },\n"
-        "        remove: function(keys, callback){ return __cb(__send('storage.remove', {keys: keys}), callback); },\n"
-        "        clear: function(callback){ return __cb(__send('storage.clear', {}), callback); }\n"
-        "      }\n"
-        "    },\n"
-        "    tabs: {\n"
-        "      query: function(query, callback){\n"
-        "        if (typeof query === 'function') { callback = query; query = {}; }\n"
-        "        return __cb(__send('tabs.query', {query: query || {}}), callback);\n"
-        "      }\n"
-        "    }\n"
-        "  };\n"
-        "%s"
-        "  return __extChrome;\n"
-        "})()\n",
-        qid, reuse_existing, qname, qbase, qmanifest, install);
+    char *base = g_strdup_printf("chrome-extension://%s/", ext_id);
+    char *qbase = extensions_json_quote(base);
+    g_free(base);
+    char *language = ext_detect_language();
+    char *qlang = extensions_json_quote(language);
+    g_free(language);
+    GString *out = g_string_new("{");
+    g_string_append_printf(out,
+        "\"id\":%s,\"name\":%s,\"base\":%s,\"worker\":%s,\"installGlobal\":%s,\"manifest\":%s,\"language\":%s,",
+        qid, qname, qbase, worker ? "true" : "false", install_global ? "true" : "false", qmanifest, qlang);
+#if defined(__aarch64__)
+    g_string_append(out, "\"arch\":\"arm64\",\"nacl_arch\":\"arm64\",");
+#else
+    g_string_append(out, "\"arch\":\"x86_64\",\"nacl_arch\":\"x86-64\",");
+#endif
+    g_string_append(out, "\"i18n\":{");
+    if (ext != NULL && ext->messages != NULL) {
+        GList *keys = g_hash_table_get_keys(ext->messages);
+        keys = g_list_sort(keys, (GCompareFunc)g_strcmp0);
+        gboolean first = TRUE;
+        for (GList *l = keys; l != NULL; l = l->next) {
+            const char *key = l->data;
+            const char *value = g_hash_table_lookup(ext->messages, key);
+            if (value == NULL) continue;
+            char *qkey = extensions_json_quote(key);
+            char *qvalue = extensions_json_quote(value);
+            if (!first) g_string_append_c(out, ',');
+            first = FALSE;
+            g_string_append_printf(out, "%s:%s", qkey, qvalue);
+            g_free(qkey);
+            g_free(qvalue);
+        }
+        g_list_free(keys);
+    }
+    g_string_append(out, "}}");
     g_free(qid);
     g_free(qname);
-    g_free(qbase);
     g_free(qmanifest);
-    return js;
+    g_free(qbase);
+    g_free(qlang);
+    return g_string_free(out, FALSE);
+}
+
+static const char *ext_shim_template(void) {
+    static char *shim_template = NULL;
+    if (shim_template == NULL) {
+        GBytes *bytes = g_resources_lookup_data("/app/search/extension-shim.js",
+                                                G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+        if (bytes != NULL) {
+            gsize size = 0;
+            const char *data = g_bytes_get_data(bytes, &size);
+            shim_template = g_strndup(data, size);
+            g_bytes_unref(bytes);
+        }
+    }
+    if (shim_template == NULL) {
+        g_warning("search: extension-shim.js resource is missing");
+        return "";
+    }
+    return shim_template;
+}
+
+static char *chrome_shim_js(const Extension *ext, gboolean install_global, gboolean worker) {
+    const char *tmpl = ext_shim_template();
+    const char *marker = "/*__SEARCH_EXT_CONFIG__*/null";
+    const char *at = strstr(tmpl, marker);
+    if (at == NULL) return g_strdup(tmpl);
+    char *config = ext_shim_config_json(ext, worker, install_global);
+    GString *out = g_string_new_len(tmpl, (gssize)(at - tmpl));
+    g_string_append(out, config);
+    g_string_append(out, at + strlen(marker));
+    g_free(config);
+    return g_string_free(out, FALSE);
 }
 
 char *extensions_chrome_shim_js(const Extension *ext) {
     // Extension pages (options/popup) use the shim as window.chrome directly.
-    return chrome_shim_js(ext, TRUE);
+    return chrome_shim_js(ext, TRUE, FALSE);
 }
 
-static gboolean read_extension_file(const Extension *ext, const char *rel_path, char **out,
-                                    GError **error) {
+char *extensions_content_shim_js(const Extension *ext) {
+    return chrome_shim_js(ext, FALSE, FALSE);
+}
+
+char *extensions_service_worker_shim_js(const Extension *ext) {
+    return chrome_shim_js(ext, TRUE, TRUE);
+}
+
+char *extensions_background_html(const Extension *ext) {
+    if (ext == NULL) return NULL;
+    gboolean has_worker = ext->background_worker != NULL && ext->background_worker[0] != '\0';
+    gboolean has_scripts = ext->background_scripts != NULL && ext->background_scripts->len > 0;
+    if (!has_worker && !has_scripts) return NULL;
+    GString *html = g_string_new(
+        "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>background</title></head><body>\n");
+    if (has_worker) {
+        char *escaped = g_markup_escape_text(ext->background_worker, -1);
+        g_string_append_printf(html, "<script%s src=\"chrome-extension://%s/%s\"></script>\n",
+                               ext->background_module ? " type=\"module\"" : "", ext->id, escaped);
+        g_free(escaped);
+    } else {
+        for (guint i = 0; i < ext->background_scripts->len; i++) {
+            const char *script = g_ptr_array_index(ext->background_scripts, i);
+            char *escaped = g_markup_escape_text(script, -1);
+            g_string_append_printf(html, "<script src=\"chrome-extension://%s/%s\"></script>\n", ext->id,
+                                   escaped);
+            g_free(escaped);
+        }
+    }
+    g_string_append(html, "</body></html>\n");
+    return g_string_free(html, FALSE);
+}
+
+gboolean extension_read_file(const Extension *ext, const char *rel_path, char **out,
+                             GError **error) {
     if (!safe_rel_path(rel_path)) {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "unsafe extension path: %s",
                     rel_path ? rel_path : "(null)");
@@ -1186,7 +1223,7 @@ char *extension_content_script_source(const Extension *ext, const ExtContentScri
     for (guint i = 0; i < script->js->len; i++) {
         const char *path = g_ptr_array_index(script->js, i);
         char *source = NULL;
-        if (!read_extension_file(ext, path, &source, error)) {
+        if (!extension_read_file(ext, path, &source, error)) {
             g_string_free(out, TRUE);
             return NULL;
         }
@@ -1202,7 +1239,7 @@ char *extension_content_script_source(const Extension *ext, const ExtContentScri
         for (guint i = 0; i < script->css->len; i++) {
             const char *path = g_ptr_array_index(script->css, i);
             char *source = NULL;
-            if (!read_extension_file(ext, path, &source, error)) {
+            if (!extension_read_file(ext, path, &source, error)) {
                 g_string_free(css, TRUE);
                 g_string_free(out, TRUE);
                 return NULL;
@@ -1233,7 +1270,7 @@ char *extension_content_script_source(const Extension *ext, const ExtContentScri
     // own chrome global) cannot steal each other's id, getURL base or storage.
     // It stays local: the page and MAIN-world scripts must not see a shim.
     if (!main_world) {
-        char *shim = chrome_shim_js(ext, FALSE);
+        char *shim = chrome_shim_js(ext, FALSE, FALSE);
         g_string_append(out, "\n}).call(window, ");
         g_string_append(out, shim);
         g_string_append(out, ");\n");
@@ -1580,6 +1617,7 @@ gboolean extensions_store_reload(ExtensionsStore *store, const char *id, GError 
 
 void crx_info_free(CrxInfo *info) {
     if (info == NULL) return;
+    g_free(info->signature_algorithm);
     g_free(info->crx_id);
     g_free(info->payload_sha256);
     g_free(info);
@@ -1635,14 +1673,15 @@ static gboolean pb_read_bytes(const guint8 *data, gsize len, gsize *pos, const g
     return TRUE;
 }
 
-static gboolean parse_asymmetric_proof(const guint8 *data, gsize len, GBytes **pubkey,
+static gboolean parse_asymmetric_proof(const guint8 *data, gsize len, GBytes **pubkey, GBytes **sig,
                                        gboolean *complete) {
     *pubkey = NULL;
+    *sig = NULL;
     *complete = FALSE;
     gsize pos = 0;
     const guint8 *key = NULL;
     gsize key_len = 0;
-    const guint8 *sig = NULL;
+    const guint8 *signature = NULL;
     gsize sig_len = 0;
     while (pos < len) {
         guint64 tag = 0;
@@ -1652,13 +1691,14 @@ static gboolean parse_asymmetric_proof(const guint8 *data, gsize len, GBytes **p
         if (field == 1 && wire == 2) {
             if (!pb_read_bytes(data, len, &pos, &key, &key_len)) return FALSE;
         } else if (field == 2 && wire == 2) {
-            if (!pb_read_bytes(data, len, &pos, &sig, &sig_len)) return FALSE;
+            if (!pb_read_bytes(data, len, &pos, &signature, &sig_len)) return FALSE;
         } else if (!pb_skip_field(data, len, &pos, wire)) {
             return FALSE;
         }
     }
     if (key != NULL && key_len > 0) *pubkey = g_bytes_new(key, key_len);
-    *complete = key != NULL && key_len > 0 && sig != NULL && sig_len > 0;
+    if (signature != NULL && sig_len > 0) *sig = g_bytes_new(signature, sig_len);
+    *complete = key != NULL && key_len > 0 && signature != NULL && sig_len > 0;
     return TRUE;
 }
 
@@ -1683,6 +1723,236 @@ static gboolean parse_signed_header_data(const guint8 *data, gsize len, guint8 c
         }
     }
     return TRUE;
+}
+
+// ── CRX public-key parsing and signature verification (nettle) ──────────────
+
+typedef struct {
+    const guint8 *data;
+    gsize len;
+    gsize pos;
+} CrxDer;
+
+static gboolean crx_der_read(CrxDer *r, guint8 *tag, const guint8 **val, gsize *val_len) {
+    if (r->pos + 2 > r->len) return FALSE;
+    guint8 t = r->data[r->pos++];
+    if ((t & 0x1f) == 0x1f) return FALSE; // multi-byte tags are not used here
+    guint8 l = r->data[r->pos++];
+    gsize len = 0;
+    if ((l & 0x80) == 0) {
+        len = l;
+    } else {
+        gsize n = l & 0x7f;
+        if (n == 0 || n > 4 || r->pos + n > r->len) return FALSE;
+        for (gsize i = 0; i < n; i++) len = (len << 8) | r->data[r->pos++];
+    }
+    if (len > r->len - r->pos) return FALSE;
+    *tag = t;
+    *val = r->data + r->pos;
+    *val_len = len;
+    r->pos += len;
+    return TRUE;
+}
+
+static gboolean crx_der_integer_to_mpz(const guint8 *val, gsize len, mpz_t out) {
+    if (len == 0 || (val[0] & 0x80) != 0) return FALSE; // negative INTEGER
+    mpz_import(out, len, 1, 1, 1, 0, val);
+    return TRUE;
+}
+
+// SubjectPublicKeyInfo with rsaEncryption: SEQUENCE { SEQUENCE { OID, NULL },
+// BIT STRING { SEQUENCE { INTEGER n, INTEGER e } } }.
+static gboolean crx_parse_rsa_spki(const guint8 *key, gsize len, mpz_t n, mpz_t e) {
+    static const guint8 rsa_oid[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01};
+    CrxDer r = {key, len, 0};
+    guint8 tag;
+    const guint8 *seq;
+    gsize seq_len;
+    if (!crx_der_read(&r, &tag, &seq, &seq_len) || tag != 0x30 || r.pos != len) return FALSE;
+    CrxDer outer = {seq, seq_len, 0};
+    guint8 atag;
+    const guint8 *alg;
+    gsize alg_len;
+    if (!crx_der_read(&outer, &atag, &alg, &alg_len) || atag != 0x30) return FALSE;
+    CrxDer a = {alg, alg_len, 0};
+    guint8 otag;
+    const guint8 *oid;
+    gsize oid_len;
+    if (!crx_der_read(&a, &otag, &oid, &oid_len) || otag != 0x06) return FALSE;
+    if (oid_len != sizeof rsa_oid || memcmp(oid, rsa_oid, sizeof rsa_oid) != 0) return FALSE;
+    if (a.pos < a.len) {
+        guint8 ntag;
+        const guint8 *null_body;
+        gsize null_len;
+        if (!crx_der_read(&a, &ntag, &null_body, &null_len) || ntag != 0x05 || null_len != 0)
+            return FALSE;
+    }
+    if (a.pos != a.len) return FALSE;
+    guint8 btag;
+    const guint8 *bits;
+    gsize bits_len;
+    if (!crx_der_read(&outer, &btag, &bits, &bits_len) || btag != 0x03 || bits_len < 2 ||
+        bits[0] != 0)
+        return FALSE;
+    if (outer.pos != outer.len) return FALSE;
+    CrxDer b = {bits + 1, bits_len - 1, 0};
+    guint8 ktag;
+    const guint8 *key_seq;
+    gsize key_len;
+    if (!crx_der_read(&b, &ktag, &key_seq, &key_len) || ktag != 0x30 || b.pos != b.len)
+        return FALSE;
+    CrxDer k = {key_seq, key_len, 0};
+    guint8 ntag;
+    const guint8 *nbytes;
+    gsize nlen;
+    if (!crx_der_read(&k, &ntag, &nbytes, &nlen) || ntag != 0x02) return FALSE;
+    if (!crx_der_integer_to_mpz(nbytes, nlen, n)) return FALSE;
+    guint8 etag;
+    const guint8 *ebytes;
+    gsize elen;
+    if (!crx_der_read(&k, &etag, &ebytes, &elen) || etag != 0x02 || k.pos != k.len) return FALSE;
+    if (!crx_der_integer_to_mpz(ebytes, elen, e)) return FALSE;
+    return mpz_cmp_ui(n, 0) > 0 && mpz_cmp_ui(e, 1) > 0 && mpz_odd_p(e);
+}
+
+// SubjectPublicKeyInfo with id-ecPublicKey on prime256v1: BIT STRING holds the
+// uncompressed point 0x04 || X(32) || Y(32).
+static gboolean crx_parse_ec_spki(const guint8 *key, gsize len, struct ecc_point *pub) {
+    static const guint8 ec_oid[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01};
+    static const guint8 p256_oid[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07};
+    CrxDer r = {key, len, 0};
+    guint8 tag;
+    const guint8 *seq;
+    gsize seq_len;
+    if (!crx_der_read(&r, &tag, &seq, &seq_len) || tag != 0x30 || r.pos != len) return FALSE;
+    CrxDer outer = {seq, seq_len, 0};
+    guint8 atag;
+    const guint8 *alg;
+    gsize alg_len;
+    if (!crx_der_read(&outer, &atag, &alg, &alg_len) || atag != 0x30) return FALSE;
+    CrxDer a = {alg, alg_len, 0};
+    guint8 otag;
+    const guint8 *oid;
+    gsize oid_len;
+    if (!crx_der_read(&a, &otag, &oid, &oid_len) || otag != 0x06) return FALSE;
+    if (oid_len != sizeof ec_oid || memcmp(oid, ec_oid, sizeof ec_oid) != 0) return FALSE;
+    guint8 ctag;
+    const guint8 *curve;
+    gsize curve_len;
+    if (!crx_der_read(&a, &ctag, &curve, &curve_len) || ctag != 0x06) return FALSE;
+    if (curve_len != sizeof p256_oid || memcmp(curve, p256_oid, sizeof p256_oid) != 0) return FALSE;
+    if (a.pos != a.len) return FALSE;
+    guint8 btag;
+    const guint8 *bits;
+    gsize bits_len;
+    if (!crx_der_read(&outer, &btag, &bits, &bits_len) || btag != 0x03 || bits_len != 66 ||
+        bits[0] != 0 || bits[1] != 0x04)
+        return FALSE;
+    if (outer.pos != outer.len) return FALSE;
+    mpz_t x, y;
+    mpz_inits(x, y, NULL);
+    mpz_import(x, 32, 1, 1, 1, 0, bits + 2);
+    mpz_import(y, 32, 1, 1, 1, 0, bits + 34);
+    ecc_point_init(pub, nettle_get_secp_256r1());
+    gboolean ok = ecc_point_set(pub, x, y) != 0;
+    mpz_clears(x, y, NULL);
+    if (!ok) ecc_point_clear(pub);
+    return ok;
+}
+
+static gboolean crx_rsa_verify_digest(const guint8 *spki, gsize spki_len, gboolean sha256,
+                                      const guint8 *digest, const guint8 *sig, gsize sig_len) {
+    struct rsa_public_key key;
+    rsa_public_key_init(&key);
+    mpz_t n, e, s;
+    mpz_inits(n, e, s, NULL);
+    gboolean ok = FALSE;
+    if (crx_parse_rsa_spki(spki, spki_len, n, e)) {
+        mpz_set(key.n, n);
+        mpz_set(key.e, e);
+        if (rsa_public_key_prepare(&key) && mpz_sizeinbase(key.n, 2) >= 1024 &&
+            key.size == sig_len) {
+            mpz_import(s, sig_len, 1, 1, 1, 0, sig);
+            if (mpz_cmp(s, key.n) < 0) {
+                int verified = sha256 ? rsa_sha256_verify_digest(&key, digest, s)
+                                      : rsa_sha1_verify_digest(&key, digest, s);
+                ok = verified != 0;
+            }
+        }
+    }
+    rsa_public_key_clear(&key);
+    mpz_clears(n, e, s, NULL);
+    return ok;
+}
+
+static gboolean crx_parse_ecdsa_sig(const guint8 *sig, gsize len, mpz_t r, mpz_t s) {
+    CrxDer rd = {sig, len, 0};
+    guint8 tag;
+    const guint8 *seq;
+    gsize seq_len;
+    if (!crx_der_read(&rd, &tag, &seq, &seq_len) || tag != 0x30 || rd.pos != len) return FALSE;
+    CrxDer inner = {seq, seq_len, 0};
+    guint8 rtag;
+    const guint8 *rbytes;
+    gsize rlen;
+    if (!crx_der_read(&inner, &rtag, &rbytes, &rlen) || rtag != 0x02) return FALSE;
+    if (!crx_der_integer_to_mpz(rbytes, rlen, r)) return FALSE;
+    guint8 stag;
+    const guint8 *sbytes;
+    gsize slen;
+    if (!crx_der_read(&inner, &stag, &sbytes, &slen) || stag != 0x02 || inner.pos != inner.len)
+        return FALSE;
+    if (!crx_der_integer_to_mpz(sbytes, slen, s)) return FALSE;
+    return mpz_cmp_ui(r, 0) > 0 && mpz_cmp_ui(s, 0) > 0;
+}
+
+static gboolean crx_ecdsa_verify_digest(const guint8 *spki, gsize spki_len, const guint8 digest[32],
+                                        const guint8 *sig, gsize sig_len) {
+    struct ecc_point pub;
+    if (!crx_parse_ec_spki(spki, spki_len, &pub)) return FALSE;
+    gboolean ok = FALSE;
+    mpz_t r, s;
+    mpz_inits(r, s, NULL);
+    if (crx_parse_ecdsa_sig(sig, sig_len, r, s)) {
+        struct dsa_signature ds;
+        dsa_signature_init(&ds);
+        mpz_set(ds.r, r);
+        mpz_set(ds.s, s);
+        ok = ecdsa_verify(&pub, 32, digest, &ds) != 0;
+        dsa_signature_clear(&ds);
+    }
+    mpz_clears(r, s, NULL);
+    ecc_point_clear(&pub);
+    return ok;
+}
+
+static void crx3_signed_digest(const guint8 *signed_header, gsize signed_len, const guint8 *zip,
+                               gsize zip_len, guint8 out[32]) {
+    static const guint8 context[16] = {'C', 'R', 'X', '3', ' ', 'S', 'i', 'g',
+                                       'n', 'e', 'd', 'D', 'a', 't', 'a', 0x00};
+    guint8 le[4] = {(guint8)(signed_len & 0xff), (guint8)((signed_len >> 8) & 0xff),
+                    (guint8)((signed_len >> 16) & 0xff), (guint8)((signed_len >> 24) & 0xff)};
+    struct sha256_ctx ctx;
+    sha256_init(&ctx);
+    sha256_update(&ctx, sizeof context, context);
+    sha256_update(&ctx, 4, le);
+    if (signed_len > 0) sha256_update(&ctx, signed_len, signed_header);
+    if (zip_len > 0) sha256_update(&ctx, zip_len, zip);
+    sha256_digest(&ctx, 32, out);
+}
+
+typedef struct {
+    GBytes *pubkey;
+    GBytes *sig;
+    gboolean ecdsa;
+} CrxProof;
+
+static void crx_proof_free(gpointer data) {
+    CrxProof *proof = data;
+    if (proof == NULL) return;
+    if (proof->pubkey != NULL) g_bytes_unref(proof->pubkey);
+    if (proof->sig != NULL) g_bytes_unref(proof->sig);
+    g_free(proof);
 }
 
 gboolean crx_unwrap(const char *crx_path, const char *zip_out_path, CrxInfo **info, GError **error) {
@@ -1711,6 +1981,7 @@ gboolean crx_unwrap(const char *crx_path, const char *zip_out_path, CrxInfo **in
     gboolean key_matches = FALSE;
     guint8 crx_id[16];
     gboolean have_crx_id = FALSE;
+    char *sig_alg = NULL;
     memset(crx_id, 0, sizeof crx_id);
 
     if (version == 3) {
@@ -1722,7 +1993,9 @@ gboolean crx_unwrap(const char *crx_path, const char *zip_out_path, CrxInfo **in
         }
         const guint8 *header = data + 12;
         gsize header_len = header_size;
-        GPtrArray *pubkeys = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
+        GPtrArray *proofs = g_ptr_array_new_with_free_func(crx_proof_free);
+        const guint8 *signed_hdr = NULL;
+        gsize signed_hdr_len = 0;
         gsize pos = 0;
         gboolean ok = TRUE;
         while (pos < header_len && ok) {
@@ -1734,25 +2007,28 @@ gboolean crx_unwrap(const char *crx_path, const char *zip_out_path, CrxInfo **in
             guint field = (guint)(tag >> 3);
             guint wire = (guint)(tag & 7);
             if ((field == 2 || field == 3) && wire == 2) {
-                const guint8 *proof = NULL;
+                const guint8 *proof_data = NULL;
                 gsize proof_len = 0;
-                if (!pb_read_bytes(header, header_len, &pos, &proof, &proof_len)) {
+                if (!pb_read_bytes(header, header_len, &pos, &proof_data, &proof_len)) {
                     ok = FALSE;
                     break;
                 }
                 GBytes *pubkey = NULL;
+                GBytes *signature = NULL;
                 gboolean complete = FALSE;
-                if (!parse_asymmetric_proof(proof, proof_len, &pubkey, &complete)) {
+                if (!parse_asymmetric_proof(proof_data, proof_len, &pubkey, &signature, &complete) ||
+                    !complete) {
+                    if (pubkey != NULL) g_bytes_unref(pubkey);
+                    if (signature != NULL) g_bytes_unref(signature);
                     ok = FALSE;
                     break;
                 }
-                if (complete) proof_count++;
-                if (pubkey != NULL) {
-                    g_ptr_array_add(pubkeys, pubkey);
-                } else if (!complete) {
-                    ok = FALSE;
-                    break;
-                }
+                CrxProof *proof = g_new0(CrxProof, 1);
+                proof->pubkey = pubkey;
+                proof->sig = signature;
+                proof->ecdsa = field == 3;
+                g_ptr_array_add(proofs, proof);
+                proof_count++;
             } else if (field == 10000 && wire == 2) {
                 const guint8 *signed_data = NULL;
                 gsize signed_len = 0;
@@ -1760,6 +2036,8 @@ gboolean crx_unwrap(const char *crx_path, const char *zip_out_path, CrxInfo **in
                     ok = FALSE;
                     break;
                 }
+                signed_hdr = signed_data;
+                signed_hdr_len = signed_len;
                 if (!parse_signed_header_data(signed_data, signed_len, crx_id, &have_crx_id)) {
                     ok = FALSE;
                     break;
@@ -1769,44 +2047,68 @@ gboolean crx_unwrap(const char *crx_path, const char *zip_out_path, CrxInfo **in
                 break;
             }
         }
-        if (ok && proof_count > 0 && have_crx_id) {
-            for (guint i = 0; i < pubkeys->len; i++) {
-                GBytes *pk = g_ptr_array_index(pubkeys, i);
-                gsize pk_len = 0;
-                const guint8 *pk_data = g_bytes_get_data(pk, &pk_len);
-                guint8 digest[32];
-                sha256_raw(pk_data, pk_len, digest);
-                if (memcmp(digest, crx_id, 16) == 0) {
-                    key_matches = TRUE;
-                    break;
-                }
-            }
-        }
-        g_ptr_array_unref(pubkeys);
         if (!ok) {
+            g_ptr_array_unref(proofs);
             g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "CRX3 header protobuf is invalid");
             g_free(data);
             return FALSE;
         }
         if (proof_count == 0) {
+            g_ptr_array_unref(proofs);
             g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "CRX3 has no signatures");
             g_free(data);
             return FALSE;
         }
-        if (!have_crx_id) {
+        if (!have_crx_id || signed_hdr == NULL) {
+            g_ptr_array_unref(proofs);
             g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
                         "CRX3 header is missing signed_header_data.crx_id");
             g_free(data);
             return FALSE;
         }
+        zip = data + 12 + header_size;
+        zip_len = len - 12 - header_size;
+        guint8 signed_digest[32];
+        crx3_signed_digest(signed_hdr, signed_hdr_len, zip, zip_len, signed_digest);
+        gboolean any_failed = FALSE;
+        gboolean matching_verified = FALSE;
+        const char *matching_alg = NULL;
+        for (guint i = 0; i < proofs->len; i++) {
+            CrxProof *proof = g_ptr_array_index(proofs, i);
+            gsize pk_len = 0;
+            const guint8 *pk_data = g_bytes_get_data(proof->pubkey, &pk_len);
+            gsize sig_len = 0;
+            const guint8 *sig_data = g_bytes_get_data(proof->sig, &sig_len);
+            guint8 key_digest[32];
+            sha256_raw(pk_data, pk_len, key_digest);
+            gboolean matches = memcmp(key_digest, crx_id, 16) == 0;
+            gboolean verified =
+                proof->ecdsa
+                    ? crx_ecdsa_verify_digest(pk_data, pk_len, signed_digest, sig_data, sig_len)
+                    : crx_rsa_verify_digest(pk_data, pk_len, TRUE, signed_digest, sig_data, sig_len);
+            if (!verified) any_failed = TRUE;
+            if (matches) {
+                key_matches = TRUE;
+                if (verified) {
+                    matching_verified = TRUE;
+                    matching_alg = proof->ecdsa ? "sha256_with_ecdsa" : "sha256_with_rsa";
+                }
+            }
+        }
+        g_ptr_array_unref(proofs);
         if (!key_matches) {
             g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
                         "CRX public key does not match signed crx_id");
             g_free(data);
             return FALSE;
         }
-        zip = data + 12 + header_size;
-        zip_len = len - 12 - header_size;
+        if (!matching_verified || any_failed) {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                        "CRX3 signature verification failed");
+            g_free(data);
+            return FALSE;
+        }
+        sig_alg = g_strdup(matching_alg);
     } else if (version == 2) {
         if (len < 16) {
             g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "CRX2 header is truncated");
@@ -1821,6 +2123,7 @@ gboolean crx_unwrap(const char *crx_path, const char *zip_out_path, CrxInfo **in
             return FALSE;
         }
         const guint8 *pk = data + 16;
+        const guint8 *sig = data + 16 + pk_len;
         guint8 digest[32];
         sha256_raw(pk, pk_len, digest);
         memcpy(crx_id, digest, 16);
@@ -1829,6 +2132,31 @@ gboolean crx_unwrap(const char *crx_path, const char *zip_out_path, CrxInfo **in
         key_matches = TRUE;
         zip = data + 16 + pk_len + sig_len;
         zip_len = len - 16 - pk_len - sig_len;
+        if (zip_len == 0) {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "CRX has no payload");
+            g_free(data);
+            return FALSE;
+        }
+        guint8 zip256[32];
+        sha256_raw(zip, zip_len, zip256);
+        if (crx_rsa_verify_digest(pk, pk_len, TRUE, zip256, sig, sig_len)) {
+            sig_alg = g_strdup("rsa_sha256");
+        } else {
+            GChecksum *sha1 = g_checksum_new(G_CHECKSUM_SHA1);
+            guint8 zip1[20];
+            gsize sha1_len = sizeof zip1;
+            g_checksum_update(sha1, zip, (gssize)zip_len);
+            g_checksum_get_digest(sha1, zip1, &sha1_len);
+            g_checksum_free(sha1);
+            if (crx_rsa_verify_digest(pk, pk_len, FALSE, zip1, sig, sig_len)) {
+                sig_alg = g_strdup("rsa_sha1");
+            } else {
+                g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "CRX2 signature verification failed");
+                g_free(data);
+                return FALSE;
+            }
+        }
     } else {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "unsupported CRX version %u", version);
         g_free(data);
@@ -1853,7 +2181,8 @@ gboolean crx_unwrap(const char *crx_path, const char *zip_out_path, CrxInfo **in
     result->version = version;
     result->proof_count = proof_count;
     result->key_matches_id = key_matches;
-    result->signature_verified = FALSE;
+    result->signature_verified = sig_alg != NULL;
+    result->signature_algorithm = sig_alg;
     result->crx_id = extension_id_encode_bytes(crx_id, 16);
     result->payload_sha256 = g_malloc0(65);
     for (int i = 0; i < 32; i++)
