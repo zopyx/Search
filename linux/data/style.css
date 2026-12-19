@@ -1048,6 +1048,13 @@ window.glass { background-color: transparent; }
 .auth-error { font-size: 12px; color: #b42318; }
 .dark .auth-error { color: #ffb4ab; }
 .auth-remember { font-size: 12px; }
+.cert-list { background-color: transparent; }
+.cert-list row { padding: 0; border-radius: 6px; }
+.cert-row { padding: 6px 8px; }
+.cert-label { font-size: 13px; font-weight: 600; }
+.cert-site { font-size: 11px; opacity: 0.7; }
+.light .cert-list row:hover, .light .cert-list row:selected { background-color: #f0f0f0; }
+.dark .cert-list row:hover, .dark .cert-list row:selected { background-color: #333333; }
 
 .netbar { padding: 6px 10px; border-radius: 10px; border-width: 1px; }
 .light .netbar { background-color: #fff8e6; border-color: #f0d58c; color: #171717; }

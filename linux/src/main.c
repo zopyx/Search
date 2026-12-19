@@ -29,6 +29,7 @@
 #include "otp_secrets.h"
 #include "internal.h"
 #include "http_auth.h"
+#include "http_cert.h"
 #include "neterror.h"
 #include "zoom.h"
 #include "sites.h"
@@ -520,6 +521,7 @@ struct App {
     AutofillSecrets *autofill;
     OtpSecrets *otp_secrets;     // local TOTP secrets (libsecret)
     HttpAuthVault *auth_vault;   // remembered HTTP/proxy sign-ins (libsecret)
+    HttpCertVault *cert_vault;   // remembered client-certificate choices (libsecret)
     GHashTable *auth_prompts;    // prompt key -> AuthPrompt*, one dialog per space
     char *portal_url;            // captive portal sign-in address while detected
     GtkWidget *netbar_revealer;  // error / captive portal bar over the page
@@ -23032,13 +23034,52 @@ typedef struct {
     App *app;
     Tab *tab;
     WebKitAuthenticationRequest *request;
-} CertCtx;
+    char *host;
+    guint port;
+    char *site;
+    GPtrArray *entries; // HttpCertEntry*
+    GtkWidget *window;
+    GtkWidget *list;
+    GtkWidget *remember_check;
+    GtkWidget *use_button;
+    GtkWidget *forget_button;
+    GtkWidget *error_label;
+    gboolean can_persist;
+    gboolean handled;
+    gint refs;
+} CertPrompt;
 
-static void cert_ctx_free(gpointer data) {
-    CertCtx *ctx = data;
-    if (ctx == NULL) return;
-    if (ctx->request != NULL) g_object_unref(ctx->request);
-    g_free(ctx);
+static void cert_prompt_unref(gpointer data) {
+    CertPrompt *prompt = data;
+    if (prompt == NULL) return;
+    if (--prompt->refs > 0) return;
+    if (!prompt->handled) {
+        prompt->handled = TRUE;
+        if (prompt->request != NULL) webkit_authentication_request_authenticate(prompt->request, NULL);
+    }
+    if (prompt->request != NULL) g_object_unref(prompt->request);
+    if (prompt->entries != NULL) g_ptr_array_unref(prompt->entries);
+    g_free(prompt->host);
+    g_free(prompt->site);
+    g_free(prompt);
+}
+
+static CertPrompt *cert_prompt_ref(CertPrompt *prompt) {
+    prompt->refs++;
+    return prompt;
+}
+
+static void cert_prompt_close_window(CertPrompt *prompt) {
+    if (prompt == NULL || prompt->window == NULL) return;
+    GtkWidget *window = prompt->window;
+    prompt->window = NULL;
+    gtk_window_destroy(GTK_WINDOW(window));
+}
+
+static void cert_prompt_set_error(CertPrompt *prompt, const char *text) {
+    if (prompt == NULL || prompt->error_label == NULL) return;
+    gtk_label_set_text(GTK_LABEL(prompt->error_label), text != NULL ? text : "");
+    gtk_widget_set_visible(prompt->error_label, text != NULL && text[0] != '\0');
 }
 
 static GTlsCertificate *load_client_certificate(const char *path, GError **error) {
@@ -23067,56 +23108,162 @@ static GTlsCertificate *load_client_certificate(const char *path, GError **error
     return NULL;
 }
 
+static void cert_prompt_update_buttons(CertPrompt *prompt) {
+    if (prompt == NULL) return;
+    GtkListBoxRow *row = NULL;
+    if (prompt->list != NULL)
+        row = gtk_list_box_get_selected_row(GTK_LIST_BOX(prompt->list));
+    gboolean has = row != NULL;
+    if (prompt->use_button != NULL) gtk_widget_set_sensitive(prompt->use_button, has);
+    if (prompt->forget_button != NULL)
+        gtk_widget_set_sensitive(prompt->forget_button, has && prompt->can_persist);
+}
+
+static void cert_prompt_fill_list(CertPrompt *prompt) {
+    if (prompt == NULL || prompt->list == NULL) return;
+    GtkListBox *box = GTK_LIST_BOX(prompt->list);
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(GTK_WIDGET(box))) != NULL)
+        gtk_list_box_remove(box, child);
+    if (prompt->entries != NULL) g_ptr_array_unref(prompt->entries);
+    prompt->entries = http_cert_vault_list(prompt->app != NULL ? prompt->app->cert_vault : NULL);
+
+    if (prompt->entries->len == 0) {
+        GtkWidget *row = gtk_list_box_row_new();
+        GtkWidget *empty = gtk_label_new("No saved certificates yet.");
+        gtk_label_set_xalign(GTK_LABEL(empty), 0.0f);
+        gtk_widget_add_css_class(empty, "auth-realm");
+        gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), empty);
+        gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), FALSE);
+        gtk_list_box_row_set_selectable(GTK_LIST_BOX_ROW(row), FALSE);
+        gtk_list_box_append(box, row);
+        cert_prompt_update_buttons(prompt);
+        return;
+    }
+
+    GtkListBoxRow *select = NULL;
+    GtkListBoxRow *first = NULL;
+    for (guint i = 0; i < prompt->entries->len; i++) {
+        HttpCertEntry *entry = g_ptr_array_index(prompt->entries, i);
+        GtkWidget *row = gtk_list_box_row_new();
+        if (first == NULL) first = GTK_LIST_BOX_ROW(row);
+        GtkWidget *row_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_widget_add_css_class(row_box, "cert-row");
+        GtkWidget *label = gtk_label_new(entry->label);
+        gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+        gtk_widget_add_css_class(label, "cert-label");
+        GtkWidget *site = gtk_label_new(entry->site);
+        gtk_label_set_xalign(GTK_LABEL(site), 0.0f);
+        gtk_widget_add_css_class(site, "cert-site");
+        gtk_box_append(GTK_BOX(row_box), label);
+        gtk_box_append(GTK_BOX(row_box), site);
+        gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), row_box);
+        g_object_set_data(G_OBJECT(row), "cert-index", GUINT_TO_POINTER(i + 1));
+        gtk_list_box_append(box, row);
+        if (select == NULL && prompt->site != NULL && entry->site != NULL &&
+            strcmp(prompt->site, entry->site) == 0)
+            select = GTK_LIST_BOX_ROW(row);
+    }
+    if (select == NULL) select = first;
+    if (select != NULL) gtk_list_box_select_row(box, select);
+    if (prompt->entries->len > 0) gtk_widget_grab_focus(prompt->list);
+    cert_prompt_update_buttons(prompt);
+}
+
+static HttpCertEntry *cert_prompt_selected(CertPrompt *prompt) {
+    if (prompt == NULL || prompt->list == NULL || prompt->entries == NULL) return NULL;
+    GtkListBoxRow *row = gtk_list_box_get_selected_row(GTK_LIST_BOX(prompt->list));
+    if (row == NULL) return NULL;
+    guint index = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(row), "cert-index"));
+    if (index == 0 || index - 1 >= prompt->entries->len) return NULL;
+    return g_ptr_array_index(prompt->entries, index - 1);
+}
+
+static void cert_prompt_use_path(CertPrompt *prompt, const char *path, const char *label,
+                                 gboolean remember) {
+    if (prompt == NULL || prompt->handled || path == NULL || path[0] == '\0') return;
+    GError *cert_error = NULL;
+    GTlsCertificate *cert = load_client_certificate(path, &cert_error);
+    if (cert == NULL) {
+        g_warning("search: could not read client certificate %s: %s", path,
+                  cert_error != NULL ? cert_error->message : "unknown error");
+        cert_prompt_set_error(prompt, "Could not read that certificate file.");
+        if (cert_error != NULL) g_error_free(cert_error);
+        return;
+    }
+    char *use_label = (label != NULL && label[0] != '\0') ? g_strdup(label)
+                                                          : http_cert_default_label(path);
+    gboolean saved = FALSE;
+    if (prompt->app != NULL && prompt->app->cert_vault != NULL && prompt->can_persist) {
+        saved = http_cert_submit(prompt->app->cert_vault, prompt->site, path, use_label,
+                                 remember, TRUE);
+        if (!saved && remember)
+            g_warning("search: could not save client certificate choice for %s", prompt->site);
+    }
+    WebKitCredential *credential =
+        webkit_credential_new_for_certificate(cert, WEBKIT_CREDENTIAL_PERSISTENCE_FOR_SESSION);
+    webkit_authentication_request_authenticate(prompt->request, credential);
+    webkit_credential_free(credential);
+    g_object_unref(cert);
+    prompt->handled = TRUE;
+    g_message("search: client certificate chosen host=%s port=%u remember=%d saved=%d",
+              prompt->host != NULL ? prompt->host : "", prompt->port, remember ? 1 : 0,
+              saved ? 1 : 0);
+    g_free(use_label);
+    cert_prompt_close_window(prompt);
+}
+
+typedef struct {
+    CertPrompt *prompt;
+    gboolean remember;
+} CertFileCtx;
+
+static void cert_file_ctx_free(gpointer data) {
+    CertFileCtx *ctx = data;
+    if (ctx == NULL) return;
+    if (ctx->prompt != NULL) cert_prompt_unref(ctx->prompt);
+    g_free(ctx);
+}
+
 static void on_cert_file_ready(GObject *source, GAsyncResult *result, gpointer data) {
     (void)data;
     GError *error = NULL;
     GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, &error);
-    CertCtx *ctx = g_object_get_data(G_OBJECT(source), "cert-ctx");
+    CertFileCtx *ctx = g_object_get_data(G_OBJECT(source), "cert-file-ctx");
     if (ctx == NULL) {
-        if (file) g_object_unref(file);
-        if (error) g_error_free(error);
+        if (file != NULL) g_object_unref(file);
+        if (error != NULL) g_error_free(error);
         return;
     }
-    WebKitAuthenticationRequest *request = g_object_ref(ctx->request);
+    CertPrompt *prompt = ctx->prompt;
     if (file == NULL) {
-        g_message("search: client certificate cancelled%s%s", error ? ": " : "",
-                  error ? error->message : "");
-        webkit_authentication_request_authenticate(request, NULL);
-        g_object_unref(request);
-        if (error) g_error_free(error);
-        g_object_set_data(G_OBJECT(source), "cert-ctx", NULL);
-        return;
-    }
-    char *path = g_file_get_path(file);
-    GError *cert_error = NULL;
-    GTlsCertificate *cert = path ? load_client_certificate(path, &cert_error) : NULL;
-    if (cert != NULL) {
-        WebKitCredential *credential =
-            webkit_credential_new_for_certificate(cert, WEBKIT_CREDENTIAL_PERSISTENCE_FOR_SESSION);
-        webkit_authentication_request_authenticate(request, credential);
-        webkit_credential_free(credential);
-        g_object_unref(cert);
-        g_message("search: client certificate chosen");
+        if (error != NULL && !g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED))
+            g_message("search: client certificate file selection cancelled: %s", error->message);
+        else
+            g_message("search: client certificate file selection cancelled");
     } else {
-        g_warning("search: could not read client certificate %s: %s", path ? path : "",
-                  cert_error ? cert_error->message : "unknown error");
-        webkit_authentication_request_authenticate(request, NULL);
+        char *path = g_file_get_path(file);
+        if (path == NULL) {
+            if (!prompt->handled) {
+                g_warning("search: selected client certificate is not a local file");
+                cert_prompt_set_error(prompt, "Could not read that certificate file.");
+            }
+        } else if (!prompt->handled) {
+            cert_prompt_use_path(prompt, path, NULL, ctx->remember);
+        }
+        g_free(path);
+        g_object_unref(file);
     }
-    if (cert_error) g_error_free(cert_error);
-    g_free(path);
-    g_object_unref(file);
-    g_object_unref(request);
-    g_object_set_data(G_OBJECT(source), "cert-ctx", NULL);
+    if (error != NULL) g_error_free(error);
+    g_object_set_data(G_OBJECT(source), "cert-file-ctx", NULL);
 }
 
-static void show_client_certificate_picker(Tab *tab, WebKitAuthenticationRequest *request) {
-    App *app = tab->app;
-    CertCtx *ctx = g_new0(CertCtx, 1);
-    ctx->app = app;
-    ctx->tab = tab;
-    ctx->request = g_object_ref(request);
+static void on_cert_choose_file_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    CertPrompt *prompt = data;
+    if (prompt == NULL || prompt->handled || prompt->window == NULL) return;
     GtkFileDialog *dialog = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dialog, "Choose Client Certificate");
+    gtk_file_dialog_set_title(dialog, "Choose Client Certificate File");
     GtkFileFilter *filter = gtk_file_filter_new();
     gtk_file_filter_set_name(filter, "Client certificate (PEM or PKCS#12)");
     gtk_file_filter_add_pattern(filter, "*.pem");
@@ -23128,11 +23275,242 @@ static void show_client_certificate_picker(Tab *tab, WebKitAuthenticationRequest
     gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
     g_object_unref(filters);
     g_object_unref(filter);
-    g_object_set_data_full(G_OBJECT(dialog), "cert-ctx", ctx, cert_ctx_free);
-    gtk_file_dialog_open(dialog, GTK_WINDOW(app->window), NULL, on_cert_file_ready, NULL);
+    CertFileCtx *ctx = g_new0(CertFileCtx, 1);
+    ctx->prompt = cert_prompt_ref(prompt);
+    ctx->remember = prompt->remember_check != NULL &&
+                    gtk_check_button_get_active(GTK_CHECK_BUTTON(prompt->remember_check));
+    g_object_set_data_full(G_OBJECT(dialog), "cert-file-ctx", ctx, cert_file_ctx_free);
+    gtk_file_dialog_open(dialog, GTK_WINDOW(prompt->window), NULL, on_cert_file_ready, NULL);
     g_object_unref(dialog);
-    g_message("search: client certificate requested host=%s",
-              webkit_authentication_request_get_host(request));
+}
+
+static void on_cert_use_selected(GtkButton *button, gpointer data) {
+    (void)button;
+    CertPrompt *prompt = data;
+    if (prompt == NULL || prompt->handled) return;
+    HttpCertEntry *entry = cert_prompt_selected(prompt);
+    if (entry == NULL) return;
+    gboolean remember = prompt->remember_check != NULL &&
+                        gtk_check_button_get_active(GTK_CHECK_BUTTON(prompt->remember_check));
+    cert_prompt_use_path(prompt, entry->path, entry->label, remember);
+}
+
+static void on_cert_row_activated(GtkListBox *box, GtkListBoxRow *row, gpointer data) {
+    (void)box;
+    (void)row;
+    on_cert_use_selected(NULL, data);
+}
+
+static void on_cert_selection_changed(GtkListBox *box, GtkListBoxRow *row, gpointer data) {
+    (void)box;
+    (void)row;
+    cert_prompt_update_buttons(data);
+}
+
+static void on_cert_forget_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    CertPrompt *prompt = data;
+    if (prompt == NULL || prompt->handled || !prompt->can_persist) return;
+    HttpCertEntry *entry = cert_prompt_selected(prompt);
+    if (entry == NULL || prompt->app == NULL || prompt->app->cert_vault == NULL) return;
+    char *site = g_strdup(entry->site);
+    if (http_cert_vault_forget(prompt->app->cert_vault, site)) {
+        g_message("search: client certificate forgotten site=%s", site);
+        cert_prompt_set_error(prompt, NULL);
+    } else {
+        g_warning("search: could not remove client certificate choice for %s", site);
+        cert_prompt_set_error(prompt, "Could not remove the saved certificate.");
+    }
+    g_free(site);
+    cert_prompt_fill_list(prompt);
+}
+
+static void on_cert_cancel_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    CertPrompt *prompt = data;
+    if (prompt == NULL || prompt->handled) return;
+    prompt->handled = TRUE;
+    if (prompt->request != NULL) webkit_authentication_request_authenticate(prompt->request, NULL);
+    g_message("search: client certificate cancelled host=%s port=%u",
+              prompt->host != NULL ? prompt->host : "", prompt->port);
+    cert_prompt_close_window(prompt);
+}
+
+static gboolean on_cert_key_pressed(GtkEventControllerKey *controller, guint keyval,
+                                    guint keycode, GdkModifierType state, gpointer data) {
+    (void)controller;
+    (void)keycode;
+    (void)state;
+    if (keyval == GDK_KEY_Escape) {
+        on_cert_cancel_clicked(NULL, data);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void on_cert_dialog_destroy(GtkWidget *widget, gpointer data) {
+    (void)widget;
+    CertPrompt *prompt = data;
+    prompt->window = NULL;
+    if (!prompt->handled) {
+        prompt->handled = TRUE;
+        if (prompt->request != NULL)
+            webkit_authentication_request_authenticate(prompt->request, NULL);
+        g_message("search: client certificate cancelled host=%s port=%u",
+                  prompt->host != NULL ? prompt->host : "", prompt->port);
+    }
+}
+
+static void show_client_certificate_picker(Tab *tab, WebKitAuthenticationRequest *request) {
+    App *app = tab->app;
+    const char *host = webkit_authentication_request_get_host(request);
+    guint port = webkit_authentication_request_get_port(request);
+    gboolean private_tab = tab->is_private;
+    gboolean retry = webkit_authentication_request_is_retry(request);
+    char *site = http_cert_site_key(host, port);
+    if (site == NULL) {
+        g_warning("search: client certificate requested for an invalid host");
+        webkit_authentication_request_authenticate(request, NULL);
+        return;
+    }
+
+    char *stored_path = NULL;
+    char *stored_label = NULL;
+    gboolean stored_found = FALSE;
+    if (!private_tab && app != NULL && app->cert_vault != NULL)
+        stored_found = http_cert_vault_lookup(app->cert_vault, site, &stored_path, &stored_label);
+    gboolean stored_unreadable = FALSE;
+    if (http_cert_should_auto_answer(stored_found, retry, private_tab)) {
+        GError *cert_error = NULL;
+        GTlsCertificate *cert = load_client_certificate(stored_path, &cert_error);
+        if (cert != NULL) {
+            WebKitCredential *credential =
+                webkit_credential_new_for_certificate(cert, WEBKIT_CREDENTIAL_PERSISTENCE_FOR_SESSION);
+            webkit_authentication_request_authenticate(request, credential);
+            webkit_credential_free(credential);
+            g_object_unref(cert);
+            g_message("search: client certificate stored host=%s port=%u", host ? host : "", port);
+            g_free(stored_path);
+            g_free(stored_label);
+            g_free(site);
+            return;
+        }
+        g_warning("search: saved client certificate for %s could not be read: %s", site,
+                  cert_error != NULL ? cert_error->message : "unknown error");
+        if (cert_error != NULL) g_error_free(cert_error);
+        stored_unreadable = TRUE;
+    }
+
+    CertPrompt *prompt = g_new0(CertPrompt, 1);
+    prompt->app = app;
+    prompt->tab = tab;
+    prompt->request = g_object_ref(request);
+    prompt->host = g_strdup(host != NULL ? host : "");
+    prompt->port = port;
+    prompt->site = g_strdup(site);
+    prompt->can_persist = http_cert_can_remember(TRUE, private_tab);
+    prompt->refs = 1;
+
+    GtkWidget *dlg = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(dlg), "Choose Client Certificate");
+    gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 500, -1);
+    prompt->window = dlg;
+    g_object_set_data_full(G_OBJECT(dlg), "cert-prompt", prompt, cert_prompt_unref);
+    g_signal_connect(dlg, "destroy", G_CALLBACK(on_cert_dialog_destroy), prompt);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_add_css_class(box, "auth-dialog");
+    gtk_widget_set_margin_top(box, 18);
+    gtk_widget_set_margin_bottom(box, 18);
+    gtk_widget_set_margin_start(box, 18);
+    gtk_widget_set_margin_end(box, 18);
+
+    GtkWidget *heading = gtk_label_new("Choose Client Certificate");
+    gtk_widget_add_css_class(heading, "auth-title");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_box_append(GTK_BOX(box), heading);
+
+    char *message_text = g_strdup_printf("Choose a client certificate for %s", site);
+    GtkWidget *message = gtk_label_new(message_text);
+    g_free(message_text);
+    gtk_label_set_wrap(GTK_LABEL(message), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(message), 0.0f);
+    gtk_widget_add_css_class(message, "auth-message");
+    gtk_box_append(GTK_BOX(box), message);
+
+    prompt->error_label = gtk_label_new("");
+    gtk_label_set_wrap(GTK_LABEL(prompt->error_label), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(prompt->error_label), 0.0f);
+    gtk_widget_add_css_class(prompt->error_label, "auth-error");
+    gtk_widget_set_visible(prompt->error_label, FALSE);
+    gtk_box_append(GTK_BOX(box), prompt->error_label);
+
+    prompt->list = gtk_list_box_new();
+    gtk_widget_add_css_class(prompt->list, "cert-list");
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(prompt->list), GTK_SELECTION_SINGLE);
+    g_signal_connect(prompt->list, "row-activated", G_CALLBACK(on_cert_row_activated), prompt);
+    g_signal_connect(prompt->list, "row-selected", G_CALLBACK(on_cert_selection_changed), prompt);
+    GtkWidget *scroller = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER,
+                                   GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroller), 120);
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroller), 200);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), prompt->list);
+    gtk_box_append(GTK_BOX(box), scroller);
+
+    prompt->remember_check = gtk_check_button_new_with_label("Remember this certificate");
+    gtk_widget_add_css_class(prompt->remember_check, "auth-remember");
+    if (prompt->can_persist) {
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(prompt->remember_check), TRUE);
+        gtk_widget_set_tooltip_text(prompt->remember_check,
+                                    "Keep this certificate choice for the site in the system keyring");
+    } else {
+        gtk_widget_set_sensitive(prompt->remember_check, FALSE);
+        gtk_widget_set_tooltip_text(prompt->remember_check,
+                                    "This certificate is for this session only");
+    }
+    gtk_box_append(GTK_BOX(box), prompt->remember_check);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    gtk_widget_add_css_class(buttons, "auth-buttons");
+    GtkWidget *cancel = gtk_button_new_with_mnemonic("_Cancel");
+    g_signal_connect(cancel, "clicked", G_CALLBACK(on_cert_cancel_clicked), prompt);
+    prompt->forget_button = gtk_button_new_with_label("Forget");
+    gtk_widget_set_sensitive(prompt->forget_button, FALSE);
+    g_signal_connect(prompt->forget_button, "clicked", G_CALLBACK(on_cert_forget_clicked), prompt);
+    GtkWidget *choose = gtk_button_new_with_mnemonic("Choose _File…");
+    g_signal_connect(choose, "clicked", G_CALLBACK(on_cert_choose_file_clicked), prompt);
+    prompt->use_button = gtk_button_new_with_mnemonic("_Use Selected");
+    gtk_widget_add_css_class(prompt->use_button, "suggested-action");
+    gtk_widget_set_sensitive(prompt->use_button, FALSE);
+    g_signal_connect(prompt->use_button, "clicked", G_CALLBACK(on_cert_use_selected), prompt);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), prompt->forget_button);
+    gtk_box_append(GTK_BOX(buttons), choose);
+    gtk_box_append(GTK_BOX(buttons), prompt->use_button);
+    gtk_box_append(GTK_BOX(box), buttons);
+
+    gtk_window_set_child(GTK_WINDOW(dlg), box);
+    gtk_window_set_default_widget(GTK_WINDOW(dlg), prompt->use_button);
+    GtkEventController *keys = gtk_event_controller_key_new();
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(on_cert_key_pressed), prompt);
+    gtk_widget_add_controller(dlg, keys);
+
+    cert_prompt_fill_list(prompt);
+    if (stored_unreadable)
+        cert_prompt_set_error(prompt, "The saved certificate could not be read. Choose another.");
+    else if (retry)
+        cert_prompt_set_error(prompt, "That certificate wasn't accepted. Try again.");
+    gtk_window_present(GTK_WINDOW(dlg));
+    g_message("search: client certificate requested host=%s port=%u retry=%d entries=%u",
+              host ? host : "", port, retry ? 1 : 0,
+              prompt->entries != NULL ? prompt->entries->len : 0);
+    g_free(stored_path);
+    g_free(stored_label);
+    g_free(site);
 }
 
 typedef struct {
@@ -28689,6 +29067,7 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     app->autofill = autofill_secrets_new();
     app->otp_secrets = otp_secrets_new_for_profile(pid);
     app->auth_vault = http_auth_vault_new_libsecret(pid);
+    app->cert_vault = http_cert_vault_new_libsecret(pid);
     app->auth_prompts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     app->style_css = load_script("/app/search/style.css");
     app->outline_js = load_script("/app/search/outline.js");

@@ -101,7 +101,7 @@ Details:
 
 | Mac feature | Linux assessment / equivalent |
 |---|---|
-| Keychain / Apple Passwords | libsecret Secret Service (`secrets.c`, `autofill_secrets.c`, `otp_secrets.c`, `http_auth_secrets.c`, vault key). Passwords never in `settings.ini`, never logged. |
+| Keychain / Apple Passwords | libsecret Secret Service (`secrets.c`, `autofill_secrets.c`, `otp_secrets.c`, `http_auth_secrets.c`, `http_cert_secrets.c`, vault key). Passwords never in `settings.ini`, never logged. |
 | Password-field hardening | `data/login.js`/`data/autofill.js`: `autocomplete=current-password`/form `off`, `autocapitalize=off`, `autocorrect=off`, `spellcheck=false`, no value logging, no autofill on page load. |
 | Vault `FillProof` (Touch ID / device-owner authentication before filling, idea 993) | No portable Linux biometric prompt. Equivalent user-presence gate: fills happen only on an explicit click in the "Sign in as" bar, never automatically; private tabs never offer passwords/OTP/autofill. Not a biometric proof — documented limit. |
 | App Sandbox / entitlements | macOS-only (`Search.entitlements`). Linux uses the WebKitGTK process sandbox; the launcher runs helper processes under bubblewrap where the system layout requires it. |
