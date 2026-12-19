@@ -6,6 +6,7 @@ Prints a Markdown table and, with --write, writes linux/tests/TEST_OVERVIEW.md.
 import argparse
 import csv
 import glob
+import json
 import os
 import re
 from collections import Counter
@@ -111,12 +112,28 @@ def badge(label, value, color):
             f"{esc(label)}-{esc(value)}-{color})](linux/tests/TEST_OVERVIEW.md)")
 
 
+def coverage_stats():
+    """Snapshot written by `make -C linux coverage` (gcov, C unit tests)."""
+    path = os.path.join(LINUX, "tests", "COVERAGE.json")
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if "line_percent" not in data:
+        return None
+    return data
+
+
 def render_badges():
     s_files, s_funcs, _ = swift_stats()
     p_mac = python_mac_stats()
     lx = linux_stats()
     led = ledger_stats()
     specific, mapped = linux_specific_count()
+    cov = coverage_stats()
     total_mac = s_files + p_mac
     total_linux = lx["total_files"]
     ported = led.get("ported", 0)
@@ -136,8 +153,13 @@ def render_badges():
         badge("Tests passing", f"{total_linux}/{total_linux}", "44cc11"),
         badge("UI tests passing", f"{lx['ui_files']}/{lx['ui_files']}", "44cc11"),
         badge("Parity tracked", f"{tracked}/{total_mac}", "dfb317"),
-        badge("Coverage", "not measured", "9f9f9f"),
     ]
+    if cov:
+        p = float(cov["line_percent"])
+        color = "44cc11" if p >= 80 else ("dfb317" if p >= 50 else "e05d44")
+        badges.append(badge("C unit coverage", f"{p:.1f}%", color))
+    else:
+        badges.append(badge("Coverage", "not measured", "9f9f9f"))
     return "\n".join(badges) + "\n"
 
 
@@ -162,6 +184,13 @@ def render():
     p_mac = python_mac_stats()
     lx = linux_stats()
     led = ledger_stats()
+    cov = coverage_stats()
+    if cov:
+        cov_cell = (f"{float(cov['line_percent']):.1f}% "
+                    f"({cov['lines_covered']}/{cov['lines_total']} lines; "
+                    f"{cov['files_instrumented']}/{cov['files_total']} src files)")
+    else:
+        cov_cell = "not measured"
     lines = [
         "# Test overview: macOS vs. Linux",
         "",
@@ -178,6 +207,8 @@ def render():
         f"| Xvfb UI test scripts | – | {lx['ui_files']} ({lx['ui_checks']} checks) |",
         f"| **Total test files** | **{s_files + p_mac}** | **{lx['total_files']}** |",
         f"| Executable test cases/assertions | {s_funcs} XCTest functions + {p_mac} scripts | {lx['total_checks']} assertions/checks + {lx['ui_files']} UI scenarios |",
+        f"| C unit-test line coverage (gcov) | – | {cov_cell} |",
+        f"| UI line coverage | – | not measured ({lx['ui_files']} Xvfb scenarios tracked separately) |",
         "",
         "## Test parity ledger (`linux/tests/TEST_PARITY.tsv`)",
         "",
@@ -189,6 +220,22 @@ def render():
         f"| **Total tracked** | **{sum(led.values())}** |",
         "",
         "Strategy: Linux-relevant tests are prioritized (unit tests first); macOS-only tests stay documented in the ledger and are not 1:1-stubbed.",
+        "",
+        "## Coverage",
+        "",
+        "C unit-test line coverage is measured locally with gcc's gcov via "
+        "`make -C linux coverage` (no gcovr/lcov/root packages needed). The "
+        "target rebuilds the C unit-test binaries with `--coverage`, runs "
+        "`make -C linux test`, merges the per-binary gcov JSON and writes "
+        "`linux/build/coverage/report/summary.txt`, "
+        "`linux/build/coverage/report/coverage.json` and the snapshot "
+        "`linux/tests/COVERAGE.json` used by the README badge and this table.",
+        "",
+        "Scope: line coverage of the `src/*.c` files linked into the C "
+        "unit-test binaries. C sources not linked by any unit test, the "
+        "JavaScript tests, the Python tests and the Xvfb UI tests are not "
+        "line-instrumented; UI coverage remains reported separately as the "
+        f"{lx['ui_files']} passing Xvfb scenarios (`make -C linux test-all`).",
         "",
     ]
     return "\n".join(lines)

@@ -1,0 +1,10 @@
+{
+  "command": "make -C linux coverage",
+  "files_instrumented": 57,
+  "files_total": 62,
+  "line_percent": 85.4,
+  "lines_covered": 16748,
+  "lines_total": 19621,
+  "scope": "C unit-test line coverage (sources linked into unit-test binaries)",
+  "tool": "gcov (Ubuntu 15.2.0-16ubuntu1) 15.2.0"
+}
