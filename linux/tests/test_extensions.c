@@ -446,6 +446,44 @@ static void test_crx(const char *root) {
         g_free(p);
     }
 
+    // A protobuf length past the header end is refused (CrxLengthTests):
+    // a plain length and a 9-byte varint near 2^63, which must not trap on
+    // i + length or wrap the bounds check.
+    for (int which = 0; which < 2; which++) {
+        GByteArray *bad_header = g_byte_array_new();
+        put_varint(bad_header, (10000u << 3) | 2);
+        if (which == 0) {
+            put_varint(bad_header, 4000);
+        } else {
+            for (int k = 0; k < 8; k++) {
+                const guint8 ff = 0xff;
+                g_byte_array_append(bad_header, &ff, 1);
+            }
+            const guint8 last = 0x7f;
+            g_byte_array_append(bad_header, &last, 1);
+        }
+        const guint8 tiny[3] = {1, 2, 3};
+        g_byte_array_append(bad_header, tiny, sizeof tiny);
+
+        GByteArray *package = g_byte_array_new();
+        g_byte_array_append(package, (const guint8 *)"Cr24", 4);
+        put32le(package, 3);
+        put32le(package, bad_header->len);
+        g_byte_array_append(package, bad_header->data, bad_header->len);
+
+        char *p = g_build_filename(root, which == 0 ? "len-past-end.crx" : "len-huge.crx", NULL);
+        g_file_set_contents(p, (const char *)package->data, package->len, NULL);
+        CrxInfo *x = NULL;
+        error = NULL;
+        EXPECT(!crx_unwrap(p, zip_path, &x, &error), "CRX3 length past end rejected");
+        EXPECT(error != NULL, "CRX3 length past end error");
+        EXPECT(x == NULL, "no CRX info for a truncated length");
+        if (error) g_error_free(error);
+        g_free(p);
+        g_byte_array_unref(package);
+        g_byte_array_unref(bad_header);
+    }
+
     g_byte_array_unref(crx);
     g_byte_array_unref(header);
     g_byte_array_unref(proof);

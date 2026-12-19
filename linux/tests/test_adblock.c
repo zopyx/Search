@@ -118,7 +118,7 @@ static gboolean yt_domain_covers(const char *pattern, const char *host) {
     return hl == pl || host[hl - pl - 1] == '.';
 }
 
-static gboolean json_rule_blocks_youtube(const char *rule, const char *url) {
+static gboolean json_rule_blocks_site(const char *rule, const char *url, const char *site) {
     const char *action = strstr(rule, "\"action\":{\"type\":\"");
     if (action == NULL) return FALSE;
     action += strlen("\"action\":{\"type\":\"");
@@ -138,7 +138,7 @@ static gboolean json_rule_blocks_youtube(const char *rule, const char *url) {
             const char *close = strchr(open + 1, '"');
             if (close == NULL || close > end) break;
             char *dom = g_strndup(open + 1, (gsize)(close - open - 1));
-            if (yt_domain_covers(dom, "www.youtube.com")) covers = TRUE;
+            if (yt_domain_covers(dom, site)) covers = TRUE;
             g_free(dom);
             q = close + 1;
         }
@@ -165,7 +165,9 @@ static gboolean json_rule_blocks_youtube(const char *rule, const char *url) {
     return matched;
 }
 
-static gboolean builtin_lists_block_youtube(const char *json, const char *url) {
+// True when any network block rule for `site` matches `url`. Cosmetic rules
+// (no url-filter) are ignored here; the selector checks inspect JSON directly.
+static gboolean json_has_matching_block_rule(const char *json, const char *url, const char *site) {
     if (json == NULL) return FALSE;
     int depth = 0;
     gboolean in_string = FALSE, escaped = FALSE;
@@ -186,7 +188,7 @@ static gboolean builtin_lists_block_youtube(const char *json, const char *url) {
             depth--;
             if (depth == 0 && start != NULL) {
                 char *rule = g_strndup(start, (gsize)(p - start + 1));
-                gboolean blocked = json_rule_blocks_youtube(rule, url);
+                gboolean blocked = json_rule_blocks_site(rule, url, site);
                 g_free(rule);
                 if (blocked) return TRUE;
                 start = NULL;
@@ -195,6 +197,42 @@ static gboolean builtin_lists_block_youtube(const char *json, const char *url) {
     }
     return FALSE;
 }
+
+static gboolean builtin_lists_block_youtube(const char *json, const char *url) {
+    return json_has_matching_block_rule(json, url, "www.youtube.com");
+}
+
+// The top-level JSON rule object that contains `needle`, or NULL.
+static char *json_rule_with(const char *json, const char *needle) {
+    if (json == NULL || needle == NULL) return NULL;
+    int depth = 0;
+    gboolean in_string = FALSE, escaped = FALSE;
+    const char *start = NULL;
+    for (const char *p = json; *p != '\0'; p++) {
+        char c = *p;
+        if (in_string) {
+            if (escaped) escaped = FALSE;
+            else if (c == '\\') escaped = TRUE;
+            else if (c == '"') in_string = FALSE;
+            continue;
+        }
+        if (c == '"') in_string = TRUE;
+        else if (c == '{') {
+            if (depth == 0) start = p;
+            depth++;
+        } else if (c == '}') {
+            depth--;
+            if (depth == 0 && start != NULL) {
+                char *rule = g_strndup(start, (gsize)(p - start + 1));
+                if (strstr(rule, needle) != NULL) return rule;
+                g_free(rule);
+                start = NULL;
+            }
+        }
+    }
+    return NULL;
+}
+
 
 int main(void) {
     // ── parser and compiler: network rules ──────────────────────────────
@@ -516,6 +554,147 @@ int main(void) {
                 EXPECT(builtin_lists_block_youtube(builtin_json, blocked[i]), what);
                 g_free(what);
             }
+            g_free(builtin_json);
+            adblock_compiler_free(builtin);
+        }
+        g_free(base_text);
+        g_free(media_text);
+    }
+
+    // ── SoundCloud audio ads and banners, first-party scoped ────────────
+    {
+        gchar *base_text = NULL, *media_text = NULL;
+        gsize base_len = 0, media_len = 0;
+        gboolean read_base = g_file_get_contents("data/adblock-base.txt", &base_text, &base_len, NULL);
+        gboolean read_media = g_file_get_contents("data/adblock-media.txt", &media_text, &media_len, NULL);
+        EXPECT(read_base && read_media, "built-in filter lists read for SoundCloud");
+        if (read_base && read_media) {
+            AdblockCompiler *builtin = adblock_compiler_new();
+            AdblockStats bst;
+            adblock_compiler_add(builtin, base_text, &bst);
+            adblock_compiler_add(builtin, media_text, &bst);
+            char *builtin_json = adblock_compiler_to_json(builtin);
+            const char *blocked_api[] = {
+                "https://api-v2.soundcloud.com/audio-ads?client_id=x&track_urn=soundcloud%3Atracks%3A1",
+                "https://api-v2.soundcloud.com/audio-ads",
+                NULL
+            };
+            for (int i = 0; blocked_api[i] != NULL; i++) {
+                char *what = g_strdup_printf("SoundCloud audio ads blocked %s", blocked_api[i]);
+                EXPECT(json_has_matching_block_rule(builtin_json, blocked_api[i], "soundcloud.com"), what);
+                g_free(what);
+            }
+            const char *kept_api[] = {
+                "https://api-v2.soundcloud.com/tracks/123/streams?client_id=x",
+                "https://api-v2.soundcloud.com/media/soundcloud:tracks:1/abc/stream/hls",
+                "https://cf-hls-media.sndcdn.com/media/0/30000/abc.m4s",
+                "https://api-v2.soundcloud.com/stream?promoted_playlist=true",
+                "https://api-v2.soundcloud.com/me/play-history",
+                "https://api-v2.soundcloud.com/search?q=audio-ads",
+                "https://example.com/audio-ads",
+                "https://api-v2.soundcloud.com.evil.test/audio-ads",
+                "https://api.soundcloud.com/audio-ads",
+                NULL
+            };
+            for (int i = 0; kept_api[i] != NULL; i++) {
+                char *what = g_strdup_printf("SoundCloud audio API kept %s", kept_api[i]);
+                EXPECT(!json_has_matching_block_rule(builtin_json, kept_api[i], "soundcloud.com"), what);
+                g_free(what);
+            }
+            const char *scoped_ads[] = {
+                "https://synchrobox.adswizz.com/register2.php",
+                "https://cdn.adswizz.com/adswizz/js/SynchroClient2.js",
+                "https://htlbid.com/v3/soundcloud.com/htlbid.js",
+                NULL
+            };
+            for (int i = 0; scoped_ads[i] != NULL; i++) {
+                char *what = g_strdup_printf("SoundCloud ad service blocked on soundcloud.com %s", scoped_ads[i]);
+                EXPECT(json_has_matching_block_rule(builtin_json, scoped_ads[i], "soundcloud.com"), what);
+                g_free(what);
+                what = g_strdup_printf("SoundCloud ad service untouched off site %s", scoped_ads[i]);
+                EXPECT(!json_has_matching_block_rule(builtin_json, scoped_ads[i], "example.com"), what);
+                g_free(what);
+            }
+            const char *kept_scoped[] = {
+                "https://notadswizz.com/x",
+                "https://a-v2.sndcdn.com/assets/0-f09975a1.js",
+                "https://api-v2.soundcloud.com/tracks/1/streams",
+                NULL
+            };
+            for (int i = 0; kept_scoped[i] != NULL; i++) {
+                char *what = g_strdup_printf("SoundCloud scoped rule leaves %s", kept_scoped[i]);
+                EXPECT(!json_has_matching_block_rule(builtin_json, kept_scoped[i], "soundcloud.com"), what);
+                g_free(what);
+            }
+            char *banner = json_rule_with(builtin_json, "\"selector\":\".bannerAd\"");
+            EXPECT(banner != NULL, "SoundCloud banner selector compiled");
+            EXPECT(banner != NULL && has(banner, "\"if-domain\":[\"*soundcloud.com\"]"),
+                   "SoundCloud banner rule only on soundcloud.com");
+            g_free(banner);
+            g_free(builtin_json);
+            adblock_compiler_free(builtin);
+        }
+        g_free(base_text);
+        g_free(media_text);
+    }
+
+    // ── Reddit promoted posts hidden by a reddit.com-scoped cosmetic rule ──
+    {
+        gchar *base_text = NULL, *media_text = NULL;
+        gsize base_len = 0, media_len = 0;
+        gboolean read_base = g_file_get_contents("data/adblock-base.txt", &base_text, &base_len, NULL);
+        gboolean read_media = g_file_get_contents("data/adblock-media.txt", &media_text, &media_len, NULL);
+        EXPECT(read_base && read_media, "built-in filter lists read for Reddit");
+        if (read_base && read_media) {
+            AdblockCompiler *builtin = adblock_compiler_new();
+            AdblockStats bst;
+            adblock_compiler_add(builtin, base_text, &bst);
+            adblock_compiler_add(builtin, media_text, &bst);
+            char *builtin_json = adblock_compiler_to_json(builtin);
+            char *rule = json_rule_with(builtin_json, "\"selector\":\"shreddit-ad-post");
+            EXPECT(rule != NULL, "Reddit promoted selector compiled");
+            if (rule != NULL) {
+                EXPECT(has(rule, "shreddit-comments-page-ad") && has(rule, "shreddit-sidebar-ad") &&
+                           has(rule, "shreddit-dynamic-ad-link") && has(rule, "comment-tree-ad") &&
+                           has(rule, ".promotedlink"),
+                       "Reddit promoted selector covers every ad element");
+                EXPECT(!has(rule, "shreddit-post,") && !has(rule, ".advert-note") && !has(rule, "shreddit-comment,"),
+                       "Reddit promoted selector leaves normal posts and look-alike classes");
+                EXPECT(has(rule, "\"if-domain\":[\"*reddit.com\"]"), "Reddit promoted rule only on reddit.com");
+                EXPECT(!has(rule, "example.com"), "Reddit promoted rule not scoped to other sites");
+            }
+            g_free(rule);
+            g_free(builtin_json);
+            adblock_compiler_free(builtin);
+        }
+        g_free(base_text);
+        g_free(media_text);
+    }
+
+    // ── YouTube home sponsored tiles, banners and masthead ───────────────
+    {
+        gchar *base_text = NULL, *media_text = NULL;
+        gsize base_len = 0, media_len = 0;
+        gboolean read_base = g_file_get_contents("data/adblock-base.txt", &base_text, &base_len, NULL);
+        gboolean read_media = g_file_get_contents("data/adblock-media.txt", &media_text, &media_len, NULL);
+        EXPECT(read_base && read_media, "built-in filter lists read for YouTube home");
+        if (read_base && read_media) {
+            AdblockCompiler *builtin = adblock_compiler_new();
+            AdblockStats bst;
+            adblock_compiler_add(builtin, base_text, &bst);
+            adblock_compiler_add(builtin, media_text, &bst);
+            char *builtin_json = adblock_compiler_to_json(builtin);
+            char *rule = json_rule_with(builtin_json, "\"selector\":\"ytd-rich-item-renderer:has(");
+            EXPECT(rule != NULL, "YouTube home sponsored tile selector compiled");
+            if (rule != NULL) {
+                EXPECT(has(rule, "ytd-ad-slot-renderer") && has(rule, "ytd-in-feed-ad-layout-renderer") &&
+                           has(rule, "ytd-rich-section-renderer:has(") && has(rule, "#masthead-ad") &&
+                           has(rule, "ytd-promoted-sparkles-web-renderer"),
+                       "YouTube home sponsored selector covers tiles, banners and masthead");
+                EXPECT(has(rule, "\"if-domain\":[\"*youtube.com\"]"), "YouTube home cosmetic rule scoped to youtube.com");
+                EXPECT(!has(rule, "ytd-rich-item-renderer.normal"), "YouTube home rule does not match normal tiles");
+            }
+            g_free(rule);
             g_free(builtin_json);
             adblock_compiler_free(builtin);
         }

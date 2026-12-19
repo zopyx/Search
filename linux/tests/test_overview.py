@@ -219,7 +219,7 @@ def render():
         f"| pending (backfill queue) | {led.get('pending', 0)} |",
         f"| **Total tracked** | **{sum(led.values())}** |",
         "",
-        "Strategy: Linux-relevant tests are prioritized (unit tests first); macOS-only tests stay documented in the ledger and are not 1:1-stubbed.",
+        "Strategy: Linux-relevant tests are prioritized (unit tests first); macOS-only tests stay documented in the ledger and are not 1:1-stubbed. Pending rows are ordered by `linux/tests/prioritize_parity.py` (see `linux/tests/TEST_PRIORITIES.md`).",
         "",
         "## Coverage",
         "",

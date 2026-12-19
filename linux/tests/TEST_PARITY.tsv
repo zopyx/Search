@@ -70,7 +70,7 @@ Tests/SearchTests/ContactFillTests.swift	swift	19		macos-only	Contacts framework
 Tests/SearchTests/CopyAddressTabTests.swift	swift	1		pending	copy-address action exists (test_menu.c); peek/tab target behavior untested
 Tests/SearchTests/CrashCountTests.swift	swift	2		pending	crash-loop reload limit missing in Linux port
 Tests/SearchTests/CrashLoopTests.swift	swift	9		pending	Web-process crash-loop guard/reload recovery not ported to Linux
-Tests/SearchTests/CrxLengthTests.swift	swift	4		pending	CRX parse/key-id/signature checked in test_extensions.c (RSA/ECDSA verified, tampered rejected); remaining length/truncation edge cases pending
+Tests/SearchTests/CrxLengthTests.swift	swift	4	linux/tests/test_extensions.c	ported	CRX3/CRX2 parsing and signature/key-id checks (signed pass, tampered/mismatch rejected, header length past end and huge varint safe) covered by test_extensions.c
 Tests/SearchTests/CustomFiltersTests.swift	swift	4		pending	custom rules covered by test_filters.c/test_adblock.c; subscription refresh/manifest tests missing
 Tests/SearchTests/DNSRetryTests.swift	swift	14		pending	DNS retry basic run covered by ui_http_auth_xvfb.sh; backoff/eligibility rules untested
 Tests/SearchTests/DataLossTests.swift	swift	13		pending	file backup/recovery before replace missing in Linux port
@@ -184,12 +184,12 @@ Tests/SearchTests/HandoffTests.swift	swift	6		macos-only	Apple Handoff service, 
 Tests/SearchTests/HelmAlignTests.swift	swift	1		macos-only	macOS traffic-light strip icon alignment (NSHostingView)
 Tests/SearchTests/HiddenPanelTests.swift	swift	3		pending	Linux hides list/remove covered by test_hides.c; panel placement/drag UI untested
 Tests/SearchTests/HidePatternTests.swift	swift	3		pending	hide selector store covered in test_hides.c; JS class-pattern generation not covered
-Tests/SearchTests/HistoryCapTests.swift	swift	4		pending	History cap exists in Linux (HISTORY_MOST 5000) but in-memory cap/ranking behaviour has no matching test
+Tests/SearchTests/HistoryCapTests.swift	swift	4	linux/tests/test_history.c	ported	Linux History caps at HISTORY_MOST 5000 (newest-first, dedupe on revisit, cap on add and reload) covered by test_history.c (fixed cap, no frequency-ranking slack)
 Tests/SearchTests/HistoryClickTests.swift	swift	3		pending	history modifier-click open-in-tab behaviour missing/untested in Linux
 Tests/SearchTests/HistoryExportTests.swift	swift	7		pending	Linux exports HTML/JSON (test_history.c); Safari plist export/import shape not ported
 Tests/SearchTests/HistoryLoadingTests.swift	swift	6		pending	async history load/quarantine missing in Linux port
 Tests/SearchTests/HistoryMenuKeysTests.swift	swift	3		pending	Linux has shortcut editor (test_shortcuts.c) but history-button menu entries/keys behaviour untested
-Tests/SearchTests/HistoryQuitTests.swift	swift	1		pending	History add/persist covered in test_history.c; debounced write flushed on quit not applicable/tested (Linux writes immediately)
+Tests/SearchTests/HistoryQuitTests.swift	swift	1	linux/tests/test_history.c	ported	Linux writes history immediately on add/remove/clear (no debounce); persistence across reopen covered by test_history.c
 Tests/SearchTests/HomeBackgroundSidebarTests.swift	swift	3		pending	home background behind sidebar setting not covered/tested on Linux
 Tests/SearchTests/HomeFieldTuningTests.swift	swift	6		pending	home field tuning (position/size/clarity) not in Linux port
 Tests/SearchTests/HomeGridTests.swift	swift	5		pending	Home bookmark-folder grid on blank tabs is not in Linux (newtab shows background only)
@@ -392,7 +392,7 @@ Tests/SearchTests/SleepingWindowTests.swift	swift	2		pending	tab sleep/scroll re
 Tests/SearchTests/SmartZoomTests.swift	swift	3		macos-only	AppKit/CoreAnimation smart-zoom gesture
 Tests/SearchTests/SnapGeometryTests.swift	swift	18		pending	take-screenshot covered by ui_polish_xvfb.sh; full-page/copy geometry and pasteboard untested
 Tests/SearchTests/SnappySpacesTests.swift	swift	3		macos-only	SwiftUI spring animation parameters
-Tests/SearchTests/SoundCloudAdsTests.swift	swift	3		pending	SoundCloud rules present in data/adblock-media.txt but not covered by test_adblock.c
+Tests/SearchTests/SoundCloudAdsTests.swift	swift	3	linux/tests/test_adblock.c	ported	Compiled built-in rules block SoundCloud audio ads and first-party-scoped adswizz/htlbid/.bannerAd, leaving player API/streams untouched; covered by test_adblock.c
 Tests/SearchTests/SpaceButtonsDragTests.swift	swift	5		pending	space buttons exist; drag-reorder model test missing
 Tests/SearchTests/SpaceCardTests.swift	swift	1		pending	new-space card dismissal/swipe behavior not in Linux
 Tests/SearchTests/SpaceFloatTests.swift	swift	3		pending	floating video across spaces untested on Linux
@@ -446,7 +446,7 @@ Tests/SearchTests/TabSwitcherTests.swift	swift	8		pending	Ctrl+K text switcher e
 Tests/SearchTests/TabTearOffTests.swift	swift	5		pending	Tab tear-off to new window not implemented in Linux (issue #32: no window-without-pins option)
 Tests/SearchTests/TestWorld.swift	swift	1		macos-only	XCTest test-world/NoWindows harness scaffolding; Linux has its own test harness
 Tests/SearchTests/TidyTitlesSearchTests.swift	swift	2		pending	TidyTitles and own-title tab offers search covered by test_titles.c/ui_a11y_tidy_xvfb.sh; copied-link/new-tab-tile own-title cases untested
-Tests/SearchTests/TidyTitlesTests.swift	swift	8		pending	rule-based tidying and Mac plain/place/clean rules covered by test_titles.c, ui_accessibility_xvfb.sh and ui_a11y_tidy_xvfb.sh; AI/model title behavior is macOS-only
+Tests/SearchTests/TidyTitlesTests.swift	swift	8	linux/tests/test_titles.c, linux/tests/ui_accessibility_xvfb.sh, linux/tests/ui_a11y_tidy_xvfb.sh	ported	Tidy/plain/place/clean rules covered by test_titles.c; tidied tab label, own-title offers, settings and private-tab exemptions covered by UI tests; AI model title generation is macOS-only and not ported
 Tests/SearchTests/TilePinTests.swift	swift	1		pending	new-tab site tiles / pin reuse not in Linux port
 Tests/SearchTests/ToolbarTests.swift	swift	4		pending	Address-above-page toolbar layout is not in Linux (field overlays the page); glass hairline is AppKit rendering
 Tests/SearchTests/TopEdgeTests.swift	swift	16		macos-only	Full-screen menu bar/title bar top-edge reveal and traffic-light geometry are AppKit/macOS-only
@@ -863,7 +863,7 @@ Tests/proxy_live.py	python	1		pending	proxy setting exists; live traffic-through
 Tests/put_down_back.py	python	1		pending	Partial: ui_tabs_xvfb.sh covers back/forward restore after sleep; pin-rest Back/Forward state untested
 Tests/rebound_arrow_keys.py	python	1		pending	Back/forward shortcut override model covered (test_shortcuts.c); runtime key dispatch for rebound keys not tested
 Tests/recording_pill.py	python	1		pending	extension screen-capture recording indicator not ported
-Tests/reddit_ads.py	python	1		pending	Shield Reddit promoted-post cosmetic hiding not covered by Linux adblock tests
+Tests/reddit_ads.py	python	1	linux/tests/test_adblock.c	ported	Compiled reddit.com-scoped promoted-post selector covers listed ad elements and leaves normal posts/look-alike classes; Shield pause/list controls covered by test_adblock.c
 Tests/reload_selected.py	python	1		pending	reload exists; key-event/toolbar reload of selected tab untested in Linux
 Tests/reload_shortcut.py	python	1		pending	Configurable reload shortcut covered by test_shortcuts.c; page-key override behavior untested
 Tests/remote_markdown.py	python	1		pending	Remote Markdown fetch/reload covered by ui_documents_xvfb.sh/test_docview.c; signed-in cookie comparison untested
@@ -981,7 +981,7 @@ Tests/x_login.py	python	1		macos-only	live macOS X sign-in probe incl. Sign in w
 Tests/youtube_ads.py	python	1		pending	YouTube player-data ad removal not implemented/tested in Linux port
 Tests/youtube_black.py	python	1		pending	YouTube black-video-on-load regression not covered by Linux tests
 Tests/youtube_hold.py	python	1		pending	YouTube return-visit 0:00 hold request rewrite (YouTubeAds.swift) not in Linux port
-Tests/youtube_home.py	python	1		pending	YouTube sponsored-tile CSS exists in adblock-media.txt; no Linux test for YouTube home layout
+Tests/youtube_home.py	python	1	linux/tests/test_adblock.c	ported	Compiled youtube.com-scoped home cosmetic selector covers sponsored tiles/banner/masthead and leaves normal tiles; built-in lists/compile covered by test_adblock.c
 Tests/youtube_switch.py	python	1		pending	Mac bench measurement of YouTube tab switching; no Linux equivalent test
 Tests/zen_open_tabs.py	python	1		pending	Zen profile spaces/open-tabs import not ported/tested
 Tests/zen_spaces.py	python	1		pending	Zen profile/spaces import (zen-sessions.jsonlz4) not implemented in Linux importer
