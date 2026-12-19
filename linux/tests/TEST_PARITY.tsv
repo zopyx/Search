@@ -211,7 +211,7 @@ Tests/SearchTests/KeepAwakeTests.swift	swift	5		pending	keep-awake covered by te
 Tests/SearchTests/KeptPictureTests.swift	swift	4		pending	Sleeping-tab kept picture file (KeptPicture) feature missing in Linux port
 Tests/SearchTests/KeyLayoutTests.swift	swift	5		macos-only	macOS keyboard layout lookup/AppKit key codes (Dvorak/Azerty/Cyrillic)
 Tests/SearchTests/KeywordAddressTests.swift	swift	3	linux/tests/test_omnibox.c	ported	keyword template scheme normalization and validation covered by test_keywords
-Tests/SearchTests/LastTabNewTabTests.swift	swift	5		pending	leave-a-new-tab-when-last-tab-closes setting not in Linux port
+Tests/SearchTests/LastTabNewTabTests.swift	swift	5		pending	leave-a-new-tab-when-last-tab-closes setting not in Linux port; includes the floating-new-tab placeholder test (upstream #2642, issue #31)
 Tests/SearchTests/LaunchFocusTests.swift	swift	2		pending	page/address focus-on-open rules untested in Linux
 Tests/SearchTests/LauncherTests.swift	swift	11		macos-only	Carbon.HIToolbox global-hotkey launcher; no Linux counterpart
 Tests/SearchTests/LightsTests.swift	swift	5		macos-only	Traffic-light button placement uses AppKit NSWindow buttons
@@ -541,7 +541,7 @@ Tests/close_group.py	python	1		pending	Close Group action not ported
 Tests/close_grouped_tabs_setting.py	python	1		pending	grouped-tab close/reopen with Close Tab setting not tested in Linux
 Tests/close_in_group.py	python	1		pending	closing a tab inside a group behavior not covered by Linux tests
 Tests/close_in_group_again.py	python	1		pending	tab groups exist in Linux; Cmd+W close-within-group behaviour not covered
-Tests/close_last_tab.py	python	1		pending	Linux always opens a new tab when a space empties; the Leave-a-new-tab setting and pin-pick behaviour untested
+Tests/close_last_tab.py	python	1		pending	Linux always opens a new tab when a space empties; the Leave-a-new-tab setting and pin-pick behaviour untested; no floating-new-tab placeholder row (issue #31)
 Tests/close_opened_link.py	python	1		pending	close-tab-returns-to-opener setting/behaviour missing in Linux port
 Tests/close_panel.py	python	1		pending	Ctrl+W closing foreground panel instead of tab not tested
 Tests/close_picked.py	python	1		pending	multi-picked tab close/restore missing in Linux port
@@ -650,7 +650,7 @@ Tests/extension_worker_vendor.py	python	1		pending	extension module worker navig
 Tests/external_messaging.py	python	1		pending	runtime.onMessageExternal not implemented/tested in Linux extension loader
 Tests/failed_url_field.py	python	1		pending	error page/retries covered in test_neterror.c; failed URL kept in address field not covered
 Tests/field_caret.py	python	1		pending	GTK entry caret scroll-margin behavior not tested
-Tests/field_close.py	python	1		pending	floating address field mode missing in Linux port
+Tests/field_close.py	python	1		pending	floating address field mode missing in Linux port (issue #31)
 Tests/field_corpus.py	python	1		pending	Password/saved-account field-detection corpus not ported; Linux autofill is address/card only
 Tests/field_cover_card.py	python	1		pending	Rounded page-card overlay for new-tab field missing in Linux port (flat page layout)
 Tests/field_keeps_keys.py	python	1		macos-only	macOS SwiftUI/AppKit field-animation focus bug
@@ -790,8 +790,8 @@ Tests/newtab_choice.py	python	1		pending	multiple extensions new-tab page choice
 Tests/newtab_extension_focus.py	python	1		pending	extension override new-tab focus behavior not implemented/tested in Linux port
 Tests/newtab_extension_ownbox.py	python	1		pending	extension new-tab page replacing new tab and own focus box not in Linux loader
 Tests/newtab_extension_title.py	python	1		pending	Extension new-tab page title handling not in Linux (no extension new-tab override)
-Tests/newtab_floating_extension.py	python	1		pending	floating new-tab field with extension new-tab override not implemented in Linux
-Tests/newtab_floating_group.py	python	1		pending	Floating new-tab field not ported
+Tests/newtab_floating_extension.py	python	1		pending	floating new-tab field with extension new-tab override not implemented in Linux (issue #31)
+Tests/newtab_floating_group.py	python	1		pending	Floating new-tab field not ported (issue #31, upstream #2642)
 Tests/newtab_recent.py	python	1		pending	floating new-tab menu and recent places missing in Linux port
 Tests/office_desktop_app.py	python	1		pending	ms-excel:/ms-word: external app handoff not implemented in Linux
 Tests/one_click_one_tab.py	python	1		pending	target=_blank + window.open single-tab dedupe untested in Linux

@@ -2067,8 +2067,60 @@ there is no other space.
   with `Alt+1`…`Alt+9` (or `Ctrl+1`…`Ctrl+9` with the swapped setting) or by
   clicking a space chip.
 
+## Floating new tab after the last tab closes (issue #31)
+
+Checked on the Linux port (GTK 4 + WebKitGTK 2.54.5) for the macOS bug
+report (upstream driceroland/Search#2625, Search 1.0.29 on macOS 27.3): with
+**Settings › Spaces › Opening and starting › New tab in a floating field**
+(`newtab.floating`) on, ⌘T over a page raises the address field over the
+page instead of opening a tab; closing the last tab still drew a New Tab
+tile in the column, and that tile stayed once a pin or another tab was
+opened. Upstream fixed it with driceroland/Search#2642 (commit `28173577`):
+the tab left behind by the last close is a floating placeholder
+(`Tab.leftByLastClose`, `Tab.isFloatingPlaceholder`) that
+`Browser.hiddenRowIDs` keeps out of `displayedTabs`, `shownTabs`,
+`looseRow` and `Parked.drawn()`, and it is closed as soon as another tab
+becomes active (a typed draft or a split keeps it). `LastTabNewTabTests.swift`
+covers it.
+
+- **Not applicable yet on Linux: the port has no floating new-tab field.**
+  There is no `newtab.floating` setting — Settings › Tabs holds only
+  **Restore tabs and spaces** — and `linux/src/settings.c` has no key for
+  it. In the real app under Xvfb the Settings search says *No settings
+  match “floating”* (searching "new tab" returns nine entries — Theme, Show
+  sidebar, New tab background, Sidebar buttons, … — because their page text
+  mentions new tabs; none is about a floating field),
+  and `menu.c`/`shortcuts.c` have no command for it either.
+- **What the port does instead.** `Ctrl+T` (`new-tab`, `app_open_tab`)
+  always opens a new blank tab: an ordinary row in the column (or the top
+  strip) whose `search://newtab` page shows the field in the middle.
+  `Ctrl+L` (`open-address`) only shows the field at the top of the current
+  page with its address, opens no tab, and the page stays visible and is
+  not dimmed. There is no field-over-the-page mode that opens a tab on
+  Return, so no placeholder tab exists that could show up as an extra tile.
+- **Verified in the real app under Xvfb** (private config, English):
+  `./search file://…` shows one ordinary page row; `Ctrl+T` adds a second
+  row `New Tab` with the blank New Tab page and the centred field; `Ctrl+W`
+  returns to the page row; `Ctrl+W` on the last tab leaves a single
+  `New Tab` row, the active tab, with the blank New Tab page and its centred
+  field. On Linux closing the last tab always leaves a new blank tab in the
+  space (`close_tab`, `space->tabs->len == 0`).
+- **Consequence.** The upstream fix lives entirely in the macOS floating
+  new-tab field (`Browser.launch()`, `Tab.isFloatingPlaceholder`,
+  `Browser.hiddenRowIDs`, `LastTabNewTabTests`); none of those paths exist
+  in `linux/src/main.c`. There is nothing to fix or test until the floating
+  new-tab field itself (⌘T over a page with the field, Return opens it in a
+  tab, Escape / Ctrl+W / click outside puts it away) is ported.
+
 ## Still to port
 
+- Floating new-tab field and its placeholder after the last tab closes
+  (issue #31, upstream driceroland/Search#2642 / `28173577`): the port has
+  no **New tab in a floating field** setting (`newtab.floating`); `Ctrl+T`
+  always opens a new blank tab row and `Ctrl+L` only shows the field at the
+  top of the page. The upstream fix's hidden placeholder row
+  (`Tab.isFloatingPlaceholder`, `Browser.hiddenRowIDs`) has no Linux
+  counterpart. See "Floating new tab after the last tab closes (issue #31)".
 - Small windows (Little Arc) and their **⇧⌘O** "Open in another space" /
   More Spaces list (issue #30, upstream driceroland/Search#2641 / `3ffe69c9`):
   small windows are not ported at all — external links open a tab in the
