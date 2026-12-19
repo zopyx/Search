@@ -533,7 +533,7 @@ Tests/claude_panel_frame.py	python	1		pending	Extension panel-frame fallback not
 Tests/clear_cache_workers.py	python	1		pending	cache clear exists; Cache Storage/service-worker cache clearing not implemented/tested
 Tests/clear_everything_space.py	python	1		pending	clear browsing data covered by test_privacy.c; website-store disk reclaim test missing
 Tests/clear_recently_closed.py	python	1		pending	clearing history does not clear recently closed in Linux port; test missing
-Tests/client_certificate.py	python	1		pending	Client certificate picker implemented in Linux main.c; no Linux test
+Tests/client_certificate.py	python	1	linux/tests/test_http_cert.c, linux/tests/ui_http_client_cert_xvfb.sh	ported	Persistent keyring certificate choice, enumeration and mTLS UI flow
 Tests/close_beside_groups.py	python	1		pending	tab groups exist in Linux; close-beside-groups rule untested
 Tests/close_blank_beside_pins.py	python	1		pending	Linux has pins and tab close but not the new-tab-after-pin close-edge rule; no test
 Tests/close_blank_beside_sleeping.py	python	1		pending	Linux tab close/sleep state exists; closing blank tab beside sleeping tab behaviour untested and close-goes-back setting absent
