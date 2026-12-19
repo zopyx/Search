@@ -295,7 +295,13 @@ for _ in $(seq 1 30); do
 done
 [ -n "$FOUND" ] || fail "desktop screenshot that arrived while closed is not listed"
 if command -v tesseract >/dev/null 2>&1; then
-  text 02_desktop | grep -qi "Show" || fail "screenshot row actions missing"
+  ACTIONS=""
+  for _ in $(seq 1 30); do
+    shot 02_desktop
+    if text 02_desktop | grep -qi "Show"; then ACTIONS=1; break; fi
+    sleep 0.2
+  done
+  [ -n "$ACTIONS" ] || fail "screenshot row actions missing"
 fi
 
 # 2c. A second screenshot landing while the panel stays open appears live.
