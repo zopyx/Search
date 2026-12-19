@@ -814,11 +814,15 @@ so the frame is rebuilt in GTK.
   input events), nothing is filled on its own. After a form with a password
   is submitted, Search asks "Save the password for …?" once and stores it in
   the keyring. **Verification codes**: focusing a one-time-code field on a
-  sign-in page checks the clipboard and, when it holds an unambiguous 4–8
-  digit code (alone or in a message that says "code"/"verification"/"OTP"),
-  offers **Use 123456** in the same bar; clicking it fills the focused field,
-  nothing is filled on its own, and private tabs never offer codes. Passkeys
-  (WebAuthn) are not available — see "Passkeys and verification codes" below.
+  sign-in page checks the clipboard and offers an unambiguous code there
+  (4–8 digits, optionally grouped like `123 456`/`123-456`, or a 6–8 char
+  alphanumeric code; messages must name a code — "code", "verification",
+  "OTP", German "Bestätigungscode"/"Einmalcode"/"Sicherheitscode", a
+  standalone "TAN"), and looks up local TOTP authenticator codes matching
+  the site. **Use 123456** buttons in the same bar fill the focused field on
+  click; nothing is filled on its own, and private tabs never offer codes.
+  Passkeys (WebAuthn) are not available — see "Passkeys and verification
+  codes" below and [`docs/otp-sources.md`](../docs/otp-sources.md).
 - **Password manager** (Settings › Passwords): lists every saved login from
   libsecret (schema `app.searchbrowser.SearchLinux.Password`), with search over
   site and username, passwords masked until **Show** is clicked, **Copy** to
@@ -1097,18 +1101,33 @@ Passwords and `search://about` say passkeys are unavailable on Linux and why.
 
 - **One-time codes from the clipboard** (instead of Messages): `data/login.js`
   recognizes one-time-code fields (`autocomplete="one-time-code"`, or a
-  code/OTP/2FA/verification/passcode name, id, placeholder or label with a
-  numeric hint or `maxlength` 4–8) and reports focus to the app.
+  code/OTP/2FA/TAN/verification/verifizier/passcode/sicherheitscode/
+  bestätigungscode/einmalcode/einmalpasswort name, id, placeholder or label
+  with a numeric hint or `maxlength` 4–8) and reports focus to the app.
   `password_otp_from_text()` in `src/password_tools.c` reads the clipboard:
-  a bare 4–8 digit string is accepted; longer text needs a code keyword and
-  exactly one standalone 4–8 digit number, ignoring 1–3 digit numbers (like
-  "10 minutes") and refusing URLs, email addresses, phone numbers, dates and
-  pairs of codes. If a code is found, the bar above the page offers
-  **Use 123456**; clicking it fills the focused field through the page's own
-  `input`/`change` events. Nothing is auto-filled, private tabs never offer
-  codes, and a code is not read into the page until clicked. No TOTP secret
-  store/authenticator was added — the Mac feature is Messages code
-  detection, not a TOTP generator.
+  a bare 4–8 digit code (single or grouped as `123 456`, `123-456`,
+  `1234 5678`, separators dropped) is accepted; longer text needs a code
+  keyword and exactly one standalone code — a 4–8 digit number (grouped
+  allowed) or a 6–8 character alphanumeric token with at least two digits
+  and two letters. 1–3 digit numbers ("10 minutes") are ignored; URLs,
+  email addresses, dates/ranges, pairs of codes, phone numbers and numbers
+  next to a currency symbol or `%` are refused. The bar above the page
+  offers **Use 123456**; clicking it fills the focused field through the
+  page's own `input`/`change` events. Nothing is auto-filled, private tabs
+  never offer codes, and a code is not read into the page until clicked.
+- **Local TOTP authenticator codes** (`src/otp.c`, `src/otp_secrets.c`):
+  Settings › Passwords › **Authenticator codes** stores TOTP entries
+  (RFC 6238: SHA-1/SHA-256/SHA-512, 6 or 8 digits, period 30 s default) in
+  the desktop keyring (libsecret schema `app.searchbrowser.SearchLinux.TOTP`,
+  base64 single-line payloads, nothing in settings files or logs). Add an
+  `otpauth://totp/…` URI or service, account and Base32 secret; `hotp://`,
+  MD5 and malformed secrets are refused. When an OTP field is focused, entries
+  whose issuer/service or account domain matches the site host appear as
+  **Use 123456 (Issuer)**; the code is recomputed at click time. Private tabs
+  never see codes; without a Secret Service the list is empty and saving
+  reports that the code could not be saved. No Apple Messages or iCloud
+  integration and no SMS/notification scraping — see
+  [`docs/otp-sources.md`](../docs/otp-sources.md).
 - **Address and payment-card autofill** (`data/autofill.js`,
   `src/autofill.c`, `src/autofill_secrets.c`): on address/contact/payment forms
   (autocomplete tokens and name/id/placeholder/label heuristics), clicking into
@@ -1360,8 +1379,8 @@ These are shown as unavailable in Settings › Integration and on
 |---|---|
 | iCloud sync (`ICloudSync.swift`, `Sync*.swift`) | Not available. Folder sync is out of scope; manual export/import as above. |
 | Handoff (`Handoff.swift`) | Not available; no freedesktop equivalent. Use bookmark/URL copy or send via another app. |
-| Messages verification codes | Not available (Messages is Apple-only). Clipboard one-time-code suggestions from any source are implemented in `src/password_tools.c`/`data/login.js`. |
-| Apple Passwords / Keychain shared groups | Not available. Local logins and autofill addresses/cards use the desktop keyring through libsecret (Secret Service); shared groups have no counterpart. Passkeys (WebAuthn) are blocked on WebKitGTK: stable 2.54.5 is built with `ENABLE_WEB_AUTHN=OFF`, 2.55.x has no public GTK/GLib WebAuthn API yet (`docs/webauthn-status.md`); sign in with password or clipboard one-time code. |
+| Messages verification codes | Not available (Messages is Apple-only). Linux equivalents: clipboard one-time-code suggestions (`src/password_tools.c`/`data/login.js`) and optional local TOTP authenticator codes in the system keyring (`src/otp.c`, `src/otp_secrets.c`); see [`docs/otp-sources.md`](../docs/otp-sources.md). |
+| Apple Passwords / Keychain shared groups | Not available. Local logins and autofill addresses/cards use the desktop keyring through libsecret (Secret Service); shared groups have no counterpart. Passkeys (WebAuthn) are blocked on WebKitGTK: stable 2.54.5 is built with `ENABLE_WEB_AUTHN=OFF`, 2.55.x has no public GTK/GLib WebAuthn API yet (`docs/webauthn-status.md`); sign in with password, clipboard one-time code or local TOTP code. |
 | App Store, Sparkle/Office Commun auto-updater, notarization | Not available. Updates are manual downloads of the Linux tarball; no update check or update notification. |
 | Safari extensions / Share extension | WebKitGTK has no Safari extension model; there is no share sheet. Use the system file manager and page actions. |
 | System Settings Automation / AppleScript (`Scripting.swift`) | Not available. Settings are edited in Settings › General…Advanced (`settings.ini`); CLI helper options cover desktop install/status. |
@@ -1609,6 +1628,8 @@ WebKit libraries to the helpers.
 | `src/autofill.c` | Address/card models, validation, Luhn/brand/expiry, mask, JSON and store payloads |
 | `src/autofill_secrets.c` | Addresses and payment cards in the system keyring (libsecret) |
 | `src/password_tools.c` | Password generator, validation, search matching, CSV import parser, clipboard one-time-code extraction |
+| `src/otp.c` | TOTP/HOTP (RFC 6238/4226), Base32, `otpauth://` URI parsing, per-site matching, store format |
+| `src/otp_secrets.c` | Local TOTP secrets in the system keyring (libsecret, `...SearchLinux.TOTP`) |
 | `data/login.js` | Login form and one-time-code field detection, filling; password-field hardening (`current-password`/form `off`, no logging) |
 | `data/autofill.js` | Address/contact/payment field detection and click-only form filling |
 | `src/internal.c` | `search://` pages as HTML |
@@ -2233,8 +2254,9 @@ not exist in `Sources/Search`).
   `ENABLE_WEB_AUTHN=OFF` and no public GTK WebAuthn/platform-authenticator
   API; 2.55.x builds the stack but the GLib backend is a `NotSupportedError`
   stub with no public API (see "Passkeys and verification codes" and
-  [`docs/webauthn-status.md`](../docs/webauthn-status.md)); only clipboard
-  one-time codes are offered.
+  [`docs/webauthn-status.md`](../docs/webauthn-status.md)); clipboard one-time
+  codes and local TOTP codes are offered instead (see
+  [`docs/otp-sources.md`](../docs/otp-sources.md)).
 - In-browser video calls (Telemost, Meet, Teams, Zoom web): blocked on
   WebKitGTK's default `ENABLE_WEB_RTC=OFF`, which leaves `RTCPeerConnection`
   undefined in both the local 2.54.5 build and the Ubuntu package; see

@@ -111,4 +111,25 @@ for (const fn of listeners.submit || []) fn({ target: form });
 assert.strictEqual(messages.length, before + 1, 'filled submit posts');
 assert.strictEqual(consoleCalls.length, 0, 'still no console output');
 
+// German one-time-code fields are reported too (code hints with maxlength 6
+// or numeric input), while ordinary fields stay untouched.
+function focusIn(target) {
+  for (const fn of listeners.focusin || []) fn({ target });
+}
+const germanOtp = makeElement('input', { type: 'text', maxlength: '6', name: 'bestätigungscode' });
+let beforeOtp = messages.length;
+focusIn(germanOtp);
+assert.strictEqual(messages.length, beforeOtp + 1, 'German confirmation-code field reports focus');
+assert.strictEqual(messages[messages.length - 1].type, 'otp');
+const tanField = makeElement('input', { type: 'text', maxlength: '6', name: 'tan' });
+beforeOtp = messages.length;
+focusIn(tanField);
+assert.strictEqual(messages.length, beforeOtp + 1, 'TAN field reports focus');
+assert.strictEqual(messages[messages.length - 1].type, 'otp');
+const plainField = makeElement('input', { type: 'text', maxlength: '6', name: 'straßenname' });
+beforeOtp = messages.length;
+focusIn(plainField);
+assert.strictEqual(messages.length, beforeOtp, 'plain text field posts nothing');
+assert.strictEqual(consoleCalls.length, 0, 'still no console output from login.js');
+
 console.log('login js hardening: all passed');

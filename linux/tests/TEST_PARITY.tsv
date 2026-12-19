@@ -240,7 +240,7 @@ Tests/SearchTests/MediaKeysKeeperTests.swift	swift	9		pending	MPRIS keys covered
 Tests/SearchTests/MeetPiPTests.swift	swift	2		pending	Meet PiP auto-float panel missing in Linux port
 Tests/SearchTests/MenuBarOverPageTests.swift	swift	2		macos-only	macOS full-screen menu-bar reveal over page (system menu bar)
 Tests/SearchTests/MenuImagesTests.swift	swift	4		macos-only	AppKit NSMenu macOS 27 image-visibility workaround
-Tests/SearchTests/MessageCodeTargetTests.swift	swift	2		macos-only	Apple Messages verification codes (README: no Messages integration on Linux)
+Tests/SearchTests/MessageCodeTargetTests.swift	swift	2		macos-only	Apple Messages verification codes (macOS-only; Linux equivalents: clipboard codes + local TOTP, docs/otp-sources.md)
 Tests/SearchTests/MovePickedTests.swift	swift	9		pending	Multi-select tab move into groups/pin folders/other windows not implemented/tested in Linux port (issue #32)
 Tests/SearchTests/MutedTabRestoreTests.swift	swift	6		pending	mute toggle exists; Linux session does not persist muted tab state
 Tests/SearchTests/NamedTabReopenTests.swift	swift	2		pending	reopened closed tabs keeping names untested on Linux

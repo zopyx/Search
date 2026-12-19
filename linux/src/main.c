@@ -23,6 +23,8 @@
 #include "atrest.h"
 #include "autofill_secrets.h"
 #include "password_tools.h"
+#include "otp.h"
+#include "otp_secrets.h"
 #include "internal.h"
 #include "http_auth.h"
 #include "neterror.h"
@@ -488,6 +490,7 @@ struct App {
     Sites *sites;
     Secrets *secrets;
     AutofillSecrets *autofill;
+    OtpSecrets *otp_secrets;     // local TOTP secrets (libsecret)
     HttpAuthVault *auth_vault;   // remembered HTTP/proxy sign-ins (libsecret)
     GHashTable *auth_prompts;    // prompt key -> AuthPrompt*, one dialog per space
     char *portal_url;            // captive portal sign-in address while detected
@@ -10797,7 +10800,10 @@ struct PasswordsUi {
     GtkWidget *toast;
     GtkWidget *count;
     guint toast_source;
-    GPtrArray *creds; // Credential* from the keyring, owned
+    GPtrArray *creds;       // Credential* from the keyring, owned
+    GtkWidget *otp_list;    // local authenticator codes (TOTP)
+    GtkWidget *otp_count;
+    GPtrArray *otp_entries; // OtpEntry* from the keyring, owned
 };
 
 static void settings_ui_refresh(SettingsUi *ui);
@@ -12010,7 +12016,8 @@ static GtkWidget *build_integration_page(SettingsUi *ui) {
         "iCloud sync, Handoff, Messages verification codes, Apple Passwords/Keychain shared groups, "
         "the App Store and the Mac auto-updater are macOS-only and not available on Linux. "
         "Folder sync is out of scope; move bookmarks, spaces and settings with Export/Import. "
-        "Sign in with the system keyring (libsecret) and clipboard one-time codes instead.");
+        "Sign in with the system keyring (libsecret), clipboard one-time codes and "
+        "local TOTP authenticator codes instead.");
     gtk_label_set_xalign(GTK_LABEL(services), 0.0f);
     gtk_label_set_wrap(GTK_LABEL(services), TRUE);
     gtk_label_set_max_width_chars(GTK_LABEL(services), 80);
@@ -13324,6 +13331,8 @@ static GtkWidget *build_sites_page(SettingsUi *ui) {
 
 static void passwords_ui_reload(PasswordsUi *pui);
 static void passwords_ui_rebuild(PasswordsUi *pui);
+static void passwords_ui_otp_reload(PasswordsUi *pui);
+static void open_otp_dialog(PasswordsUi *pui);
 static void start_password_import(PasswordsUi *pui);
 
 static int credential_compare(gconstpointer pa, gconstpointer pb) {
@@ -13356,6 +13365,7 @@ static void passwords_ui_free(PasswordsUi *pui) {
     if (pui == NULL) return;
     if (pui->toast_source != 0) g_source_remove(pui->toast_source);
     if (pui->creds != NULL) secrets_credentials_free(pui->creds);
+    if (pui->otp_entries != NULL) otp_entries_free(pui->otp_entries);
     g_free(pui);
 }
 
@@ -13615,6 +13625,7 @@ static void passwords_ui_reload(PasswordsUi *pui) {
     pui->creds = secrets_list_all(pui->ui->app->secrets);
     g_ptr_array_sort(pui->creds, credential_compare);
     passwords_ui_rebuild(pui);
+    passwords_ui_otp_reload(pui);
 }
 
 static void on_password_search_changed(GtkEditable *editable, gpointer data) {
@@ -14014,6 +14025,11 @@ static void on_add_password_clicked(GtkButton *button, gpointer data) {
     open_password_dialog(data, NULL, NULL, NULL);
 }
 
+static void on_add_otp_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    open_otp_dialog(data);
+}
+
 static void on_import_passwords_clicked(GtkButton *button, gpointer data) {
     (void)button;
     start_password_import(data);
@@ -14071,17 +14087,49 @@ static GtkWidget *build_passwords_page(SettingsUi *ui) {
         "Not available on Linux: WebKitGTK 2.54.5 (stable) is built without WebAuthn "
         "(ENABLE_WEB_AUTHN is off for the GTK port) and the 2.55 development series "
         "has no public GTK/GLib WebAuthn API yet and rejects every passkey request. "
-        "Sites cannot create or use passkeys here — sign in with your password or "
-        "a clipboard one-time code. Passkeys from iCloud Keychain and one-time "
-        "codes from Messages are macOS-only.",
+        "Sites cannot create or use passkeys here — sign in with your password, "
+        "a clipboard one-time code or a local TOTP code. Passkeys from iCloud "
+        "Keychain and one-time codes from Messages are macOS-only.",
         NULL));
     gtk_box_append(GTK_BOX(info), settings_label_row(
         "Verification codes",
-        "When a one-time-code field is focused on a sign-in page, a 4–8 digit code "
-        "found on the clipboard appears in the bar above the page. Click it to fill the "
-        "field; nothing is filled on its own, and private tabs never offer codes.",
+        "When a one-time-code field is focused on a sign-in page, a verification code "
+        "from the clipboard or from a local authenticator code for this site appears "
+        "in the bar above the page. Click it to fill the field; nothing is filled on "
+        "its own, and private tabs never offer codes. Apple Messages and iCloud codes "
+        "are macOS-only.",
         NULL));
     gtk_box_append(GTK_BOX(box), info);
+
+    GtkWidget *otp_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_add_css_class(otp_box, "password-info");
+    GtkWidget *otp_title = gtk_label_new("Authenticator codes");
+    gtk_label_set_xalign(GTK_LABEL(otp_title), 0.0f);
+    gtk_widget_add_css_class(otp_title, "heading");
+    gtk_box_append(GTK_BOX(otp_box), otp_title);
+    gtk_box_append(GTK_BOX(otp_box), settings_label_row(
+        "Local TOTP codes (RFC 6238)",
+        "Codes are computed on this computer from a Base32 secret kept in the system "
+        "keyring; nothing is sent anywhere and no secret is logged. Add an otpauth:// "
+        "URI or a service and its secret. When a one-time-code field is focused, codes "
+        "whose service matches the site appear in the bar above the page. Apple "
+        "Messages verification codes stay unavailable on Linux.",
+        NULL));
+    GtkWidget *otp_toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    pui->otp_count = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(pui->otp_count), 0.0f);
+    gtk_widget_add_css_class(pui->otp_count, "hint");
+    gtk_widget_set_hexpand(pui->otp_count, TRUE);
+    GtkWidget *otp_add = gtk_button_new_with_label("Add Authenticator Code...");
+    g_signal_connect(otp_add, "clicked", G_CALLBACK(on_add_otp_clicked), pui);
+    gtk_box_append(GTK_BOX(otp_toolbar), pui->otp_count);
+    gtk_box_append(GTK_BOX(otp_toolbar), otp_add);
+    gtk_box_append(GTK_BOX(otp_box), otp_toolbar);
+    pui->otp_list = gtk_list_box_new();
+    gtk_widget_add_css_class(pui->otp_list, "password-list");
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(pui->otp_list), GTK_SELECTION_NONE);
+    gtk_box_append(GTK_BOX(otp_box), pui->otp_list);
+    gtk_box_append(GTK_BOX(box), otp_box);
 
     passwords_ui_reload(pui);
     return box;
@@ -14513,6 +14561,206 @@ static char *autofill_entry_text(GtkWidget *entry) {
 static void autofill_dialog_error(GtkWidget *label, const char *message) {
     gtk_label_set_text(GTK_LABEL(label), message ? message : "");
     gtk_widget_set_visible(label, message != NULL && message[0] != '\0');
+}
+
+// ── settings › Passwords: local authenticator codes (TOTP) ──────────────────
+
+typedef struct {
+    PasswordsUi *pui;
+    char *id;
+} OtpDeleteCtx;
+
+static void otp_delete_ctx_free(gpointer data) {
+    OtpDeleteCtx *ctx = data;
+    if (ctx == NULL) return;
+    g_free(ctx->id);
+    g_free(ctx);
+}
+
+static void on_otp_delete(GtkButton *button, gpointer data) {
+    (void)button;
+    OtpDeleteCtx *ctx = data;
+    PasswordsUi *pui = ctx->pui;
+    App *app = pui->ui->app;
+    if (ctx->id != NULL && otp_secrets_remove(app->otp_secrets, ctx->id)) {
+        password_toast(pui, "Authenticator code removed");
+    } else {
+        password_toast(pui, "Could not remove the code from the system keyring.");
+    }
+    passwords_ui_otp_reload(pui);
+}
+
+static GtkWidget *otp_row_new(PasswordsUi *pui, OtpEntry *entry) {
+    GtkWidget *row = gtk_list_box_row_new();
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), FALSE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(box, "password-row");
+
+    GtkWidget *info = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+    gtk_widget_set_hexpand(info, TRUE);
+    GtkWidget *site = gtk_label_new(entry->issuer && entry->issuer[0] ? entry->issuer : "-");
+    gtk_label_set_xalign(GTK_LABEL(site), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(site), PANGO_ELLIPSIZE_END);
+    gtk_widget_add_css_class(site, "password-site");
+    GtkWidget *user = gtk_label_new(entry->account && entry->account[0] ? entry->account : "-");
+    gtk_label_set_xalign(GTK_LABEL(user), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(user), PANGO_ELLIPSIZE_END);
+    gtk_widget_add_css_class(user, "password-user");
+    gtk_box_append(GTK_BOX(info), site);
+    gtk_box_append(GTK_BOX(info), user);
+    gtk_box_append(GTK_BOX(box), info);
+
+    GtkWidget *del = gtk_button_new_with_label("Delete");
+    gtk_widget_add_css_class(del, "password-action");
+    gtk_widget_add_css_class(del, "password-delete");
+    OtpDeleteCtx *dc = g_new0(OtpDeleteCtx, 1);
+    dc->pui = pui;
+    dc->id = g_strdup(entry->id ? entry->id : "");
+    g_object_set_data_full(G_OBJECT(del), "otp-delete-ctx", dc, otp_delete_ctx_free);
+    g_signal_connect(del, "clicked", G_CALLBACK(on_otp_delete), dc);
+    gtk_box_append(GTK_BOX(box), del);
+
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+    return row;
+}
+
+static void passwords_ui_otp_rebuild(PasswordsUi *pui) {
+    if (pui == NULL || pui->otp_list == NULL) return;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(pui->otp_list)) != NULL) {
+        gtk_list_box_remove(GTK_LIST_BOX(pui->otp_list), child);
+    }
+    guint total = pui->otp_entries ? pui->otp_entries->len : 0;
+    for (guint i = 0; i < total; i++) {
+        OtpEntry *entry = g_ptr_array_index(pui->otp_entries, i);
+        gtk_list_box_append(GTK_LIST_BOX(pui->otp_list), otp_row_new(pui, entry));
+    }
+    if (total == 0) {
+        GtkWidget *empty = gtk_label_new("No authenticator codes yet.");
+        gtk_widget_add_css_class(empty, "password-empty");
+        gtk_list_box_append(GTK_LIST_BOX(pui->otp_list), empty);
+    }
+    if (pui->otp_count != NULL) {
+        char *msg = g_strdup_printf("%u local %s", total, total == 1 ? "code" : "codes");
+        gtk_label_set_text(GTK_LABEL(pui->otp_count), msg);
+        g_free(msg);
+    }
+}
+
+static void passwords_ui_otp_reload(PasswordsUi *pui) {
+    if (pui == NULL) return;
+    if (pui->otp_entries != NULL) {
+        otp_entries_free(pui->otp_entries);
+        pui->otp_entries = NULL;
+    }
+    App *app = pui->ui ? pui->ui->app : NULL;
+    if (app != NULL && app->otp_secrets != NULL)
+        pui->otp_entries = otp_secrets_list(app->otp_secrets);
+    else
+        pui->otp_entries = g_ptr_array_new_with_free_func((GDestroyNotify)otp_entry_free);
+    passwords_ui_otp_rebuild(pui);
+}
+
+typedef struct {
+    PasswordsUi *pui;
+    GtkWidget *window;
+    GtkWidget *uri_entry;
+    GtkWidget *issuer_entry;
+    GtkWidget *account_entry;
+    GtkWidget *secret_entry;
+    GtkWidget *error;
+} OtpDialog;
+
+static void otp_dialog_free(gpointer data) {
+    g_free(data);
+}
+
+static void on_otp_dialog_save(GtkButton *button, gpointer data) {
+    (void)button;
+    OtpDialog *d = data;
+    App *app = d->pui->ui->app;
+    const char *uri = gtk_editable_get_text(GTK_EDITABLE(d->uri_entry));
+    char *err = NULL;
+    OtpEntry *entry = NULL;
+    if (uri != NULL && uri[0] != '\0') {
+        entry = otp_entry_from_uri(uri, &err);
+    } else {
+        const char *issuer = gtk_editable_get_text(GTK_EDITABLE(d->issuer_entry));
+        const char *account = gtk_editable_get_text(GTK_EDITABLE(d->account_entry));
+        const char *secret = gtk_editable_get_text(GTK_EDITABLE(d->secret_entry));
+        entry = otp_entry_new(issuer, account, secret, 6, 30, OTP_ALGO_SHA1, &err);
+    }
+    if (entry == NULL) {
+        autofill_dialog_error(d->error, err ? err : "Invalid authenticator code entry.");
+        g_free(err);
+        return;
+    }
+    gboolean ok = otp_secrets_save(app->otp_secrets, entry);
+    otp_entry_free(entry);
+    if (!ok) {
+        autofill_dialog_error(d->error, "Could not save the code to the system keyring.");
+        return;
+    }
+    passwords_ui_otp_reload(d->pui);
+    password_toast(d->pui, "Authenticator code added");
+    gtk_window_destroy(GTK_WINDOW(d->window));
+}
+
+static void open_otp_dialog(PasswordsUi *pui) {
+    if (pui == NULL) return;
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(win), "Add Authenticator Code");
+    gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(pui->ui->window));
+    gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 560, -1);
+
+    OtpDialog *d = g_new0(OtpDialog, 1);
+    d->pui = pui;
+    d->window = win;
+    g_object_set_data_full(G_OBJECT(win), "otp-dialog", d, otp_dialog_free);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(box, "settings-box");
+    GtkWidget *heading = gtk_label_new("Add a local authenticator code");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "heading");
+    gtk_box_append(GTK_BOX(box), heading);
+    GtkWidget *hint = gtk_label_new(
+        "Paste an otpauth:// URI from your authenticator, or enter the service and its "
+        "Base32 secret. The secret is stored only in the system keyring.");
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
+    gtk_widget_add_css_class(hint, "hint");
+    gtk_box_append(GTK_BOX(box), hint);
+
+    d->uri_entry = autofill_dialog_entry(box, "otpauth:// URI (optional)",
+                                         "otpauth://totp/Example:alice?secret=...", "");
+    d->issuer_entry = autofill_dialog_entry(box, "Service or site", "example.com or GitHub", "");
+    d->account_entry = autofill_dialog_entry(box, "Account (optional)", "username or email", "");
+    d->secret_entry = autofill_dialog_entry(box, "Base32 secret", "JBSW Y3DP EHPK 3PXP", "");
+
+    d->error = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(d->error), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(d->error), TRUE);
+    gtk_widget_add_css_class(d->error, "password-error");
+    gtk_widget_set_visible(d->error, FALSE);
+    gtk_box_append(GTK_BOX(box), d->error);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    gtk_widget_set_margin_top(buttons, 6);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy), win);
+    GtkWidget *save = gtk_button_new_with_label("Save");
+    gtk_widget_add_css_class(save, "suggested-action");
+    g_signal_connect(save, "clicked", G_CALLBACK(on_otp_dialog_save), d);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), save);
+    gtk_box_append(GTK_BOX(box), buttons);
+
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_window_present(GTK_WINDOW(win));
+    gtk_widget_grab_focus(d->uri_entry);
 }
 
 enum {
@@ -18959,26 +19207,56 @@ static void otp_choice_destroy(gpointer data, GClosure *closure) {
     g_free(c);
 }
 
+typedef struct {
+    App *app;
+    WebKitWebView *view;
+    OtpEntry *entry; // local TOTP entry, the code is computed fresh on click
+} OtpTotpChoice;
+
+static void otp_totp_choice_destroy(gpointer data, GClosure *closure) {
+    (void)closure;
+    OtpTotpChoice *c = data;
+    if (c == NULL) return;
+    if (c->view != NULL) g_object_unref(c->view);
+    otp_entry_free(c->entry);
+    g_free(c);
+}
+
+static void fill_otp_code(App *app, WebKitWebView *view, const char *code) {
+    if (app == NULL || view == NULL || code == NULL) return;
+    char *quoted = js_quote(code);
+    char *script = g_strdup_printf("window.__searchFillOtp && window.__searchFillOtp(%s);", quoted);
+    g_free(quoted);
+    webkit_web_view_evaluate_javascript(view, script, -1, NULL, NULL, NULL, NULL, NULL);
+    g_free(script);
+    hide_fill_bar(app);
+    gtk_widget_grab_focus(GTK_WIDGET(view));
+}
+
 static void on_otp_fill_clicked(GtkButton *button, gpointer data) {
     (void)button;
     OtpChoice *c = data;
     App *app = c->app;
     Tab *tab = tab_for_view(app, c->view);
-    if (tab != NULL && tab == app->active) {
-        char *code = js_quote(c->code);
-        char *script = g_strdup_printf("window.__searchFillOtp && window.__searchFillOtp(%s);", code);
+    if (tab != NULL && tab == app->active) fill_otp_code(app, c->view, c->code);
+}
+
+static void on_otp_totp_fill_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    OtpTotpChoice *c = data;
+    App *app = c->app;
+    Tab *tab = tab_for_view(app, c->view);
+    if (tab == NULL || tab != app->active) return;
+    // Compute the code at click time so a bar left open over a period boundary
+    // still fills a currently valid code, never a stale one.
+    char *code = otp_entry_code(c->entry, g_get_real_time() / G_USEC_PER_SEC);
+    if (code != NULL) {
+        fill_otp_code(app, c->view, code);
         g_free(code);
-        webkit_web_view_evaluate_javascript(c->view, script, -1, NULL, NULL, NULL, NULL, NULL);
-        g_free(script);
-        hide_fill_bar(app);
-        gtk_widget_grab_focus(GTK_WIDGET(c->view));
     }
 }
 
-static void show_otp_bar(App *app, WebKitWebView *view, const char *code) {
-    if (app->fill_buttons == NULL || code == NULL) return;
-    clear_fill_buttons(app);
-    gtk_label_set_text(GTK_LABEL(app->fill_label), "Verification code from clipboard");
+static GtkWidget *otp_clipboard_button_new(App *app, WebKitWebView *view, const char *code) {
     char *label = g_strdup_printf("Use %s", code);
     GtkWidget *btn = gtk_button_new_with_label(label);
     g_free(label);
@@ -18990,7 +19268,56 @@ static void show_otp_bar(App *app, WebKitWebView *view, const char *code) {
     ctx->view = WEBKIT_WEB_VIEW(g_object_ref(view));
     ctx->code = g_strdup(code);
     g_signal_connect_data(btn, "clicked", G_CALLBACK(on_otp_fill_clicked), ctx, otp_choice_destroy, 0);
-    gtk_box_append(GTK_BOX(app->fill_buttons), btn);
+    return btn;
+}
+
+// Shows the code bar for a focused one-time-code field: a code from the
+// clipboard, codes from local TOTP entries matching the site, or both.
+// Nothing is filled until a button is clicked.
+static void show_otp_choices(App *app, WebKitWebView *view, const char *clipboard_code,
+                             GPtrArray *entries) {
+    if (app == NULL || view == NULL || app->fill_buttons == NULL) return;
+    guint entry_count = entries ? entries->len : 0;
+    if (clipboard_code == NULL && entry_count == 0) return;
+    clear_fill_buttons(app);
+    if (clipboard_code != NULL && entry_count == 0) {
+        gtk_label_set_text(GTK_LABEL(app->fill_label), "Verification code from clipboard");
+    } else if (clipboard_code != NULL) {
+        gtk_label_set_text(GTK_LABEL(app->fill_label), "Verification codes");
+    } else {
+        gtk_label_set_text(GTK_LABEL(app->fill_label),
+                           "Verification code from local authenticator");
+    }
+    if (clipboard_code != NULL)
+        gtk_box_append(GTK_BOX(app->fill_buttons),
+                       otp_clipboard_button_new(app, view, clipboard_code));
+    gint64 now = g_get_real_time() / G_USEC_PER_SEC;
+    for (guint i = 0; i < entry_count && i < 3; i++) {
+        OtpEntry *entry = g_ptr_array_index(entries, i);
+        char *code = otp_entry_code(entry, now);
+        if (code == NULL) continue;
+        const char *site = entry->issuer && entry->issuer[0]
+                               ? entry->issuer
+                               : (entry->account && entry->account[0] ? entry->account : "TOTP");
+        char *label = g_strdup_printf("Use %s (%s)", code, site);
+        g_free(code);
+        GtkWidget *btn = gtk_button_new_with_label(label);
+        g_free(label);
+        gtk_widget_add_css_class(btn, "fillbar-choice");
+        gtk_widget_set_focusable(btn, TRUE);
+        gtk_widget_set_tooltip_text(btn, "Fill the current local authenticator code into the focused field");
+        OtpTotpChoice *ctx = g_new0(OtpTotpChoice, 1);
+        ctx->app = app;
+        ctx->view = WEBKIT_WEB_VIEW(g_object_ref(view));
+        ctx->entry = otp_entry_copy(entry);
+        g_signal_connect_data(btn, "clicked", G_CALLBACK(on_otp_totp_fill_clicked), ctx,
+                              otp_totp_choice_destroy, 0);
+        gtk_box_append(GTK_BOX(app->fill_buttons), btn);
+    }
+    if (gtk_widget_get_first_child(app->fill_buttons) == NULL) {
+        hide_fill_bar(app);
+        return;
+    }
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->fill_revealer), TRUE);
 }
 
@@ -18998,6 +19325,7 @@ typedef struct {
     App *app;
     WebKitWebView *view;
     char *uri;
+    GPtrArray *entries; // OtpEntry* copies matching the tab host, owned
 } OtpClipboardCtx;
 
 static void on_otp_clipboard_text(GObject *source, GAsyncResult *res, gpointer data) {
@@ -19006,34 +19334,52 @@ static void on_otp_clipboard_text(GObject *source, GAsyncResult *res, gpointer d
     char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), res, &error);
     if (error != NULL) g_error_free(error);
     Tab *tab = tab_for_view(ctx->app, ctx->view);
-    if (text != NULL && tab != NULL && tab == ctx->app->active &&
+    if (tab != NULL && tab == ctx->app->active &&
         g_strcmp0(tab_url(tab), ctx->uri) == 0) {
-        char *code = password_otp_from_text(text);
-        if (code != NULL) {
-            show_otp_bar(ctx->app, ctx->view, code);
-            g_free(code);
-        }
+        char *code = text != NULL ? password_otp_from_text(text) : NULL;
+        show_otp_choices(ctx->app, ctx->view, code, ctx->entries);
+        g_free(code);
     }
     g_free(text);
     g_free(ctx->uri);
+    if (ctx->entries != NULL) otp_entries_free(ctx->entries);
     g_object_unref(ctx->view);
     g_free(ctx);
 }
 
-// A one-time-code field was focused: read the clipboard, and if it holds an
-// unambiguous code, offer it in the bar. Nothing is filled until clicked.
+static GPtrArray *otp_entries_for_host(App *app, const char *host) {
+    GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)otp_entry_free);
+    if (app == NULL || app->otp_secrets == NULL || host == NULL) return out;
+    GPtrArray *all = otp_secrets_list(app->otp_secrets);
+    for (guint i = 0; i < all->len; i++) {
+        OtpEntry *entry = g_ptr_array_index(all, i);
+        if (otp_entry_matches_host(entry, host)) g_ptr_array_add(out, otp_entry_copy(entry));
+    }
+    otp_entries_free(all);
+    return out;
+}
+
+// A one-time-code field was focused: read the clipboard and look up local
+// authenticator codes for the site; offer whatever is unambiguous in the bar.
+// Nothing is filled until clicked, and private tabs never offer codes.
 static void offer_otp_from_clipboard(App *app, Tab *tab) {
-    if (!privacy_offer_passwords(tab->is_private)) return;
+    if (app == NULL || tab == NULL || !privacy_offer_passwords(tab->is_private)) return;
     char *host = host_of(tab_url(tab));
-    gboolean has_host = host != NULL;
-    g_free(host);
-    if (!has_host || tab->view == NULL) return;
+    if (host == NULL || tab->view == NULL) {
+        g_free(host);
+        return;
+    }
     GdkClipboard *clipboard = gtk_widget_get_clipboard(tab->view);
-    if (clipboard == NULL) return;
+    if (clipboard == NULL) {
+        g_free(host);
+        return;
+    }
     OtpClipboardCtx *ctx = g_new0(OtpClipboardCtx, 1);
     ctx->app = app;
     ctx->view = WEBKIT_WEB_VIEW(g_object_ref(tab->view));
     ctx->uri = g_strdup(tab_url(tab));
+    ctx->entries = otp_entries_for_host(app, host);
+    g_free(host);
     gdk_clipboard_read_text_async(clipboard, NULL, on_otp_clipboard_text, ctx);
 }
 
@@ -24776,6 +25122,7 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
         g_bytes_unref(autofill);
     }
     app->autofill = autofill_secrets_new();
+    app->otp_secrets = otp_secrets_new_for_profile(pid);
     app->auth_vault = http_auth_vault_new_libsecret(pid);
     app->auth_prompts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     app->style_css = load_script("/app/search/style.css");

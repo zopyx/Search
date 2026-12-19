@@ -92,7 +92,7 @@
       el.getAttribute('aria-label') || '',
       el.getAttribute('autocomplete') || ''
     ].join(' ').toLowerCase();
-    if (!/(otp|one[-_ ]?time|totp|2fa|mfa|verification|passcode|auth code|security code|sms code|\bcode\b)/.test(hay)) {
+    if (!/(otp|one[-_ ]?time|totp|2fa|mfa|verification|verifizier|passcode|auth code|security code|sms code|sicherheitscode|best\u00e4tigungscode|einmalcode|einmalpasswort|\btan\b|\bcode\b)/.test(hay)) {
       return false;
     }
     var inputmode = (el.getAttribute('inputmode') || '').toLowerCase();

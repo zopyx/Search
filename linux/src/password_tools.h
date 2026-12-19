@@ -39,11 +39,16 @@ gboolean password_login_matches(const char *origin, const char *username, const 
 // ── one-time codes ──────────────────────────────────────────────────────────
 
 // A one-time verification code found on the clipboard, or NULL when there is
-// none or the text is ambiguous. A bare 4-8 digit code is accepted as is;
-// longer text must name a code ("code", "verification", "OTP", "passcode",
-// "one-time", "2FA", "MFA") and contain exactly one standalone 4-8 digit
-// number, with no other 4+ digit numbers (so dates, phone numbers and pairs
-// of codes are refused). URLs and email addresses are refused. Free the result.
+// none or the text is ambiguous. A bare 4-8 digit code is accepted as is, as
+// is a bare grouped code ("123 456", "123-456", "1234 5678"; separators are
+// dropped). Longer text must name a code ("code", "verification", "OTP",
+// "passcode", "one-time", "2FA", "MFA", "authenticator", "verify"; German
+// "Bestätigungscode", "Einmalcode", "Sicherheitscode", "TAN") and contain
+// exactly one standalone code: a 4-8 digit number (single or grouped), or a
+// 6-8 character alphanumeric token with at least two digits and two letters.
+// Other 4+ digit numbers make the text ambiguous (so dates, phone numbers and
+// pairs of codes are refused); numbers next to a currency symbol or "%" are
+// ignored. URLs and email addresses are refused. Free the result.
 char *password_otp_from_text(const char *text);
 
 // ── CSV import ──────────────────────────────────────────────────────────────

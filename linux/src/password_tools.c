@@ -190,6 +190,91 @@ static gboolean ascii_all_digits(const char *text, gsize len) {
     return TRUE;
 }
 
+static gboolean followed_by_currency(const char *p) {
+    if (p == NULL || *p == '\0') return FALSE;
+    return *p == '%' || *p == '$' || g_str_has_prefix(p, "\xe2\x82\xac") ||
+           g_str_has_prefix(p, "\xc2\xa3") || g_str_has_prefix(p, "\xc2\xa5");
+}
+
+static gboolean preceded_by_currency(const char *base, const char *start) {
+    if (start <= base) return FALSE;
+    if (start[-1] == '$') return TRUE;
+    // Currency symbols are multi-byte UTF-8: € (E2 82 AC), £ (C2 A3), ¥ (C2 A5).
+    static const char *const symbols[] = {"\xe2\x82\xac", "\xc2\xa3", "\xc2\xa5"};
+    for (gsize i = 0; i < G_N_ELEMENTS(symbols); i++) {
+        gsize n = strlen(symbols[i]);
+        if ((gsize)(start - base) >= n && memcmp(start - n, symbols[i], n) == 0) return TRUE;
+    }
+    return FALSE;
+}
+
+// A code written in equal groups ("123 456", "123-456", "1234 5678") starting
+// at p. Returns the total number of digits (4-8) and sets *consumed to the
+// number of bytes the grouped token spans, or 0 when p is not grouped.
+static gsize grouped_digits_at(const char *p, gsize *consumed) {
+    *consumed = 0;
+    const char *q = p;
+    while (g_ascii_isdigit(*q)) q++;
+    gsize group = (gsize)(q - p);
+    if (group < 3 || group > 4) return 0;
+    gsize total = group;
+    const char *end = q;
+    while ((*end == ' ' || *end == '-') && g_ascii_isdigit(end[1])) {
+        const char *g = end + 1;
+        gsize n = 0;
+        while (g_ascii_isdigit(g[n])) n++;
+        if (n != group) return 0;
+        // Another group must not follow with a different length.
+        total += n;
+        if (total > 8) return 0;
+        end = g + n;
+    }
+    if (q == end) return 0; // only one group: a plain digit run
+    if (g_ascii_isalnum(*end)) return 0;
+    *consumed = (gsize)(end - p);
+    return total;
+}
+
+static char *digits_without_separators(const char *text, gsize len) {
+    GString *out = g_string_new(NULL);
+    for (gsize i = 0; i < len; i++) {
+        if (g_ascii_isdigit(text[i])) g_string_append_c(out, text[i]);
+    }
+    return g_string_free(out, FALSE);
+}
+
+// Text must name a code ("code", "verification", "OTP", "passcode",
+// "one-time", "2FA", "MFA", "authenticator"; German words like
+// "Bestätigungscode", "Einmalcode", "Sicherheitscode" and the standalone TAN).
+static gboolean otp_text_has_keyword(const char *trimmed) {
+    char *folded = g_utf8_casefold(trimmed, -1);
+    gboolean has_keyword = strstr(folded, "code") != NULL || strstr(folded, "otp") != NULL ||
+                           strstr(folded, "passcode") != NULL ||
+                           strstr(folded, "verification") != NULL || strstr(folded, "verify") != NULL ||
+                           strstr(folded, "verifizier") != NULL || strstr(folded, "one-time") != NULL ||
+                           strstr(folded, "2fa") != NULL || strstr(folded, "mfa") != NULL ||
+                           strstr(folded, "authenticator") != NULL ||
+                           strstr(folded, "authentifizierung") != NULL ||
+                           strstr(folded, "best\xc3\xa4tigungs") != NULL ||
+                           strstr(folded, "einmal") != NULL || strstr(folded, "sicherheits") != NULL;
+    if (!has_keyword) {
+        // "TAN" (German transaction number) only as a whole word, so words
+        // like "instant" or "Tanz" do not count.
+        const char *p = folded;
+        while ((p = strstr(p, "tan")) != NULL) {
+            gboolean left_ok = (p == folded) || !g_ascii_isalnum(p[-1]);
+            gboolean right_ok = !g_ascii_isalnum(p[3]);
+            if (left_ok && right_ok) {
+                has_keyword = TRUE;
+                break;
+            }
+            p += 3;
+        }
+    }
+    g_free(folded);
+    return has_keyword;
+}
+
 char *password_otp_from_text(const char *text) {
     if (text == NULL) return NULL;
     char *trimmed = g_strstrip(g_strdup(text));
@@ -204,15 +289,13 @@ char *password_otp_from_text(const char *text) {
         return NULL;
     }
     if (len >= 4 && len <= 8 && ascii_all_digits(trimmed, len)) return trimmed;
-
-    char *folded = g_utf8_casefold(trimmed, -1);
-    gboolean has_keyword = strstr(folded, "code") != NULL || strstr(folded, "otp") != NULL ||
-                           strstr(folded, "passcode") != NULL ||
-                           strstr(folded, "verification") != NULL ||
-                           strstr(folded, "one-time") != NULL || strstr(folded, "2fa") != NULL ||
-                           strstr(folded, "mfa") != NULL;
-    g_free(folded);
-    if (!has_keyword) {
+    // A bare grouped code such as "123 456" or "123-456" as the whole clipboard.
+    gsize grouped_consumed = 0;
+    gsize grouped_total = grouped_digits_at(trimmed, &grouped_consumed);
+    if (grouped_total > 0 && grouped_consumed == len) {
+        return digits_without_separators(trimmed, len);
+    }
+    if (!otp_text_has_keyword(trimmed)) {
         g_free(trimmed);
         return NULL;
     }
@@ -220,24 +303,72 @@ char *password_otp_from_text(const char *text) {
     char *found = NULL;
     gboolean ambiguous = FALSE;
     const char *p = trimmed;
-    while (*p) {
-        if (!g_ascii_isdigit(*p)) {
+    while (*p && !ambiguous) {
+        if (!g_ascii_isalnum(*p)) {
             p++;
             continue;
         }
         const char *start = p;
-        while (g_ascii_isdigit(*p)) p++;
-        gsize run = (gsize)(p - start);
-        // Inside a word token like abc123456 it is not a standalone code.
-        gboolean standalone = (start == trimmed || !g_ascii_isalnum(start[-1])) &&
-                              (*p == '\0' || !g_ascii_isalnum(*p));
-        if (!standalone) continue;
-        if (run < 4) continue; // "10 minutes", "2FA" style short numbers
-        if (run > 8 || found != NULL) {
-            ambiguous = TRUE;
-            break;
+        gboolean standalone = start == trimmed || !g_ascii_isalnum(start[-1]);
+        if (g_ascii_isdigit(*p)) {
+            gsize consumed = 0;
+            gsize total = standalone ? grouped_digits_at(p, &consumed) : 0;
+            if (total > 0 && total >= 4 && total <= 8) {
+                const char *end = p + consumed;
+                if (!preceded_by_currency(trimmed, start) && !followed_by_currency(end)) {
+                    if (found != NULL) {
+                        ambiguous = TRUE;
+                        break;
+                    }
+                    found = digits_without_separators(p, consumed);
+                }
+                p = end;
+                continue;
+            }
         }
-        found = g_strndup(start, run);
+        while (g_ascii_isalnum(*p)) p++;
+        gsize token_len = (gsize)(p - start);
+        gboolean end_ok = *p == '\0' || !g_ascii_isalnum(*p);
+        if (!standalone || !end_ok) continue;
+        if (ascii_all_digits(start, token_len)) {
+            if (token_len > 8) {
+                ambiguous = TRUE;
+                break;
+            }
+            if (token_len < 4) continue; // "10 minutes", "2FA" style short numbers
+            if (preceded_by_currency(trimmed, start) || followed_by_currency(p)) continue;
+            // A number joined to another by "-" or "/" is a date or a range,
+            // not a verification code ("Ihr Code gilt am 2024-12-17").
+            gboolean date_like = (*p == '-' || *p == '/') && g_ascii_isdigit(p[1]);
+            if (!date_like && start - trimmed >= 2 && (start[-1] == '-' || start[-1] == '/') &&
+                g_ascii_isdigit(start[-2]))
+                date_like = TRUE;
+            if (date_like) {
+                ambiguous = TRUE;
+                break;
+            }
+            if (found != NULL) {
+                ambiguous = TRUE;
+                break;
+            }
+            found = g_strndup(start, token_len);
+        } else {
+            // Alphanumeric code: 6-8 characters with at least two digits and
+            // two letters, e.g. "A7B9C2" in "Your code is A7B9C2".
+            gsize digits = 0;
+            gsize letters = 0;
+            for (const char *q = start; q < p; q++) {
+                if (g_ascii_isdigit(*q)) digits++;
+                else letters++;
+            }
+            if (token_len < 6 || token_len > 8 || digits < 2 || letters < 2) continue;
+            if (preceded_by_currency(trimmed, start) || followed_by_currency(p)) continue;
+            if (found != NULL) {
+                ambiguous = TRUE;
+                break;
+            }
+            found = g_strndup(start, token_len);
+        }
     }
     g_free(trimmed);
     if (ambiguous) {

@@ -25,10 +25,10 @@ The original **Search for macOS** by Office Commun is available at [searchbrowse
 [![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
 [![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
 [![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
-[![Linux tests: 92 files](https://img.shields.io/badge/Linux_tests-92_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Linux-specific tests: 61](https://img.shields.io/badge/Linux--specific_tests-61-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 93 files](https://img.shields.io/badge/Linux_tests-93_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux-specific tests: 62](https://img.shields.io/badge/Linux--specific_tests-62-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Ported from macOS: 33 test files](https://img.shields.io/badge/Ported_from_macOS-33_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
-[![Tests passing: 92/92](https://img.shields.io/badge/Tests_passing-92%2F92-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 93/93](https://img.shields.io/badge/Tests_passing-93%2F93-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![UI tests passing: 34/34](https://img.shields.io/badge/UI_tests_passing-34%2F34-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Parity tracked: 149/986](https://img.shields.io/badge/Parity_tracked-149%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
 [![Coverage: not measured](https://img.shields.io/badge/Coverage-not_measured-9f9f9f)](linux/tests/TEST_OVERVIEW.md)
@@ -67,8 +67,8 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Site permissions management | ✅ | ✅ | Camera/mic/notifications remembered per host; geolocation uses generic dialog |
 | Passwords: save/fill keyring | ✅ macOS Keychain/Apple Passwords | ✅ | libsecret Secret Service, click-only “Sign in as”, save dialog, keyring store |
 | Passwords: manager/import/generator | ✅ Chrome/Arc/… import, generator | ✅ | Settings › Passwords, search/edit/delete, generator+entropy, CSV import (Chrome/Edge/Brave/Arc and Safari exports); keychain extraction from Chromium/Safari is macOS-only — use the CSV export (`docs/import-export.md`); shared/Apple sign-ins not applicable |
-| Passkeys / WebAuthn | ✅ Apple Passwords | ❌ | No public WebAuthn API in WebKitGTK: stable 2.54.5 is built with `ENABLE_WEB_AUTHN=OFF`; 2.55.x builds the stack but the GLib entry (`performRequest`) rejects every request with `NotSupportedError` ("Not implemented.") and there is no GTK/GLib API or platform authenticator. Sign-in stays on password / clipboard one-time code; no fake implementation — see [`docs/webauthn-status.md`](docs/webauthn-status.md) |
-| Verification codes / one-time codes | ✅ Messages codes | 🟡 | Clipboard OTP offer (click to fill); no Messages integration on Linux |
+| Passkeys / WebAuthn | ✅ Apple Passwords | ❌ | No public WebAuthn API in WebKitGTK: stable 2.54.5 is built with `ENABLE_WEB_AUTHN=OFF`; 2.55.x builds the stack but the GLib entry (`performRequest`) rejects every request with `NotSupportedError` ("Not implemented.") and there is no GTK/GLib API or platform authenticator. Sign-in stays on password, clipboard one-time code or local TOTP code; no fake implementation — see [`docs/webauthn-status.md`](docs/webauthn-status.md) |
+| Verification codes / one-time codes | ✅ Messages codes | 🟡 | Clipboard OTP offer (grouped and alphanumeric codes, German wording; click to fill) plus optional local TOTP codes (RFC 6238) kept in the system keyring, with otpauth:// import and per-site matching (`test_password_tools.c`, `test_otp.c`); no Apple Messages/iCloud integration on Linux — see [`docs/otp-sources.md`](docs/otp-sources.md) |
 | Autofill addresses / payment cards | ✅ | ✅ | Keyring storage, field detection, click-only suggestion bar, Settings › Autofill; no capture prompt yet |
 | Forms hardening / secure input | ✅ SecureInput/Vault | 🟡 | AES-256-GCM (libnettle) at-rest option for history/session/closed tabs with keyring key, 0600/0700 hardening, Settings › Security, password-field hardening; bookmarks/settings stay plaintext mode 0600, no OS secure-input equivalent |
 | Privacy: clear browsing data | ✅ | ✅ | History/cache/cookies/site data/downloads, time ranges, confirmation |
