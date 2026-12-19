@@ -2031,8 +2031,50 @@ unterstützt."
   implementation (Chrome/Chromium/Edge with Vulkan on Linux) or the native
   Take Take Take apps.
 
+## Small window / More Spaces shortcut (issue #30)
+
+Checked on the Linux port (GTK 4 + WebKitGTK 2.54.5) for the macOS feature
+request (upstream driceroland/Search#2624, Search 1.0.29 on macOS 27.3):
+in Arc the small window's "More Spaces" chevron has a key, and the reporter
+could not find one in Search's small window. Upstream closed it with
+driceroland/Search#2641 (commit `3ffe69c9`): in a small window
+(**Little Arc**, `Sources/Search/Little.swift`) **⇧⌘O** toggles the list of
+other spaces beside Open in; ↑/↓ mark a space, Return moves the page there,
+Escape or ⇧⌘O again closes the list, and the chevron's tooltip shows the key.
+The key is inactive when a command of your own is assigned to it or when
+there is no other space.
+
+- **Not applicable yet on Linux: the port has no small windows.** There is no
+  `Little.swift` / `LittleWindow` / `OpenInPill` / `LittleSpaces` counterpart
+  in `linux/src` (the parity ledger lists `LittleWindowCommandsTests.swift`
+  and the `Tests/little_*.py` files as pending). Links from another program
+  arrive as a tab in the normal browser window (`File` stays in the sidebar);
+  there is no separate small window with an "Open in <space>" pill, a
+  chevron, or a "More Spaces" list. Reproduced in the real app under Xvfb:
+  `./search file://…` shows one ordinary browser window with the tab column
+  and no Open-in pill or spaces popover.
+- **What the ⇧⌘O combination does here.** The port maps `⌘` to `Ctrl`, so
+  ⇧⌘O would be `Ctrl+Shift+O`; in `linux/src/menu.c` that accelerator is
+  **View › Page Outline** (`page-outline`, `<Control><Shift>o`), the only
+  command bound to it. In the real app under Xvfb, `Ctrl+Shift+O` opens the
+  **Outline** panel with the page headings, not a spaces list. The shortcuts
+  table is built from `menu.c` (`shortcuts.c`, `build_specs`), and has no
+  small-window, Open-in or More Spaces command.
+- **Consequence.** The upstream fix can only be ported together with the
+  whole small-window feature (Little Arc: its window, Open-in pill, other
+  spaces list and small-window key handling). Until then there is no menu or
+  window on Linux where the shortcut could act; spaces are still switched
+  with `Alt+1`…`Alt+9` (or `Ctrl+1`…`Ctrl+9` with the swapped setting) or by
+  clicking a space chip.
+
 ## Still to port
 
+- Small windows (Little Arc) and their **⇧⌘O** "Open in another space" /
+  More Spaces list (issue #30, upstream driceroland/Search#2641 / `3ffe69c9`):
+  small windows are not ported at all — external links open a tab in the
+  normal browser window and there is no Open-in pill, chevron or spaces list;
+  `Ctrl+Shift+O` is View › Page Outline on Linux. See "Small window / More
+  Spaces shortcut (issue #30)".
 - Passkeys (WebAuthn): blocked on WebKitGTK — the 2.54.5 GTK build has
   `ENABLE_WEB_AUTHN=OFF` and no public GTK WebAuthn/platform-authenticator
   API; 2.55.x builds the stack but the GLib backend is a `NotSupportedError`

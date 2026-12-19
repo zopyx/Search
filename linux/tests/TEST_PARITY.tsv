@@ -223,7 +223,7 @@ Tests/SearchTests/ListedPinsTilesTests.swift	swift	5		pending	Listed pins as til
 Tests/SearchTests/LittleKeepTests.swift	swift	1		pending	kept small-window page handoff has no Linux counterpart/implementation
 Tests/SearchTests/LittleLinksDefaultTests.swift	swift	4		pending	Small-windows-for-links preference default/migration not ported
 Tests/SearchTests/LittleTitleBarTests.swift	swift	2		macos-only	macOS small-window title-bar double-click/full-screen (NSWindow)
-Tests/SearchTests/LittleWindowCommandsTests.swift	swift	4		pending	Small window page commands not ported to Linux
+Tests/SearchTests/LittleWindowCommandsTests.swift	swift	4		pending	Small window (Little Arc) not ported to Linux; includes the ⇧⌘O other-spaces list shortcut (upstream #2641, issue #30)
 Tests/SearchTests/LittleWindowFrameTests.swift	swift	12		pending	Little/peek window frame positioning feature missing in Linux port
 Tests/SearchTests/LiveFoldersTests.swift	swift	19		pending	Live folders (RSS/Atom feeds) feature missing in Linux port
 Tests/SearchTests/LiveIconTests.swift	swift	3		pending	per-tab favicon updates exist; live-icon isolation test missing
@@ -736,7 +736,7 @@ Tests/little_scripting.py	python	1		macos-only	AppleScript scripting dictionary
 Tests/little_switcher.py	python	1		pending	little/small windows and Ctrl+Tab switcher not in Linux port
 Tests/little_window.py	python	1		pending	small link popup windows not implemented in Linux port
 Tests/little_window_close.py	python	1		pending	window.close() of small/popup windows not covered by Linux tests
-Tests/little_window_commands.py	python	1		pending	Small-window page commands (pasteboard/menu actions) not in Linux; PiP window has controls only
+Tests/little_window_commands.py	python	1		pending	Small-window page commands (pasteboard/menu actions) not in Linux; PiP window has controls only; no small-window More Spaces list/shortcut (issue #30)
 Tests/live_folder_post_place.py	python	1		pending	live-folder post placement not implemented/tested
 Tests/live_folders.py	python	1		pending	live folders in pinned rows not implemented in Linux
 Tests/live_icon_own_tab.py	python	1		pending	per-tab changing favicon isolation untested on Linux
