@@ -39,6 +39,10 @@ gboolean bookmarks_rename(Bookmarks *bookmarks, const char *url, const char *tit
 gboolean bookmarks_move_to_folder(Bookmarks *bookmarks, const char *url, const char *folder);
 // Reorders a bookmark among the bookmarks of the same folder (-1 up, +1 down).
 gboolean bookmarks_shift(Bookmarks *bookmarks, const char *url, int delta);
+// Moves a bookmark into `folder` at `index` among that folder's bookmarks
+// (0 = first; out-of-range values clamp to the start or the end). The index
+// counts the folder's list without the moved bookmark. Persists the new order.
+gboolean bookmarks_move_to_index(Bookmarks *bookmarks, const char *url, const char *folder, int index);
 
 guint bookmarks_count(Bookmarks *bookmarks);
 // All bookmarks in file order. Free with bookmarks_entries_free().

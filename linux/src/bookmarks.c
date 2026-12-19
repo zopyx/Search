@@ -294,6 +294,38 @@ gboolean bookmarks_shift(Bookmarks *bookmarks, const char *url, int delta) {
     return TRUE;
 }
 
+gboolean bookmarks_move_to_index(Bookmarks *bookmarks, const char *url, const char *folder, int index) {
+    if (bookmarks == NULL || url == NULL) return FALSE;
+    int at = find(bookmarks, url);
+    if (at < 0) return FALSE;
+    char *norm = folder_normalize(folder);
+    if (norm[0]) folder_ensure(bookmarks, norm);
+    Bookmark *b = g_ptr_array_steal_index(bookmarks->entries, (guint)at);
+    g_free(b->folder);
+    b->folder = norm;
+
+    if (index < 0) index = 0;
+    // Walk the remaining entries: note where the index-th bookmark of the
+    // target folder sits and where the folder's last bookmark ends.
+    int count = 0;
+    int before = -1;
+    int after = -1;
+    for (guint i = 0; i < bookmarks->entries->len; i++) {
+        Bookmark *it = g_ptr_array_index(bookmarks->entries, i);
+        if (strcmp(it->folder, norm) != 0) continue;
+        if (count == index) before = (int)i;
+        after = (int)i + 1;
+        count++;
+    }
+    int pos;
+    if (count == 0) pos = 0;
+    else if (index >= count) pos = after;
+    else pos = before;
+    g_ptr_array_insert(bookmarks->entries, pos, b);
+    save(bookmarks);
+    return TRUE;
+}
+
 guint bookmarks_count(Bookmarks *bookmarks) {
     return bookmarks ? bookmarks->entries->len : 0;
 }

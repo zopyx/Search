@@ -25,11 +25,11 @@ The original **Search for macOS** by Office Commun is available at [searchbrowse
 [![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
 [![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
 [![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
-[![Linux tests: 89 files](https://img.shields.io/badge/Linux_tests-89_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Linux-specific tests: 60](https://img.shields.io/badge/Linux--specific_tests-60-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 90 files](https://img.shields.io/badge/Linux_tests-90_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux-specific tests: 61](https://img.shields.io/badge/Linux--specific_tests-61-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Ported from macOS: 32 test files](https://img.shields.io/badge/Ported_from_macOS-32_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
-[![Tests passing: 89/89](https://img.shields.io/badge/Tests_passing-89%2F89-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![UI tests passing: 32/32](https://img.shields.io/badge/UI_tests_passing-32%2F32-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 90/90](https://img.shields.io/badge/Tests_passing-90%2F90-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![UI tests passing: 33/33](https://img.shields.io/badge/UI_tests_passing-33%2F33-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Parity tracked: 149/986](https://img.shields.io/badge/Parity_tracked-149%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
 [![Coverage: not measured](https://img.shields.io/badge/Coverage-not_measured-9f9f9f)](linux/tests/TEST_OVERVIEW.md)
 <!-- test-badges:end -->
@@ -59,7 +59,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | What's playing | ✅ | ✅ | JS media bridge: Play/Pause/Mute/go to tab in sidebar foot |
 | YouTube Shorts / video quality (issue #22) | ✅ (upstream #2278: blurry Shorts, the ad blocker reworks player data) | ✅ | Measured in WebKitGTK 2.54.5 with the port's settings: YouTube's ladder goes to 1080×1920 (VP9 + Opus over MSE) and the port plays 1080p at 30 fps with 0 dropped frames; the level YouTube picks follows the player box and matches Chrome at the same viewport (480p for a 430×764 Shorts player, 720p at scale 2, 360p on the watch page); no player-data rewriting, content rules only; see "YouTube Shorts and video quality" in [`linux/README.md`](linux/README.md) |
 | In-browser video calls / WebRTC (issue #25) | ✅ Meet, Telemost, Teams, Zoom web calls | ❌ | WebKitGTK 2.54.5 (local build, `ENABLE_WEB_RTC=OFF`) and the prebuilt 2.52.6 in `.sysroot` have no `RTCPeerConnection` (`RTC=undefined Rtp=undefined Data=undefined GUM=true` in the real app), so WebRTC calls cannot start; Telemost's client checks `window.RTCPeerConnection` itself. Platform limit of the WebKitGTK build/package. Port-side: `data/pip.js` no longer rescans the whole document four times a second on shadow-DOM pages (30k-element call-like page: 3.6 % → 1.5 % WebProcess CPU, bare WebKitGTK 1.7 %); see "In-browser video calls" in [`linux/README.md`](linux/README.md) |
-| Bookmarks bar + folders + manager | ✅ | ✅ | Bar (titles/icons), folders, context menus, manager, HTML/INI export/import; ordering via ↑/↓ (no drag) |
+| Bookmarks bar + folders + manager | ✅ | ✅ | Bar (titles/icons), folders, context menus, manager, HTML/INI export/import; drag a bookmark to reorder it on the bar or in the manager, drop it onto a folder to move it in, ↑/↓ buttons too (`test_bookmarks.c`, `ui_bookmarks_reorder_xvfb.sh`) |
 | Bookmarks import from browsers | ✅ Chrome/Arc/Firefox/Zen/Safari etc. | 🟡 | Netscape HTML + folders; broader formats in import card |
 | History panel / cleanup / export | ✅ searchable, export, clear | ✅ | Delete entry/host/all, HTML/JSON export, time-range clear |
 | Downloads panel | ✅ speed, ask-save, duplicate warn, open/show, screenshots | ✅ | Speed, cancel/resume/retry, open/show/remove, duplicate warn, save dialogs; screenshot list missing |

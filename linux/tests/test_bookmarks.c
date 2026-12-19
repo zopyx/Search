@@ -13,6 +13,17 @@ static int failures = 0;
         }                                                                        \
     } while (0)
 
+static void folder_urls(Bookmarks *bookmarks, const char *folder, char *out, size_t cap) {
+    GPtrArray *items = bookmarks_in_folder(bookmarks, folder, FALSE);
+    out[0] = '\0';
+    for (guint i = 0; i < items->len; i++) {
+        Bookmark *b = g_ptr_array_index(items, i);
+        if (i > 0) g_strlcat(out, ",", cap);
+        g_strlcat(out, b->url, cap);
+    }
+    bookmarks_entries_free(items);
+}
+
 int main(void) {
     char *dir = g_dir_make_tmp("search-bookmarks-XXXXXX", NULL);
     char *path = g_build_filename(dir, "bookmarks.ini", NULL);
@@ -185,6 +196,68 @@ int main(void) {
     EXPECT(bookmarks_count(reopened) == 5, "bookmarks persisted after folder churn");
     bookmarks_free(reopened);
     bookmarks_free(f);
+
+    // ── drag-and-drop order: move_to_index across a folder's bookmarks ─────
+    char *order_path = g_build_filename(dir, "order.ini", NULL);
+    Bookmarks *o = bookmarks_open(order_path);
+    bookmarks_add_in(o, "https://one.example/", "One", "");
+    bookmarks_add_in(o, "https://two.example/", "Two", "");
+    bookmarks_add_in(o, "https://three.example/", "Three", "");
+    char urls[512];
+    folder_urls(o, "", urls, sizeof urls);
+    EXPECT(strcmp(urls, "https://three.example/,https://two.example/,https://one.example/") == 0,
+           "move_to_index starts newest first");
+
+    EXPECT(bookmarks_move_to_index(o, "https://one.example/", "", 0), "move last to front");
+    folder_urls(o, "", urls, sizeof urls);
+    EXPECT(strcmp(urls, "https://one.example/,https://three.example/,https://two.example/") == 0,
+           "move_to_index to front");
+    EXPECT(bookmarks_move_to_index(o, "https://one.example/", "", G_MAXINT), "move first to end");
+    folder_urls(o, "", urls, sizeof urls);
+    EXPECT(strcmp(urls, "https://three.example/,https://two.example/,https://one.example/") == 0,
+           "move_to_index past end clamps to end");
+    EXPECT(bookmarks_move_to_index(o, "https://three.example/", "", 1), "move to middle");
+    folder_urls(o, "", urls, sizeof urls);
+    EXPECT(strcmp(urls, "https://two.example/,https://three.example/,https://one.example/") == 0,
+           "move_to_index to middle");
+    EXPECT(bookmarks_move_to_index(o, "https://three.example/", "", 1), "move to same index no-op");
+    folder_urls(o, "", urls, sizeof urls);
+    EXPECT(strcmp(urls, "https://two.example/,https://three.example/,https://one.example/") == 0,
+           "same index keeps order");
+    EXPECT(bookmarks_move_to_index(o, "https://one.example/", "", -3), "negative index clamps to front");
+    folder_urls(o, "", urls, sizeof urls);
+    EXPECT(strcmp(urls, "https://one.example/,https://two.example/,https://three.example/") == 0,
+           "negative index moved to front");
+
+    // Across folders: the top level and the target folder keep their own order.
+    EXPECT(bookmarks_add_in(o, "https://x.example/", "X", "F"), "add x to folder");
+    EXPECT(bookmarks_add_in(o, "https://y.example/", "Y", "F"), "add y to folder");
+    EXPECT(bookmarks_move_to_index(o, "https://two.example/", "F", 1), "move top-level into folder at index");
+    folder_urls(o, "F", urls, sizeof urls);
+    EXPECT(strcmp(urls, "https://y.example/,https://two.example/,https://x.example/") == 0,
+           "cross-folder insert lands at index");
+    folder_urls(o, "", urls, sizeof urls);
+    EXPECT(strcmp(urls, "https://one.example/,https://three.example/") == 0,
+           "source folder order kept");
+    EXPECT(bookmarks_move_to_index(o, "https://x.example/", "", 1), "move folder bookmark back to top level");
+    folder_urls(o, "", urls, sizeof urls);
+    EXPECT(strcmp(urls, "https://one.example/,https://x.example/,https://three.example/") == 0,
+           "back to top level at index");
+    folder_urls(o, "F", urls, sizeof urls);
+    EXPECT(strcmp(urls, "https://y.example/,https://two.example/") == 0, "old folder order kept");
+    EXPECT(!bookmarks_move_to_index(o, "https://missing.example/", "", 0), "unknown url refused");
+    EXPECT(bookmarks_count(o) == 5, "moves keep every bookmark");
+    bookmarks_free(o);
+
+    Bookmarks *o_reopened = bookmarks_open(order_path);
+    folder_urls(o_reopened, "", urls, sizeof urls);
+    EXPECT(strcmp(urls, "https://one.example/,https://x.example/,https://three.example/") == 0,
+           "top-level order persisted");
+    folder_urls(o_reopened, "F", urls, sizeof urls);
+    EXPECT(strcmp(urls, "https://y.example/,https://two.example/") == 0, "folder order persisted");
+    bookmarks_free(o_reopened);
+    g_remove(order_path);
+    g_free(order_path);
 
     // The original flat format still loads (no [folders], no folder key).
     char *old_path = g_build_filename(dir, "old.ini", NULL);

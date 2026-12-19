@@ -414,6 +414,7 @@ struct App {
     GtkWidget *bookmark_panel_tools; // New Folder / Sort / Export / Import
     enum PanelMode panel_mode;
     GtkWidget *bookmarks_bar; // the row above the page
+    gboolean bm_dragging;     // a bookmark is being dragged (bar or panel)
     GtkWidget *downloads_button; // in the sidebar, shown per settings or list
 
     // Tab switcher (Ctrl+K)
@@ -697,6 +698,14 @@ static void split_update_focus(App *app);
 static void split_active_tab(App *app);
 static void on_view_focus_enter(GtkEventControllerFocus *controller, gpointer data);
 static gboolean on_content_drop(GtkDropTarget *target, const GValue *value, double x, double y, gpointer data);
+// A bookmark drag carries "search-bookmark:…" and has its own targets in the
+// bar and the bookmarks panel; the page drop must not swallow it.
+static gboolean on_content_drop_accept(GtkDropTarget *target, GdkDrop *drop, gpointer data) {
+    (void)target;
+    (void)drop;
+    App *app = data;
+    return app == NULL || !app->bm_dragging;
+}
 static void suggest_reset(App *app);
 static void refresh_suggestions(App *app, const char *text);
 static void begin_tab_edit(App *app, Tab *tab);
@@ -7452,6 +7461,117 @@ static void on_bm_import_btn(GtkButton *button, gpointer data) {
     start_bookmark_import(app);
 }
 
+// ── dragging bookmarks to reorder them (bar and panel) ──────────────────────
+
+#define BM_DRAG_PREFIX "search-bookmark:"
+
+// Insertion index among the bookmarks of `folder` when `target_url` is
+// dropped on: before or after it. The moved bookmark is not counted, which is
+// the index contract of bookmarks_move_to_index().
+static int bm_drop_index(Bookmarks *bookmarks, const char *folder, const char *target_url,
+                         const char *skip_url, gboolean after) {
+    GPtrArray *items = bookmarks_in_folder(bookmarks, folder ? folder : "", FALSE);
+    int idx = 0;
+    int result = -1;
+    for (guint i = 0; i < items->len; i++) {
+        Bookmark *b = g_ptr_array_index(items, i);
+        if (skip_url != NULL && strcmp(b->url, skip_url) == 0) continue;
+        if (strcmp(b->url, target_url) == 0) {
+            result = idx + (after ? 1 : 0);
+            break;
+        }
+        idx++;
+    }
+    bookmarks_entries_free(items);
+    return result < 0 ? idx : result;
+}
+
+static gboolean bm_refresh_idle(gpointer data) {
+    App *app = data;
+    if (app->window != NULL) bookmarks_ui_refresh(app);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_bm_drag_end(GtkDragSource *source, GdkDrag *drag, gboolean delete_data, gpointer data) {
+    (void)drag;
+    (void)delete_data;
+    (void)data;
+    GtkWidget *widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(source));
+    App *app = g_object_get_data(G_OBJECT(widget), "bm-app");
+    if (app != NULL) app->bm_dragging = FALSE;
+}
+
+static GdkContentProvider *on_bm_drag_prepare(GtkDragSource *source, double x, double y, gpointer data) {
+    (void)x;
+    (void)y;
+    (void)data;
+    GtkWidget *widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(source));
+    const char *url = g_object_get_data(G_OBJECT(widget), "bm-url");
+    if (url == NULL || url[0] == '\0') return NULL;
+    App *app = g_object_get_data(G_OBJECT(widget), "bm-app");
+    if (app != NULL) app->bm_dragging = TRUE;
+    gsize len = strlen(BM_DRAG_PREFIX) + strlen(url);
+    char *payload = g_malloc(len + 1);
+    memcpy(payload, BM_DRAG_PREFIX, strlen(BM_DRAG_PREFIX));
+    memcpy(payload + strlen(BM_DRAG_PREFIX), url, strlen(url) + 1);
+    GBytes *bytes = g_bytes_new_take(payload, len);
+    GdkContentProvider *provider = gdk_content_provider_new_for_bytes("text/plain;charset=utf-8", bytes);
+    g_bytes_unref(bytes);
+    return provider;
+}
+
+// A bookmark dropped on another one goes before or after it (left/right on
+// the horizontal bar, above/below in the panel); dropped on a folder it moves
+// into that folder at the end.
+static gboolean on_bm_drop(GtkDropTarget *target, const GValue *value, double x, double y, gpointer data) {
+    (void)data;
+    if (!G_VALUE_HOLDS_STRING(value)) return FALSE;
+    const char *text = g_value_get_string(value);
+    if (text == NULL || !g_str_has_prefix(text, BM_DRAG_PREFIX)) return FALSE;
+    const char *src_url = text + strlen(BM_DRAG_PREFIX);
+    GtkWidget *widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(target));
+    App *app = g_object_get_data(G_OBJECT(widget), "bm-app");
+    const char *dst_url = g_object_get_data(G_OBJECT(widget), "bm-url");
+    const char *dst_folder = g_object_get_data(G_OBJECT(widget), "bm-folder");
+    if (app == NULL || src_url[0] == '\0') return FALSE;
+
+    gboolean moved = FALSE;
+    if (dst_url != NULL) {
+        if (strcmp(src_url, dst_url) == 0) return FALSE;
+        char *folder = bm_find_folder(app->bookmarks, dst_url);
+        gboolean after;
+        if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(widget), "bm-drop-horizontal")) != 0) {
+            double width = (double)gtk_widget_get_width(widget);
+            after = x > width / 2.0;
+        } else {
+            double height = (double)gtk_widget_get_height(widget);
+            after = y > height / 2.0;
+        }
+        int index = bm_drop_index(app->bookmarks, folder ? folder : "", dst_url, src_url, after);
+        moved = bookmarks_move_to_index(app->bookmarks, src_url, folder ? folder : "", index);
+        g_free(folder);
+    } else if (dst_folder != NULL) {
+        moved = bookmarks_move_to_index(app->bookmarks, src_url, dst_folder, G_MAXINT);
+    }
+    if (moved) g_idle_add(bm_refresh_idle, app);
+    return moved;
+}
+
+static void bm_add_drag_source(GtkWidget *widget) {
+    GtkDragSource *drag = gtk_drag_source_new();
+    gtk_drag_source_set_actions(drag, GDK_ACTION_MOVE);
+    g_signal_connect(drag, "prepare", G_CALLBACK(on_bm_drag_prepare), NULL);
+    g_signal_connect(drag, "drag-end", G_CALLBACK(on_bm_drag_end), NULL);
+    gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(drag));
+}
+
+static void bm_add_drop_target(GtkWidget *widget, gboolean horizontal) {
+    if (horizontal) g_object_set_data(G_OBJECT(widget), "bm-drop-horizontal", GINT_TO_POINTER(1));
+    GtkDropTarget *drop = gtk_drop_target_new(G_TYPE_STRING, GDK_ACTION_MOVE);
+    g_signal_connect(drop, "drop", G_CALLBACK(on_bm_drop), NULL);
+    gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(drop));
+}
+
 static void panel_add_bookmark_controls(App *app, GtkListBoxRow *row, const char *url) {
     GtkWidget *box = gtk_list_box_row_get_child(row);
     GtkWidget *up = panel_action_new(app, "\xe2\x86\x91", "Move up", url, NULL);
@@ -7471,6 +7591,8 @@ static void panel_add_bookmark_controls(App *app, GtkListBoxRow *row, const char
     gtk_box_append(GTK_BOX(box), del);
     bm_set_data(GTK_WIDGET(row), app, url, NULL);
     attach_right_click(GTK_WIDGET(row), row);
+    bm_add_drag_source(GTK_WIDGET(row));
+    bm_add_drop_target(GTK_WIDGET(row), FALSE);
 }
 
 static GtkListBoxRow *panel_folder_row_new(App *app, const char *folder, int depth) {
@@ -7502,6 +7624,7 @@ static GtkListBoxRow *panel_folder_row_new(App *app, const char *folder, int dep
     gtk_box_append(GTK_BOX(box), rename);
     gtk_box_append(GTK_BOX(box), del);
     bm_set_data(row, app, NULL, folder);
+    bm_add_drop_target(row, FALSE);
     attach_right_click(row, row);
     return GTK_LIST_BOX_ROW(row);
 }
@@ -8089,6 +8212,7 @@ static void render_bookmarks_bar(App *app) {
         bm_set_data(btn, app, NULL, folder);
         g_signal_connect(btn, "clicked", G_CALLBACK(on_bm_bar_folder_clicked), NULL);
         attach_right_click(btn, btn);
+        bm_add_drop_target(btn, TRUE);
         gtk_box_append(GTK_BOX(app->bookmarks_bar), btn);
     }
     bookmarks_strings_free(folders);
@@ -8109,6 +8233,8 @@ static void render_bookmarks_bar(App *app) {
         bm_set_data(btn, app, b->url, NULL);
         g_signal_connect(btn, "clicked", G_CALLBACK(on_bm_open_new), NULL);
         attach_right_click(btn, btn);
+        bm_add_drag_source(btn);
+        bm_add_drop_target(btn, TRUE);
         gtk_box_append(GTK_BOX(app->bookmarks_bar), btn);
     }
     bookmarks_entries_free(marks);
@@ -24702,6 +24828,7 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_overlay_set_child(GTK_OVERLAY(app->content_overlay), app->stack);
     GtkDropTarget *content_drop = gtk_drop_target_new(G_TYPE_STRING, GDK_ACTION_MOVE);
     gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(content_drop), GTK_PHASE_CAPTURE);
+    g_signal_connect(content_drop, "accept", G_CALLBACK(on_content_drop_accept), app);
     g_signal_connect(content_drop, "drop", G_CALLBACK(on_content_drop), app);
     gtk_widget_add_controller(app->content_overlay, GTK_EVENT_CONTROLLER(content_drop));
     gtk_box_append(GTK_BOX(mainbox), app->content_overlay);
