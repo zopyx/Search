@@ -303,6 +303,19 @@ int main(void) {
            "invalid target version falls back to empty");
     EXPECT(bad_policy->update_require_signature == FALSE, "signature policy read from file");
     settings_free(bad_policy);
+
+    // A component-looking suffix without a separator is not a valid version;
+    // prerelease and build suffixes are.
+    g_file_set_contents(path, "[general]\nupdate-target-version=1.2.3foo\n", -1, NULL);
+    Settings *sloppy_policy = settings_open(path);
+    EXPECT(g_strcmp0(sloppy_policy->update_target_version, "") == 0,
+           "target version with trailing text falls back to empty");
+    settings_free(sloppy_policy);
+    g_file_set_contents(path, "[general]\nupdate-target-version=1.2.3-rc.1+build.7\n", -1, NULL);
+    Settings *pre_policy = settings_open(path);
+    EXPECT(g_strcmp0(pre_policy->update_target_version, "1.2.3-rc.1+build.7") == 0,
+           "prerelease target version accepted");
+    settings_free(pre_policy);
     EXPECT(strcmp(settings_layout_name(LAYOUT_TOP_TABS), "top") == 0, "layout name top");
     EXPECT(settings_layout_from_name("top") == LAYOUT_TOP_TABS, "layout from name top");
 

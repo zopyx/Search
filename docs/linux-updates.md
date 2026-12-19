@@ -20,8 +20,11 @@ The updater reads the GitHub release list
 (`GET /repos/zopyx/Search/releases?per_page=30`), drops drafts and non-Linux
 tags, filters by channel (`prerelease` flag or a `-suffix` in the version for
 stable), honours an exact target version, and picks the highest version newer
-than the running build. `SEARCH_UPDATE_API` points checks at a local server
-for tests (loopback HTTP only with `SEARCH_TESTING=1`).
+than the running build. Only the asset named exactly
+`search-linux-<version>-x86_64.tar.gz` for the release tag is accepted (another
+version's tarball in the same release is ignored). An invalid target version
+in `settings.ini` falls back to empty. `SEARCH_UPDATE_API` points checks at a
+local server for tests (loopback HTTP only with `SEARCH_TESTING=1`).
 
 ## Verification chain
 

@@ -428,30 +428,50 @@ static UpdateChannel update_channel_from_text(const char *text) {
     return UPDATE_CHANNEL_STABLE;
 }
 
-// Loosely semver-shaped: leading numeric component, optional .x/.y, then
-// prerelease/build characters. The updater validates the exact syntax again.
+// Same semver shape as updater_version_is_valid(): numeric core up to
+// major.minor.patch, optional -prerelease and +build metadata, nothing else.
 static gboolean update_version_text_valid(const char *text) {
     if (text == NULL || text[0] == '\0') return FALSE;
     const char *p = text;
     if (*p == 'v' || *p == 'V') p++;
     int parts = 0;
     while (parts < 3) {
-        const char *digits = p;
-        while (g_ascii_isdigit(*p)) p++;
-        if (p == digits) break;
-        parts++;
-        if (parts < 3 && *p == '.') {
-            p++;
-            if (!g_ascii_isdigit(*p)) return FALSE;
-        } else {
+        if (!g_ascii_isdigit(*p)) {
+            if (parts == 0) return FALSE;
             break;
+        }
+        while (g_ascii_isdigit(*p)) p++;
+        parts++;
+        if (parts < 3) {
+            if (*p == '.') {
+                p++;
+                if (!g_ascii_isdigit(*p)) return FALSE;
+            } else {
+                break;
+            }
         }
     }
     if (parts == 0) return FALSE;
-    for (; *p != '\0'; p++) {
-        if (!(g_ascii_isalnum(*p) || *p == '.' || *p == '-' || *p == '+')) return FALSE;
+    if (parts == 3 && *p == '.') return FALSE;
+    if (*p == '-') {
+        p++;
+        const char *start = p;
+        while (*p != '\0' && *p != '+') p++;
+        if (p == start) return FALSE;
+        for (const char *q = start; q < p; q++) {
+            if (!(g_ascii_isalnum(*q) || *q == '-' || *q == '.')) return FALSE;
+        }
     }
-    return TRUE;
+    if (*p == '+') {
+        p++;
+        const char *start = p;
+        while (*p != '\0') p++;
+        if (p == start) return FALSE;
+        for (const char *q = start; q < p; q++) {
+            if (!(g_ascii_isalnum(*q) || *q == '-' || *q == '.')) return FALSE;
+        }
+    }
+    return *p == '\0';
 }
 
 static gboolean read_bool(GKeyFile *file, const char *key, gboolean fallback) {

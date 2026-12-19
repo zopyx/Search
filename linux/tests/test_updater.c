@@ -172,6 +172,28 @@ static void test_parse(void) {
         updater_release_free(rel);
     }
 
+    // A tarball with another version in its name is not this release's asset,
+    // even when it appears before the matching asset or is the only one.
+    const char *decoy_asset =
+        "{\"tag_name\":\"linux-v1.0.0\",\"assets\":["
+        "{\"name\":\"search-linux-2.0.0-x86_64.tar.gz\",\"browser_download_url\":\"https://example.com/decoy.tar.gz\"},"
+        "{\"name\":\"search-linux-1.0.0-x86_64.tar.gz\",\"browser_download_url\":\"https://example.com/a.tar.gz\"}"
+        "]}";
+    rel = updater_release_parse(decoy_asset, strlen(decoy_asset));
+    EXPECT(rel != NULL && g_strcmp0(rel->asset_name, "search-linux-1.0.0-x86_64.tar.gz") == 0,
+           "matching version asset preferred over decoy");
+    if (rel != NULL) updater_release_free(rel);
+
+    const char *mismatched_only =
+        "{\"tag_name\":\"linux-v1.0.0\",\"assets\":["
+        "{\"name\":\"search-linux-2.0.0-x86_64.tar.gz\",\"browser_download_url\":\"https://example.com/decoy.tar.gz\"},"
+        "{\"name\":\"search-linux-2.0.0-x86_64.tar.gz.sha256\",\"browser_download_url\":\"https://example.com/decoy.tar.gz.sha256\"}"
+        "]}";
+    rel = updater_release_parse(mismatched_only, strlen(mismatched_only));
+    EXPECT(rel != NULL && rel->asset_url == NULL && rel->checksum_url == NULL,
+           "mismatched version assets rejected");
+    if (rel != NULL) updater_release_free(rel);
+
     // Release without a Linux tag is not an update for this port.
     const char *mac = "{\"tag_name\":\"v1.0.30\",\"assets\":[]}";
     EXPECT(updater_release_parse(mac, strlen(mac)) == NULL, "mac release rejected");

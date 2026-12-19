@@ -565,20 +565,26 @@ static UpdateRelease *release_parse_node(const JNode *root) {
 
     JNode *assets = jobj_get(root, "assets");
     if (assets != NULL && assets->type == J_ARRAY) {
-        for (guint i = 0; i < assets->items->len && rel->asset_url == NULL; i++) {
+        // The tarball must belong to this release: accept only the exact
+        // search-linux-<version>-x86_64.tar.gz asset, never another version's
+        // x86_64 archive that happens to sit in the same release.
+        char *expected_asset = g_strdup_printf("search-linux-%s-x86_64.tar.gz", rel->version);
+        for (guint i = 0; i < assets->items->len; i++) {
             JNode *item = g_ptr_array_index(assets->items, i);
             if (item->type != J_OBJECT) continue;
             const char *aname = jstr(item, "name");
             const char *url = jstr(item, "browser_download_url");
             if (aname == NULL || url == NULL) continue;
-            if (g_str_has_suffix(aname, ".tar.gz") && strstr(aname, "x86_64") != NULL) {
+            if (strcmp(aname, expected_asset) == 0) {
                 rel->asset_name = g_strdup(aname);
                 rel->asset_url = g_strdup(url);
                 JNode *size = jobj_get(item, "size");
                 if (size != NULL && size->type == J_NUMBER && size->number > 0)
                     rel->asset_size = (guint64)size->number;
+                break;
             }
         }
+        g_free(expected_asset);
         if (rel->asset_name != NULL) {
             char *exact = g_strconcat(rel->asset_name, ".sha256", NULL);
             for (guint i = 0; i < assets->items->len; i++) {
@@ -595,7 +601,7 @@ static UpdateRelease *release_parse_node(const JNode *root) {
             }
             g_free(exact);
         }
-        if (rel->checksum_url == NULL) {
+        if (rel->asset_name != NULL && rel->checksum_url == NULL) {
             for (guint i = 0; i < assets->items->len; i++) {
                 JNode *item = g_ptr_array_index(assets->items, i);
                 if (item->type != J_OBJECT) continue;
