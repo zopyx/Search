@@ -475,6 +475,8 @@ struct App {
     GtkWidget *appearance_bg_dropdown;
     GtkWidget *appearance_color_entry;
     GtkWidget *appearance_image_label;
+    GtkWidget *appearance_pack_flow;     // sticker pack buttons (GtkFlowBox)
+    guint appearance_refresh_source;     // debounced new-tab reload while sliders move
     char *settings_notice; // shown on the Advanced page after import/reset
 
     WebKitUserContentFilter *custom_filter;
@@ -500,6 +502,7 @@ struct App {
     char *autoscroll_js;
     char *scroll_js;
     char *reach_local_js; // data/reach-local.js (Reach Servers on This Computer, issue #28)
+    char *stickers_js;    // data/stickers.js (new-tab sticker packs)
     SoupSession *reach_session; // libsoup client for searchlocal:// requests
     Outline *outline; // headings extracted from the active page (panel)
     char *doc_js;
@@ -10119,6 +10122,8 @@ static void appearance_update_bg_dropdown(App *app) {
     }
 }
 
+static void appearance_sync_pack_active(App *app);
+
 static void appearance_update_image_label(App *app) {
     if (app->appearance_image_label == NULL || !GTK_IS_LABEL(app->appearance_image_label)) return;
     const char *path = app->settings->newtab_image;
@@ -10152,6 +10157,7 @@ static void on_newtab_bg_changed(GObject *dropdown, GParamSpec *spec, gpointer d
     NewTabBackground bg = (NewTabBackground)selected;
     if (bg == app->settings->newtab_bg) return;
     app->settings->newtab_bg = bg;
+    appearance_sync_pack_active(app);
     settings_save(app->settings);
     refresh_newtab_pages(app);
 }
@@ -10229,6 +10235,79 @@ static void on_mural_preset_clicked(GtkButton *button, gpointer data) {
     appearance_update_bg_dropdown(app);
     settings_save(app->settings);
     refresh_newtab_pages(app);
+}
+
+static void appearance_sync_pack_active(App *app) {
+    GtkWidget *flow = app != NULL ? app->appearance_pack_flow : NULL;
+    if (flow == NULL) return;
+    for (GtkWidget *child = gtk_widget_get_first_child(flow); child != NULL;
+         child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *btn = GTK_IS_FLOW_BOX_CHILD(child)
+                             ? gtk_flow_box_child_get_child(GTK_FLOW_BOX_CHILD(child))
+                             : child;
+        if (btn == NULL || !gtk_widget_has_css_class(btn, "preset-swatch")) continue;
+        const char *id = g_object_get_data(G_OBJECT(btn), "preset-id");
+        gboolean on = app->settings->newtab_bg == NEWTAB_BG_STICKERS &&
+                      g_strcmp0(app->settings->newtab_pack, id) == 0;
+        if (on) gtk_widget_add_css_class(btn, "active");
+        else gtk_widget_remove_css_class(btn, "active");
+    }
+}
+
+static void on_sticker_pack_clicked(GtkButton *button, gpointer data) {
+    App *app = data;
+    const char *id = g_object_get_data(G_OBJECT(button), "preset-id");
+    if (id == NULL || settings_sticker_pack_find(id) == NULL) return;
+    gboolean changed = FALSE;
+    if (g_strcmp0(app->settings->newtab_pack, id) != 0) {
+        g_free(app->settings->newtab_pack);
+        app->settings->newtab_pack = g_strdup(id);
+        changed = TRUE;
+    }
+    if (app->settings->newtab_bg != NEWTAB_BG_STICKERS) {
+        app->settings->newtab_bg = NEWTAB_BG_STICKERS;
+        changed = TRUE;
+    }
+    appearance_sync_pack_active(app);
+    appearance_update_bg_dropdown(app);
+    if (changed) {
+        settings_save(app->settings);
+        refresh_newtab_pages(app);
+    }
+}
+
+// Sliders fire on every step while dragged: save and redraw once they rest.
+static gboolean appearance_tuning_timeout(gpointer data) {
+    App *app = data;
+    app->appearance_refresh_source = 0;
+    settings_save(app->settings);
+    refresh_newtab_pages(app);
+    return G_SOURCE_REMOVE;
+}
+
+static void appearance_schedule_tuning(App *app) {
+    if (app->appearance_refresh_source != 0) g_source_remove(app->appearance_refresh_source);
+    app->appearance_refresh_source = g_timeout_add(150, appearance_tuning_timeout, app);
+}
+
+static void on_sticker_density_changed(GtkRange *range, gpointer data) {
+    App *app = data;
+    double value = gtk_range_get_value(range) / 100.0;
+    if (value < 0) value = 0;
+    if (value > 1) value = 1;
+    if (value == app->settings->newtab_density) return;
+    app->settings->newtab_density = value;
+    appearance_schedule_tuning(app);
+}
+
+static void on_sticker_scale_changed(GtkRange *range, gpointer data) {
+    App *app = data;
+    double value = gtk_range_get_value(range) / 100.0;
+    if (value < 0) value = 0;
+    if (value > 1) value = 1;
+    if (value == app->settings->newtab_scale) return;
+    app->settings->newtab_scale = value;
+    appearance_schedule_tuning(app);
 }
 
 static void apply_background_image_file(App *app, GFile *file) {
@@ -12101,15 +12180,16 @@ static GtkWidget *build_appearance_page(App *app) {
     gtk_box_append(GTK_BOX(box),
                    settings_label_row("Theme", "Follow the desktop, or pick light or dark.", theme));
 
-    static const char *bg_names[] = {"Plain", "Colour", "Gradient", "Mural", "Image", NULL};
+    static const char *bg_names[] = {"Plain", "Colour", "Gradient", "Mural", "Stickers", "Image", NULL};
     GtkWidget *bg = gtk_drop_down_new_from_strings(bg_names);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(bg), (guint)app->settings->newtab_bg);
     g_signal_connect(bg, "notify::selected", G_CALLBACK(on_newtab_bg_changed), app);
     app->appearance_bg_dropdown = bg;
     gtk_box_append(GTK_BOX(box),
                    settings_label_row("New tab background",
-                                      "What a blank new tab shows behind the field. Presets are drawn in CSS; "
-                                      "an image is copied into the profile.",
+                                      "What a blank new tab shows behind the field. Presets (colour, "
+                                      "gradient, mural, stickers) are drawn in code; an image is copied "
+                                      "into the profile.",
                                       bg));
 
     GtkWidget *color_control = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
@@ -12219,6 +12299,57 @@ static GtkWidget *build_appearance_page(App *app) {
                                       "is only a visual filter, can shift colours and fixed elements, does "
                                       "not reach cross-origin frames, and follows the desktop's colour scheme.",
                                       darken));
+
+    GtkWidget *pack_flow = gtk_flow_box_new();
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(pack_flow), GTK_SELECTION_NONE);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(pack_flow), 5);
+    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(pack_flow), 1);
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(pack_flow), 6);
+    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(pack_flow), 6);
+    gtk_widget_add_css_class(pack_flow, "preset-row");
+    gtk_widget_add_css_class(pack_flow, "preset-pack-flow");
+    app->appearance_pack_flow = pack_flow;
+    gsize pack_count = settings_sticker_pack_count();
+    for (gsize i = 0; i < pack_count; i++) {
+        const StickerPack *p = settings_sticker_pack_at(i);
+        if (p == NULL) continue;
+        GtkWidget *btn = gtk_button_new_with_label(p->label);
+        gtk_widget_add_css_class(btn, "preset-swatch");
+        char *cls = g_strdup_printf("preset-pack-%s", p->id);
+        gtk_widget_add_css_class(btn, cls);
+        g_free(cls);
+        g_object_set_data(G_OBJECT(btn), "preset-id", (gpointer)p->id);
+        g_signal_connect(btn, "clicked", G_CALLBACK(on_sticker_pack_clicked), app);
+        if (app->settings->newtab_bg == NEWTAB_BG_STICKERS &&
+            g_strcmp0(app->settings->newtab_pack, p->id) == 0)
+            gtk_widget_add_css_class(btn, "active");
+        gtk_flow_box_append(GTK_FLOW_BOX(pack_flow), btn);
+    }
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Sticker packs",
+                                      "Ten packs of die-cut stickers scattered across the blank new tab, "
+                                      "kept clear of the middle where the address field sits.",
+                                      pack_flow));
+
+    GtkWidget *density = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 1);
+    gtk_scale_set_digits(GTK_SCALE(density), 0);
+    gtk_range_set_value(GTK_RANGE(density), app->settings->newtab_density * 100.0);
+    gtk_widget_set_size_request(density, 260, -1);
+    g_signal_connect(density, "value-changed", G_CALLBACK(on_sticker_density_changed), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Sticker density",
+                                      "How many stickers are scattered across the blank new tab (0 to 100%).",
+                                      density));
+
+    GtkWidget *sticker_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 1);
+    gtk_scale_set_digits(GTK_SCALE(sticker_scale), 0);
+    gtk_range_set_value(GTK_RANGE(sticker_scale), app->settings->newtab_scale * 100.0);
+    gtk_widget_set_size_request(sticker_scale, 260, -1);
+    g_signal_connect(sticker_scale, "value-changed", G_CALLBACK(on_sticker_scale_changed), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Sticker scale",
+                                      "How big each sticker is on the blank new tab (0 to 100%).",
+                                      sticker_scale));
 
     GtkWidget *motion = gtk_switch_new();
     gtk_switch_set_active(GTK_SWITCH(motion), app->settings->reduce_motion);
@@ -23094,7 +23225,8 @@ static char *newtab_page_html(App *app) {
     char *data_uri = NULL;
     if (settings->newtab_bg == NEWTAB_BG_IMAGE) data_uri = file_to_data_uri(settings->newtab_image);
     char *bg_css = settings_newtab_css(settings, dark, data_uri);
-    gboolean has_picture = settings->newtab_bg != NEWTAB_BG_PLAIN &&
+    gboolean stickers = settings->newtab_bg == NEWTAB_BG_STICKERS;
+    gboolean has_picture = settings->newtab_bg != NEWTAB_BG_PLAIN && !stickers &&
                            (settings->newtab_bg != NEWTAB_BG_IMAGE || data_uri != NULL);
     g_free(data_uri);
     const char *fg = dark ? "#ededed" : "#171717";
@@ -23113,14 +23245,43 @@ static char *newtab_page_html(App *app) {
                         "body::before{content:\"\";position:fixed;inset:0;pointer-events:none;"
                         "background:linear-gradient(180deg,rgba(0,0,0,.20) 0%,rgba(0,0,0,.38) 100%);}");
     }
+    if (stickers) {
+        g_string_append(html,
+                        "#stickers{position:fixed;inset:0;width:100%;height:100%;display:block;"
+                        "pointer-events:none;z-index:0;}");
+    }
     g_string_append(html,
                     ".newtab-meta{position:fixed;left:0;right:0;bottom:14px;display:flex;"
-                    "justify-content:center;pointer-events:none;}"
+                    "justify-content:center;pointer-events:none;z-index:1;}"
                     ".newtab-mark{font-size:11px;font-weight:600;letter-spacing:.08em;"
                     "text-transform:uppercase;color:#ffffff;background:rgba(0,0,0,.48);"
                     "padding:5px 11px;border-radius:999px;border:1px solid rgba(255,255,255,.16);}"
-                    "</style></head><body><div class=\"newtab-meta\">"
-                    "<div class=\"newtab-mark\">Search</div></div></body></html>");
+                    "</style></head><body>");
+    if (stickers) {
+        const char *pack = settings->newtab_pack != NULL &&
+                                   settings_sticker_pack_find(settings->newtab_pack) != NULL
+                               ? settings->newtab_pack
+                               : "space";
+        double density = settings->newtab_density < 0 ? 0 : (settings->newtab_density > 1 ? 1 : settings->newtab_density);
+        double scale = settings->newtab_scale < 0 ? 0 : (settings->newtab_scale > 1 ? 1 : settings->newtab_scale);
+        char dens_text[G_ASCII_DTOSTR_BUF_SIZE];
+        char scale_text[G_ASCII_DTOSTR_BUF_SIZE];
+        g_ascii_dtostr(dens_text, sizeof dens_text, density);
+        g_ascii_dtostr(scale_text, sizeof scale_text, scale);
+        g_string_append(html, "<canvas id=\"stickers\" aria-hidden=\"true\"></canvas>");
+        if (app->stickers_js != NULL) {
+            g_string_append(html, "<script>");
+            g_string_append(html, app->stickers_js);
+            g_string_append(html, "</script>");
+            g_string_append_printf(html,
+                                   "<script>(function(){var c=document.getElementById(\"stickers\");"
+                                   "if(c&&window.SearchStickers)window.SearchStickers.paintCanvas(c,"
+                                   "{pack:\"%s\",density:%s,scale:%s,dark:%s});})();</script>",
+                                   pack, dens_text, scale_text, dark ? "true" : "false");
+        }
+    }
+    g_string_append(html,
+                    "<div class=\"newtab-meta\"><div class=\"newtab-mark\">Search</div></div></body></html>");
     return g_string_free(html, FALSE);
 }
 
@@ -28065,6 +28226,7 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     app->autoscroll_js = load_script("/app/search/autoscroll.js");
     app->scroll_js = load_script("/app/search/scroll.js");
     app->reach_local_js = load_script("/app/search/reach-local.js");
+    app->stickers_js = load_script("/app/search/stickers.js");
     app->reach_session = soup_session_new_with_options("max-conns", 64u,
                                                       "max-conns-per-host", 64u, NULL);
     soup_session_set_timeout(app->reach_session, 0);

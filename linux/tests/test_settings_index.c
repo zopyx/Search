@@ -109,6 +109,15 @@ int main(void) {
     EXPECT(results_contain(hits, "appearance.reduce-motion"), "search reduce motion");
     g_ptr_array_unref(hits);
 
+    hits = settings_index_search("stickers");
+    EXPECT(results_contain(hits, "appearance.newtab-stickers"), "search stickers");
+    EXPECT(results_contain(hits, "appearance.newtab-background"), "search stickers background");
+    g_ptr_array_unref(hits);
+
+    hits = settings_index_search("sticker density");
+    EXPECT(results_contain(hits, "appearance.newtab-stickers"), "search sticker density");
+    g_ptr_array_unref(hits);
+
     hits = settings_index_search("fullscreen");
     EXPECT(results_contain(hits, "layout.fullscreen-hide-sidebar"), "search fullscreen sidebar");
     g_ptr_array_unref(hits);

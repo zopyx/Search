@@ -94,7 +94,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Profiles | ✅ | ✅ | Profile switcher, separate config/data/keyring namespace |
 | Multiple windows | ✅ | ✅ | Ctrl+N / Ctrl+Shift+W, shared profile stores; geometry restore absent |
 | Spaces extras (colours, gradients, export) | ✅ | ✅ | Space Settings colour/gradient/icon, Spaces export/import JSON |
-| Themes / new-tab background | ✅ murals, sticker packs, gradients, own image | ✅ | Colour/gradient/mural CSS presets, own image (copied to config), `search://newtab`; sticker packs not ported |
+| Themes / new-tab background | ✅ murals, sticker packs, gradients, own image | ✅ | Colour/gradient/mural CSS presets, ten code-drawn sticker packs (`data/stickers.js`: canvas scatter with die-cut edges, density/scale, 10 packs, `search://newtab`), own image (copied to config)
 | Darken light pages | ✅ per-site toggle | ✅ | Global setting plus per-site override in Site Settings (both ways); CSS filter limits (cross-origin frames, fixed elements) |
 | Settings: multi-page, search, transfer, reset | ✅ ~40 sections | ✅ | Sidebar pages, live search, export/import settings+shortcuts, reset; some Mac-only sections absent |
 | Omnibox commands / keywords / clean links | ✅ | ✅ | `@keyword` searches, `priv tab`, `hide el`, fuzzy, email typo, CleanLink open/copy, IDN; Go-to-Selection absent |

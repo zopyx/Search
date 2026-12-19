@@ -861,6 +861,19 @@ row.tab-group > box { padding: 0 8px; }
 .preset-mural-grid { background-image: linear-gradient(135deg, #0f141b 0%, #243447 50%, #0f141b 100%); }
 .preset-mural-aurora { background-image: linear-gradient(135deg, #0a1220 0%, #1e5f6e 35%, #3b2a73 65%, #152238 100%); }
 
+.preset-pack-flow { padding: 2px 0; }
+.preset-pack-flow .preset-swatch { color: #171717; text-shadow: none; }
+.preset-pack-space { background-color: #e0dbf7; }
+.preset-pack-roadTrip { background-color: #faedd1; }
+.preset-pack-ocean { background-color: #d6edf5; }
+.preset-pack-jungle { background-color: #e0f2d6; }
+.preset-pack-streetFood { background-color: #fce8cc; }
+.preset-pack-retroTech { background-color: #ebe6d6; }
+.preset-pack-weather { background-color: #e0f0fa; }
+.preset-pack-music { background-color: #f5e6ed; }
+.preset-pack-wonders { background-color: #f7ebd6; }
+.preset-pack-search { background-color: #e6ebfa; }
+
 /* Picture in Picture: the floating media window */
 .pip-box { background-color: #ffffff; color: #171717; }
 .dark .pip-box { background-color: #1c1c1c; color: #ededed; }

@@ -124,6 +124,7 @@ const char *settings_newtab_bg_name(NewTabBackground bg) {
     case NEWTAB_BG_COLOR: return "color";
     case NEWTAB_BG_GRADIENT: return "gradient";
     case NEWTAB_BG_MURAL: return "mural";
+    case NEWTAB_BG_STICKERS: return "stickers";
     case NEWTAB_BG_IMAGE: return "image";
     }
     return "plain";
@@ -133,6 +134,7 @@ NewTabBackground settings_newtab_bg_from_name(const char *name) {
     if (g_strcmp0(name, "color") == 0) return NEWTAB_BG_COLOR;
     if (g_strcmp0(name, "gradient") == 0) return NEWTAB_BG_GRADIENT;
     if (g_strcmp0(name, "mural") == 0) return NEWTAB_BG_MURAL;
+    if (g_strcmp0(name, "stickers") == 0) return NEWTAB_BG_STICKERS;
     if (g_strcmp0(name, "image") == 0) return NEWTAB_BG_IMAGE;
     return NEWTAB_BG_PLAIN;
 }
@@ -196,6 +198,21 @@ static const char *color_presets[] = {
     "#34495e", "#1e3a5f", "#3d5a40", "#5b3a5e", "#7a4a2b", "#2f2f33",
 };
 
+// The ten sticker packs, in the order the Appearance page lists them. Their
+// artwork and colours live in data/stickers.js; the ids must match.
+static const StickerPack sticker_packs[] = {
+    {"space", "Space"},
+    {"roadTrip", "Road Trip"},
+    {"ocean", "Ocean"},
+    {"jungle", "Jungle"},
+    {"streetFood", "Street Food"},
+    {"retroTech", "Retro Tech"},
+    {"weather", "Weather"},
+    {"music", "Music"},
+    {"wonders", "Wonders"},
+    {"search", "Search"},
+};
+
 gsize settings_gradient_count(void) { return G_N_ELEMENTS(gradients); }
 const BackgroundPreset *settings_gradient_at(gsize index) {
     return index < G_N_ELEMENTS(gradients) ? &gradients[index] : NULL;
@@ -219,6 +236,17 @@ const BackgroundPreset *settings_mural_find(const char *id) {
     return NULL;
 }
 gsize settings_color_preset_count(void) { return G_N_ELEMENTS(color_presets); }
+gsize settings_sticker_pack_count(void) { return G_N_ELEMENTS(sticker_packs); }
+const StickerPack *settings_sticker_pack_at(gsize index) {
+    return index < G_N_ELEMENTS(sticker_packs) ? &sticker_packs[index] : NULL;
+}
+const StickerPack *settings_sticker_pack_find(const char *id) {
+    if (id == NULL) return NULL;
+    for (gsize i = 0; i < G_N_ELEMENTS(sticker_packs); i++) {
+        if (g_strcmp0(sticker_packs[i].id, id) == 0) return &sticker_packs[i];
+    }
+    return NULL;
+}
 const char *settings_color_preset_at(gsize index) {
     return index < G_N_ELEMENTS(color_presets) ? color_presets[index] : NULL;
 }
@@ -258,6 +286,11 @@ char *settings_newtab_css(const Settings *settings, gboolean dark, const char *i
         g_string_append(css, p->css);
         break;
     }
+    case NEWTAB_BG_STICKERS:
+        // The canvas (data/stickers.js) paints the pack's ground colour and
+        // the stickers; the body keeps the plain ground until it does.
+        g_string_append_printf(css, "background-color:%s;", fallback);
+        break;
     case NEWTAB_BG_IMAGE:
         if (safe_image_data_uri(image_data_uri)) {
             g_string_append_printf(css,
@@ -333,6 +366,10 @@ static void settings_defaults(Settings *s) {
     s->newtab_gradient = g_strdup("dusk");
     g_free(s->newtab_mural);
     s->newtab_mural = g_strdup("stars");
+    g_free(s->newtab_pack);
+    s->newtab_pack = g_strdup("space");
+    s->newtab_density = 0.5;
+    s->newtab_scale = 0.5;
     g_free(s->newtab_image);
     s->newtab_image = g_strdup("");
     s->darken_light_pages = FALSE;
@@ -394,6 +431,20 @@ static void read_string(GKeyFile *file, const char *key, char **slot) {
     *slot = value;
 }
 
+// A 0..1 knob kept as a double; missing, malformed or out-of-range values
+// leave the fallback (out-of-range numbers are clamped).
+static double read_unit_double(GKeyFile *file, const char *key, double fallback) {
+    GError *error = NULL;
+    double value = g_key_file_get_double(file, "general", key, &error);
+    if (error != NULL) {
+        g_error_free(error);
+        return fallback;
+    }
+    if (value < 0) value = 0;
+    if (value > 1) value = 1;
+    return value;
+}
+
 static void settings_apply_file(Settings *s, GKeyFile *file) {
     char *engine = g_key_file_get_string(file, "general", "engine", NULL);
     if (engine) {
@@ -447,6 +498,17 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
             g_free(newtab_mural);
         }
     }
+    char *newtab_pack = g_key_file_get_string(file, "general", "newtab-pack", NULL);
+    if (newtab_pack) {
+        if (settings_sticker_pack_find(newtab_pack) != NULL) {
+            g_free(s->newtab_pack);
+            s->newtab_pack = newtab_pack;
+        } else {
+            g_free(newtab_pack);
+        }
+    }
+    s->newtab_density = read_unit_double(file, "newtab-density", s->newtab_density);
+    s->newtab_scale = read_unit_double(file, "newtab-scale", s->newtab_scale);
     read_string(file, "newtab-image", &s->newtab_image);
     read_string(file, "proxy", &s->proxy);
     char *translate_target = g_key_file_get_string(file, "general", "translate-target", NULL);
@@ -611,6 +673,12 @@ static void settings_fill_file(const Settings *s, GKeyFile *file) {
                           s->newtab_gradient ? s->newtab_gradient : "dusk");
     g_key_file_set_string(file, "general", "newtab-mural",
                           s->newtab_mural ? s->newtab_mural : "stars");
+    g_key_file_set_string(file, "general", "newtab-pack",
+                          s->newtab_pack ? s->newtab_pack : "space");
+    double density = s->newtab_density < 0 ? 0 : (s->newtab_density > 1 ? 1 : s->newtab_density);
+    double scale = s->newtab_scale < 0 ? 0 : (s->newtab_scale > 1 ? 1 : s->newtab_scale);
+    g_key_file_set_double(file, "general", "newtab-density", density);
+    g_key_file_set_double(file, "general", "newtab-scale", scale);
     g_key_file_set_string(file, "general", "newtab-image", s->newtab_image ? s->newtab_image : "");
     g_key_file_set_boolean(file, "general", "darken-light-pages", s->darken_light_pages);
     g_key_file_set_boolean(file, "general", "standard-menu", s->standard_menu);
@@ -755,6 +823,7 @@ void settings_free(Settings *s) {
     g_free(s->newtab_color);
     g_free(s->newtab_gradient);
     g_free(s->newtab_mural);
+    g_free(s->newtab_pack);
     g_free(s->newtab_image);
     g_free(s->proxy);
     g_free(s->last_download_dir);

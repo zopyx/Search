@@ -164,6 +164,17 @@ assert_light() {
     fi
     echo "light page pixel: #$hex"
 }
+assert_pale_blue() {
+    # Ocean sticker pack ground: #d6edf5 (r 214, g 237, b 245).
+    local hex r g b
+    hex="$(pixel_hex "$1" "$2" "$3")"
+    r=$((16#${hex:0:2})); g=$((16#${hex:2:2})); b=$((16#${hex:4:2}))
+    if [ "$r" -lt 180 ] || [ "$r" -gt 235 ] || [ "$g" -lt 220 ] || [ "$b" -lt 230 ] || [ "$b" -lt "$r" ]; then
+        echo "FAIL: expected pale blue sticker ground at $2,$3, got #$hex" >&2
+        exit 1
+    fi
+    echo "sticker ground pixel: #$hex"
+}
 ocr_contains() {
     local file="$1" want="$2"
     if ! command -v tesseract >/dev/null 2>&1; then return 0; fi
@@ -276,6 +287,28 @@ WID="$(wait_window '^Light Page$')"
 sleep 1.5
 screenshot page-light.png
 assert_light page-light.png 700 100
+stop_app
+
+# 8. Sticker-pack background: the persisted pack and tuning paint the new tab.
+#    (A density of 0 keeps the middle clear, so the pack's ground colour is
+#    measured there; the pack and tuning keys round-trip through settings.ini.)
+sed -i -e 's/^newtab-background=.*/newtab-background=stickers/' \
+       -e 's/^darken-light-pages=.*/darken-light-pages=false/' \
+       "$WORK/config/search-linux/settings.ini"
+printf 'newtab-pack=ocean\nnewtab-density=0.0\nnewtab-scale=0.2\n' \
+    >> "$WORK/config/search-linux/settings.ini"
+start_app
+WID="$(wait_window '^Search$')"
+sleep 1.5
+screenshot newtab-stickers.png
+assert_pale_blue newtab-stickers.png 700 450
+grep -q '^newtab-background=stickers$' "$WORK/config/search-linux/settings.ini" ||
+    { echo "FAIL: sticker background choice not kept" >&2; exit 1; }
+grep -q '^newtab-pack=ocean$' "$WORK/config/search-linux/settings.ini" ||
+    { echo "FAIL: sticker pack not kept" >&2; exit 1; }
+grep -q '^newtab-density=0\.0$' "$WORK/config/search-linux/settings.ini" ||
+    { echo "FAIL: sticker density not kept" >&2; exit 1; }
+ocr_contains newtab-stickers.png Search
 stop_app
 
 echo "themes UI: all passed"

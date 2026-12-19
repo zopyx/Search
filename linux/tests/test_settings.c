@@ -59,6 +59,9 @@ int main(void) {
     EXPECT(settings_valid_hex_color(s->newtab_color), "default new tab colour is a hex colour");
     EXPECT(g_strcmp0(s->newtab_gradient, "dusk") == 0, "default newtab gradient");
     EXPECT(g_strcmp0(s->newtab_mural, "stars") == 0, "default newtab mural");
+    EXPECT(g_strcmp0(s->newtab_pack, "space") == 0, "default sticker pack");
+    EXPECT(s->newtab_density == 0.5, "default sticker density");
+    EXPECT(s->newtab_scale == 0.5, "default sticker scale");
     EXPECT(s->newtab_image != NULL && s->newtab_image[0] == '\0', "no new tab image by default");
     EXPECT(s->darken_light_pages == FALSE, "darken light pages off by default");
     EXPECT(s->standard_menu == FALSE, "standard menu bar off by default");
@@ -126,6 +129,10 @@ int main(void) {
     s->newtab_gradient = g_strdup("ocean");
     g_free(s->newtab_mural);
     s->newtab_mural = g_strdup("aurora");
+    g_free(s->newtab_pack);
+    s->newtab_pack = g_strdup("ocean");
+    s->newtab_density = 0.8;
+    s->newtab_scale = 0.25;
     g_free(s->newtab_image);
     s->newtab_image = g_strdup("/home/someone/.config/search-linux/backgrounds/bg.png");
     s->darken_light_pages = TRUE;
@@ -197,6 +204,9 @@ int main(void) {
     EXPECT(g_strcmp0(again->newtab_color, "#123456") == 0, "new tab colour saved");
     EXPECT(g_strcmp0(again->newtab_gradient, "ocean") == 0, "new tab gradient saved");
     EXPECT(g_strcmp0(again->newtab_mural, "aurora") == 0, "new tab mural saved");
+    EXPECT(g_strcmp0(again->newtab_pack, "ocean") == 0, "sticker pack saved");
+    EXPECT(again->newtab_density == 0.8, "sticker density saved");
+    EXPECT(again->newtab_scale == 0.25, "sticker scale saved");
     EXPECT(g_strcmp0(again->newtab_image,
                      "/home/someone/.config/search-linux/backgrounds/bg.png") == 0,
            "new tab image path saved");
@@ -251,6 +261,9 @@ int main(void) {
     EXPECT(g_strcmp0(partial->newtab_gradient, "forest") == 0, "partial file reads gradient preset");
     EXPECT(partial->darken_light_pages == TRUE, "partial file reads darken toggle");
     EXPECT(g_strcmp0(partial->newtab_mural, "stars") == 0, "partial file keeps mural default");
+    EXPECT(g_strcmp0(partial->newtab_pack, "space") == 0, "partial file keeps sticker pack default");
+    EXPECT(partial->newtab_density == 0.5 && partial->newtab_scale == 0.5,
+           "partial file keeps sticker tuning defaults");
     EXPECT(partial->reader_font_size == 19, "partial file keeps reader defaults");
     EXPECT(partial->fullscreen_hide_sidebar == TRUE, "partial file keeps fullscreen sidebar default");
     EXPECT(partial->reduce_motion == FALSE, "partial file keeps motion default");
@@ -327,6 +340,9 @@ int main(void) {
     g_key_file_set_string(kf, "general", "newtab-color", "not-a-colour");
     g_key_file_set_string(kf, "general", "newtab-gradient", "nonsense");
     g_key_file_set_string(kf, "general", "newtab-mural", "nonsense");
+    g_key_file_set_string(kf, "general", "newtab-pack", "nonsense");
+    g_key_file_set_string(kf, "general", "newtab-density", "9");
+    g_key_file_set_string(kf, "general", "newtab-scale", "not-a-number");
     g_key_file_save_to_file(kf, path, NULL);
     g_key_file_free(kf);
     Settings *bad = settings_open(path);
@@ -337,6 +353,9 @@ int main(void) {
            "invalid colour keeps default");
     EXPECT(g_strcmp0(bad->newtab_gradient, "dusk") == 0, "unknown gradient keeps default");
     EXPECT(g_strcmp0(bad->newtab_mural, "stars") == 0, "unknown mural keeps default");
+    EXPECT(g_strcmp0(bad->newtab_pack, "space") == 0, "unknown sticker pack keeps default");
+    EXPECT(bad->newtab_density == 1.0, "sticker density clamped high");
+    EXPECT(bad->newtab_scale == 0.5, "malformed sticker scale keeps default");
     settings_free(bad);
 
     // The engines are the ones Engine.swift has, with the same templates.
@@ -349,6 +368,10 @@ int main(void) {
 
     // Background presets and the generated new-tab CSS.
     EXPECT(settings_newtab_bg_from_name("mural") == NEWTAB_BG_MURAL, "background type by name");
+    EXPECT(strcmp(settings_newtab_bg_name(NEWTAB_BG_STICKERS), "stickers") == 0,
+           "stickers background name");
+    EXPECT(settings_newtab_bg_from_name("stickers") == NEWTAB_BG_STICKERS,
+           "stickers background from name");
     EXPECT(settings_newtab_bg_from_name("nonsense") == NEWTAB_BG_PLAIN, "unknown background type");
     EXPECT(settings_valid_hex_color("#abcdef"), "valid hex colour");
     EXPECT(!settings_valid_hex_color("#abc"), "short hex colour rejected");
@@ -362,6 +385,21 @@ int main(void) {
     EXPECT(settings_mural_find("stars") != NULL, "stars mural preset");
     EXPECT(settings_gradient_find("nope") == NULL, "unknown gradient preset");
     EXPECT(settings_mural_find("nope") == NULL, "unknown mural preset");
+    EXPECT(settings_sticker_pack_count() == 10, "ten sticker packs");
+    EXPECT(settings_sticker_pack_find("space") != NULL, "space sticker pack");
+    EXPECT(settings_sticker_pack_find("search") != NULL, "search sticker pack");
+    EXPECT(settings_sticker_pack_find("nope") == NULL, "unknown sticker pack");
+    EXPECT(settings_sticker_pack_at(settings_sticker_pack_count()) == NULL, "sticker pack index out of range");
+    for (gsize i = 0; i < settings_sticker_pack_count(); i++) {
+        const StickerPack *p = settings_sticker_pack_at(i);
+        EXPECT(p != NULL && p->id != NULL && p->id[0] != '\0' && p->label != NULL && p->label[0] != '\0',
+               "sticker pack has id and label");
+        for (gsize j = 0; j < settings_sticker_pack_count(); j++) {
+            const StickerPack *q = settings_sticker_pack_at(j);
+            if (p != NULL && q != NULL && i != j)
+                EXPECT(strcmp(p->id, q->id) != 0, "sticker pack ids are unique");
+        }
+    }
     for (gsize i = 0; i < settings_gradient_count(); i++) {
         const BackgroundPreset *p = settings_gradient_at(i);
         EXPECT(p != NULL && p->id != NULL && p->label != NULL && p->css != NULL &&
@@ -395,6 +433,15 @@ int main(void) {
     EXPECT(strstr(css, "background-image") != NULL && strstr(css, "radial-gradient") != NULL,
            "mural newtab CSS");
     g_free(css);
+    css_settings->newtab_bg = NEWTAB_BG_STICKERS;
+    g_free(css_settings->newtab_pack);
+    css_settings->newtab_pack = g_strdup("ocean");
+    css = settings_newtab_css(css_settings, FALSE, NULL);
+    EXPECT(strstr(css, "background-color:#ffffff") != NULL, "stickers newtab CSS fallback");
+    g_free(css);
+    css = settings_newtab_css(css_settings, TRUE, NULL);
+    EXPECT(strstr(css, "background-color:#1c1c1c") != NULL, "stickers newtab CSS dark fallback");
+    g_free(css);
     css_settings->newtab_bg = NEWTAB_BG_IMAGE;
     css = settings_newtab_css(css_settings, FALSE, "data:image/png;base64,AAAA");
     EXPECT(strstr(css, "data:image/png;base64,AAAA") != NULL, "image newtab CSS");
@@ -426,6 +473,10 @@ int main(void) {
     reset->reduce_motion = TRUE;
     reset->scrollbars = SCROLLBARS_OVERLAY;
     reset->glass = TRUE;
+    reset->newtab_density = 1.0;
+    reset->newtab_scale = 0.0;
+    g_free(reset->newtab_pack);
+    reset->newtab_pack = g_strdup("music");
     reset->reduced_motion = TRUE;
     reset->focus_rings = FALSE;
     reset->tidy_titles = TRUE;
@@ -452,6 +503,9 @@ int main(void) {
     EXPECT(reset->tidy_titles == FALSE, "reset restores tidy titles");
     EXPECT(g_strcmp0(reset->proxy, "") == 0, "reset clears proxy");
     EXPECT(g_strcmp0(reset->translate_target, "en") == 0, "reset restores translate target");
+    EXPECT(g_strcmp0(reset->newtab_pack, "space") == 0, "reset restores sticker pack");
+    EXPECT(reset->newtab_density == 0.5 && reset->newtab_scale == 0.5,
+           "reset restores sticker tuning");
     settings_free(reset);
 
     // Settings transfer: export is a key file with [transfer] and [general];
@@ -476,6 +530,11 @@ int main(void) {
     source->show_screenshots = TRUE;
     source->download_notifications = FALSE;
     source->translate_enabled = FALSE;
+    source->newtab_bg = NEWTAB_BG_STICKERS;
+    g_free(source->newtab_pack);
+    source->newtab_pack = g_strdup("jungle");
+    source->newtab_density = 0.7;
+    source->newtab_scale = 0.3;
     g_free(source->proxy);
     source->proxy = g_strdup("http://127.0.0.1:8080");
     g_free(source->last_download_dir);
@@ -491,6 +550,9 @@ int main(void) {
     EXPECT(exported != NULL && strstr(exported, "version=1") != NULL, "export has version");
     EXPECT(exported != NULL && strstr(exported, "engine=brave") != NULL, "export has engine");
     EXPECT(exported != NULL && strstr(exported, "translate-target=fr") != NULL, "export has translate target");
+    EXPECT(exported != NULL && strstr(exported, "newtab-pack=jungle") != NULL, "export has sticker pack");
+    EXPECT(exported != NULL && strstr(exported, "newtab-background=stickers") != NULL,
+           "export has stickers background");
 
     Settings *dest = settings_open(path);
     GError *import_error = NULL;
@@ -515,6 +577,9 @@ int main(void) {
     EXPECT(dest->show_screenshots == TRUE, "import screenshots in downloads");
     EXPECT(dest->download_notifications == FALSE, "import download notifications");
     EXPECT(dest->translate_enabled == FALSE, "import translate enabled");
+    EXPECT(dest->newtab_bg == NEWTAB_BG_STICKERS, "import stickers background");
+    EXPECT(g_strcmp0(dest->newtab_pack, "jungle") == 0, "import sticker pack");
+    EXPECT(dest->newtab_density == 0.7 && dest->newtab_scale == 0.3, "import sticker tuning");
     EXPECT(g_strcmp0(dest->proxy, "http://127.0.0.1:8080") == 0, "import proxy");
     EXPECT(g_strcmp0(dest->last_download_dir, "/tmp/downloads") == 0, "import last download dir");
     EXPECT(g_strcmp0(dest->translate_target, "fr") == 0, "import translate target");

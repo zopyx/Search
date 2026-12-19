@@ -38,6 +38,7 @@ typedef enum {
     NEWTAB_BG_COLOR,
     NEWTAB_BG_GRADIENT,
     NEWTAB_BG_MURAL,
+    NEWTAB_BG_STICKERS,
     NEWTAB_BG_IMAGE,
 } NewTabBackground;
 
@@ -90,11 +91,15 @@ typedef struct {
     ScrollbarStyle scrollbars; // system, thin auto-hide overlay, or hidden
     gboolean glass;          // translucent chrome where the display is composited (off)
     // New tab background: plain, a colour, a gradient preset, a CSS-drawn
-    // mural preset, or a local image copied into the config folder.
+    // mural preset, a sticker pack drawn on a canvas, or a local image copied
+    // into the config folder.
     NewTabBackground newtab_bg;
     char *newtab_color;    // "#rrggbb"
     char *newtab_gradient; // preset id
     char *newtab_mural;    // preset id
+    char *newtab_pack;     // sticker pack id ("space", "ocean", ...)
+    double newtab_density; // 0..1: how many stickers
+    double newtab_scale;   // 0..1: how big a sticker is
     char *newtab_image;    // cached path, empty for none
     gboolean darken_light_pages; // CSS filter on pages that stay light
     gboolean standard_menu;      // standard menu bar instead of the hamburger button (off)
@@ -199,6 +204,16 @@ const BackgroundPreset *settings_gradient_find(const char *id);
 gsize settings_mural_count(void);
 const BackgroundPreset *settings_mural_at(gsize index);
 const BackgroundPreset *settings_mural_find(const char *id);
+
+// Sticker packs for the blank new tab (the artwork is data/stickers.js).
+typedef struct {
+    const char *id;
+    const char *label;
+} StickerPack;
+
+gsize settings_sticker_pack_count(void);
+const StickerPack *settings_sticker_pack_at(gsize index);
+const StickerPack *settings_sticker_pack_find(const char *id);
 gsize settings_color_preset_count(void);
 const char *settings_color_preset_at(gsize index);
 

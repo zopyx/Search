@@ -212,8 +212,11 @@ so the frame is rebuilt in GTK.
 - **New tab background and page darkening** (Settings › Appearance): the
   blank new tab is an internal `search://newtab` page that shows plain, a
   colour (`#rrggbb` plus colour swatches), a bundled CSS gradient preset
-  (Dusk, Dawn, Ocean, Forest, Plum), a bundled CSS-drawn mural preset (Stars,
-  Dunes, Rings, Grid, Aurora) or a local PNG/JPEG. A picked image is copied
+  (Dusk, Dawn, Ocean, Forest, Plum), a bundled CSS-drawn mural preset (Stars, Dunes, Rings, Grid, Aurora), a
+  code-drawn sticker pack (Space, Road Trip, Ocean, Jungle, Street Food, Retro
+  Tech, Weather, Music, Wonders, Search: die-cut stickers scattered on a
+  canvas by `data/stickers.js`, seeded and kept clear of the middle, with
+  density and scale) or a local PNG/JPEG. A picked image is copied
   into `~/.config/search-linux/backgrounds/` and embedded in the page, and a
   soft scrim plus the field and `Search` badge keep it readable. The optional
   **Darken pages that stay light** switch injects a user style sheet (and a
@@ -224,7 +227,8 @@ so the frame is rebuilt in GTK.
   and follows the desktop's `prefers-color-scheme` rather than the app's
   light/dark choice. All choices live in `settings.ini` (`theme`,
   `newtab-background`, `newtab-color`, `newtab-gradient`, `newtab-mural`,
-  `newtab-image`, `darken-light-pages`).
+  `newtab-image`, `newtab-pack`, `newtab-density`, `newtab-scale`,
+  `darken-light-pages`).
 - **Window and surface polish** (Settings › Appearance and Sidebar & Tabs):
   * **Full screen** (`F11`, or View › Full Screen; the key follows the
     shortcut table and is editable in Keyboard & Mouse): entering full screen
@@ -1767,6 +1771,7 @@ WebKit libraries to the helpers.
 | `data/peek.js` | Link peek badge under the configured modifier and Peek-at-a-link clicks |
 | `data/style.css` | Colours and spacing (`Design.swift`) |
 | `data/reader.js` | Reader mode extraction, sanitizer, options and live theme updates |
+| `data/stickers.js` | Ten new-tab sticker packs (canvas paths, palette, seeded scatter) and `paintCanvas` |
 | `data/outline.js` | Heading extraction and jump-to-heading for the Outline panel |
 | `data/find.js` | Find match scroll-marker rail (amber matches, red current match) |
 | `data/autoscroll.js` | Smooth AutoScroll loop and middle-click toggle |
@@ -2413,8 +2418,8 @@ not exist in `Sources/Search`).
   offered when the page exposes its Skip Ad button, and SoundCloud audio ads
   are blocked by `data/adblock-media.txt` (the existing YouTube/SoundCloud
   network and cosmetic rules cover the ad requests and slots). Theme
-  wallpapers; separate sticker packs (the bundled CSS murals cover the
-  new-tab background presets).
+  wallpapers (the painted walls); the sticker packs are ported as the bundled
+  code-drawn packs above.
 - Liquid Glass extras (backdrop blur, clearness/grain sliders and glass style
   presets); the Linux glass option is GTK CSS alpha only and needs a
   compositor. Screenshots from the desktop's own tool are listed in Downloads
