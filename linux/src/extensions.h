@@ -23,6 +23,7 @@ typedef struct {
     GPtrArray *js;       // char* relative script paths
     GPtrArray *css;      // char* relative stylesheet paths
     char *run_at;        // "document_start", "document_end" or "document_idle"
+    char *world;         // "ISOLATED" (default) or "MAIN"
     gboolean all_frames;
 } ExtContentScript;
 
@@ -43,6 +44,7 @@ typedef struct {
     char *action_title;          // default_title or NULL
     char *background_worker;     // service_worker path or NULL (not run)
     GPtrArray *background_scripts; // char* (not run)
+    char *manifest_json;         // raw manifest.json text (for runtime.getManifest)
     gboolean from_crx;
     char *crx_note;              // explanation shown in the UI for CRX installs
     char *crx_id;                // crx id used for key-derived identity
@@ -76,12 +78,16 @@ char **extension_content_script_allow_list(const ExtContentScript *script);
 // Human-readable permission list for the install dialog.
 char *extension_permission_summary(const Extension *extension);
 
-// JS/CSS assembly for a content script. The returned source starts with the
-// chrome.* shim and appends the script files; CSS files are inserted as an
-// extra <style> element by the same script. NULL with no error when the
-// entry has neither js nor css.
+// JS/CSS assembly for a content script. The returned source is a wrapper
+// "(function(chrome){...}).call(window, <shim factory>)" so every extension's
+// script sees its own chrome.* object (id, getURL, storage) even when several
+// extensions run on one page; the script files follow, CSS files are inserted
+// as an extra <style> element. NULL with no error when the entry has neither
+// js nor css.
 char *extension_content_script_source(const Extension *extension, const ExtContentScript *script,
                                       GError **error);
+// JS expression evaluating to the extension's chrome.* shim object (it also
+// installs window.chrome when no shim is there yet).
 char *extensions_chrome_shim_js(const Extension *extension);
 
 // Persistent chrome.storage.local backing store (keyfile with hex-encoded keys

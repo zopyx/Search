@@ -582,6 +582,7 @@ static void content_script_free(gpointer data) {
     if (script->js != NULL) g_ptr_array_unref(script->js);
     if (script->css != NULL) g_ptr_array_unref(script->css);
     g_free(script->run_at);
+    g_free(script->world);
     g_free(script);
 }
 
@@ -628,6 +629,7 @@ static gboolean parse_content_scripts(JVal *array, GPtrArray *out, GError **erro
         script->js = new_string_array();
         script->css = new_string_array();
         script->run_at = g_strdup("document_idle");
+        script->world = g_strdup("ISOLATED");
         script->all_frames = jv_bool(jv_get(entry, "all_frames"), FALSE);
         gboolean ok = parse_string_list(jv_get(entry, "matches"), script->matches, TRUE, "matches", error) &&
                       parse_string_list(jv_get(entry, "js"), script->js, FALSE, "js", error) &&
@@ -667,6 +669,19 @@ static gboolean parse_content_scripts(JVal *array, GPtrArray *out, GError **erro
                 }
             }
         }
+        if (ok) {
+            const char *world = jv_string(jv_get(entry, "world"));
+            if (world != NULL && world[0] != '\0') {
+                if (strcmp(world, "MAIN") != 0 && strcmp(world, "ISOLATED") != 0) {
+                    g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                                "manifest content_scripts[%u] has invalid world", i);
+                    ok = FALSE;
+                } else {
+                    g_free(script->world);
+                    script->world = g_strdup(world);
+                }
+            }
+        }
         if (!ok) {
             content_script_free(script);
             return FALSE;
@@ -674,6 +689,84 @@ static gboolean parse_content_scripts(JVal *array, GPtrArray *out, GError **erro
         g_ptr_array_add(out, script);
     }
     return TRUE;
+}
+
+// ── manifest string localization (__MSG_name__ via _locales) ─────────────────
+
+static GHashTable *load_locale_messages(const char *dir, const char *locale) {
+    if (dir == NULL || locale == NULL || locale[0] == '\0') return NULL;
+    char *path = g_build_filename(dir, "_locales", locale, "messages.json", NULL);
+    char *contents = NULL;
+    gsize length = 0;
+    gboolean ok = g_file_get_contents(path, &contents, &length, NULL);
+    g_free(path);
+    if (!ok) {
+        g_free(contents);
+        return NULL;
+    }
+    const char *text = contents;
+    gsize text_len = length;
+    if (text_len >= 3 && (guchar)text[0] == 0xef && (guchar)text[1] == 0xbb && (guchar)text[2] == 0xbf) {
+        text += 3;
+        text_len -= 3;
+    }
+    JVal *root = json_parse(text, text_len, NULL);
+    g_free(contents);
+    if (root == NULL || root->type != JV_OBJECT) {
+        jval_free(root);
+        return NULL;
+    }
+    GHashTable *messages = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    for (guint i = 0; i < root->keys->len; i++) {
+        JVal *entry = g_ptr_array_index(root->items, i);
+        if (entry == NULL || entry->type != JV_OBJECT) continue;
+        const char *message = jv_string(jv_get(entry, "message"));
+        if (message == NULL) continue;
+        const char *key = g_ptr_array_index(root->keys, i);
+        g_hash_table_replace(messages, g_ascii_strdown(key, -1), g_strdup(message));
+    }
+    jval_free(root);
+    return messages;
+}
+
+static char *localize_manifest_string(const char *value, GHashTable *messages) {
+    if (value == NULL || messages == NULL) return g_strdup(value != NULL ? value : "");
+    GString *out = g_string_new(NULL);
+    const char *p = value;
+    while (*p != '\0') {
+        const char *start = strstr(p, "__MSG_");
+        if (start == NULL) {
+            g_string_append(out, p);
+            break;
+        }
+        g_string_append_len(out, p, start - p);
+        const char *key_start = start + 6;
+        const char *end = strstr(key_start, "__");
+        if (end == NULL) {
+            g_string_append(out, start);
+            break;
+        }
+        char *key = g_strndup(key_start, end - key_start);
+        char *lower = g_ascii_strdown(key, -1);
+        g_free(key);
+        const char *message = g_hash_table_lookup(messages, lower);
+        g_free(lower);
+        if (message != NULL) {
+            // Chrome messages write a literal '$' as "$$".
+            for (const char *m = message; *m != '\0'; m++) {
+                if (m[0] == '$' && m[1] == '$') {
+                    g_string_append_c(out, '$');
+                    m++;
+                } else {
+                    g_string_append_c(out, *m);
+                }
+            }
+        } else {
+            g_string_append_len(out, start, (end + 2) - start);
+        }
+        p = end + 2;
+    }
+    return g_string_free(out, FALSE);
 }
 
 gboolean extension_manifest_parse(const char *dir, Extension **out, GError **error) {
@@ -707,20 +800,25 @@ gboolean extension_manifest_parse(const char *dir, Extension **out, GError **err
         text_len -= 3;
     }
     JVal *root = json_parse(text, text_len, error);
+    char *manifest_copy = g_strndup(text, text_len);
     g_free(contents);
     g_free(manifest_path);
     if (root == NULL) {
+        g_free(manifest_copy);
         g_free(canonical);
         return FALSE;
     }
     if (root->type != JV_OBJECT) {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "manifest.json must be an object");
         jval_free(root);
+        g_free(manifest_copy);
         g_free(canonical);
         return FALSE;
     }
     Extension *ext = g_new0(Extension, 1);
     ext->path = canonical;
+    ext->manifest_json = manifest_copy;
+    GHashTable *messages = NULL;
     ext->permissions = new_string_array();
     ext->host_permissions = new_string_array();
     ext->content_scripts = g_ptr_array_new_with_free_func(content_script_free);
@@ -748,12 +846,25 @@ gboolean extension_manifest_parse(const char *dir, Extension **out, GError **err
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "manifest.json: missing version");
         goto done;
     }
-    ext->name = g_strdup(name);
+    const char *default_locale = jv_string(jv_get(root, "default_locale"));
+    messages = load_locale_messages(ext->path,
+                                    default_locale != NULL && default_locale[0] != '\0'
+                                        ? default_locale
+                                        : "en");
+    if (messages == NULL && default_locale != NULL && strcmp(default_locale, "en") != 0)
+        messages = load_locale_messages(ext->path, "en");
+    ext->name = localize_manifest_string(name, messages);
     ext->version = g_strdup(version);
     const char *short_name = jv_string(jv_get(root, "short_name"));
-    ext->short_name = g_strdup(short_name && short_name[0] ? short_name : name);
+    char *raw_short_name = g_strdup(short_name && short_name[0] ? short_name : name);
+    ext->short_name = localize_manifest_string(raw_short_name, messages);
+    g_free(raw_short_name);
     const char *description = jv_string(jv_get(root, "description"));
-    ext->description = g_strdup(description ? description : "");
+    ext->description = localize_manifest_string(description ? description : "", messages);
+    if (ext->name == NULL || ext->name[0] == '\0') {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "manifest.json: missing name");
+        goto done;
+    }
 
     // MV2 may put host patterns in "permissions"; keep them in host_permissions.
     JVal *perms = jv_get(root, "permissions");
@@ -794,7 +905,7 @@ gboolean extension_manifest_parse(const char *dir, Extension **out, GError **err
             ext->popup = g_strdup(popup);
         }
         const char *title = jv_string(jv_get(action, "default_title"));
-        if (title != NULL && title[0] != '\0') ext->action_title = g_strdup(title);
+        if (title != NULL && title[0] != '\0') ext->action_title = localize_manifest_string(title, messages);
     }
     const char *options_page = jv_string(jv_get(root, "options_page"));
     if (options_page == NULL) options_page = jv_string(jv_get(jv_get(root, "options_ui"), "page"));
@@ -824,6 +935,7 @@ gboolean extension_manifest_parse(const char *dir, Extension **out, GError **err
     ext->id = extension_id_for_path(ext->path);
     ok = TRUE;
 done:
+    if (messages != NULL) g_hash_table_unref(messages);
     jval_free(root);
     if (!ok) {
         extension_free(ext);
@@ -850,6 +962,7 @@ void extension_free(Extension *ext) {
     g_free(ext->options_page);
     g_free(ext->action_title);
     g_free(ext->background_worker);
+    g_free(ext->manifest_json);
     g_free(ext->crx_note);
     g_free(ext->crx_id);
     g_free(ext);
@@ -914,60 +1027,76 @@ char *extension_permission_summary(const Extension *ext) {
 
 // ── chrome.* shim and content-script assembly ──────────────────────────────
 
-char *extensions_chrome_shim_js(const Extension *ext) {
+static char *chrome_shim_js(const Extension *ext, gboolean install_global) {
     char *qid = js_quote_string(ext != NULL ? ext->id : "");
     char *qname = js_quote_string(ext != NULL ? ext->name : "");
+    char *qmanifest = extensions_json_quote(
+        ext != NULL && ext->manifest_json != NULL ? ext->manifest_json : "{}");
     char *base_uri = ext != NULL ? g_filename_to_uri(ext->path, NULL, NULL) : NULL;
     char *qbase = js_quote_string(base_uri != NULL ? base_uri : "");
     g_free(base_uri);
+    const char *reuse_existing = install_global
+        ? "  if (window.chrome && window.chrome.runtime && window.chrome.runtime.__searchExtShim && window.chrome.runtime.id === __extId) return window.chrome;\n"
+        : "";
+    const char *install = install_global
+        ? "  if (!window.chrome || !window.chrome.runtime || !window.chrome.runtime.__searchExtShim) {\n"
+          "    try { window.chrome = __extChrome; } catch (e) {}\n"
+          "  }\n"
+        : "";
     char *js = g_strdup_printf(
         "(function(){\n"
-        "  if (window.chrome && window.chrome.runtime && window.chrome.runtime.__searchExtShim) return;\n"
         "  var __extId = %s;\n"
+        "%s"
         "  var __extName = %s;\n"
         "  var __extBase = %s;\n"
-        "  var __pending = {};\n"
-        "  var __seq = 0;\n"
+        "  // One pending table per page, shared by all extension shims. Several\n"
+        "  // extensions can run on the same page: each request is keyed by its\n"
+        "  // extension id, so replies can never land in another extension's shim.\n"
+        "  var __reg = window.__searchExtRegistry;\n"
+        "  if (!__reg || !__reg.pending) { __reg = window.__searchExtRegistry = {pending: {}, seq: 0}; }\n"
         "  function __send(method, args) {\n"
         "    return new Promise(function(resolve, reject) {\n"
         "      if (!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.searchext)) {\n"
         "        reject(new Error('extension host unavailable')); return;\n"
         "      }\n"
-        "      var id = 'r' + (++__seq);\n"
-        "      __pending[id] = {resolve: resolve, reject: reject};\n"
+        "      var id = __extId + ':' + (++__reg.seq);\n"
+        "      __reg.pending[id] = {resolve: resolve, reject: reject};\n"
         "      try {\n"
         "        window.webkit.messageHandlers.searchext.postMessage({id: id, ext: __extId, method: method, args: args || {}});\n"
-        "      } catch (e) { delete __pending[id]; reject(e); }\n"
+        "      } catch (e) { delete __reg.pending[id]; reject(e); }\n"
         "    });\n"
         "  }\n"
-        "  window.__searchExtReply = function(id, ok, payload) {\n"
-        "    var p = __pending[id];\n"
-        "    if (!p) return;\n"
-        "    delete __pending[id];\n"
-        "    if (ok) {\n"
-        "      try { p.resolve(JSON.parse(payload)); } catch (e) { p.reject(e); }\n"
-        "    } else {\n"
-        "      p.reject(new Error(String(payload)));\n"
-        "    }\n"
-        "  };\n"
+        "  if (typeof window.__searchExtReply !== 'function' || !window.__searchExtReply.__searchExtShim) {\n"
+        "    window.__searchExtReply = function(id, ok, payload) {\n"
+        "      var p = __reg.pending[id];\n"
+        "      if (!p) return;\n"
+        "      delete __reg.pending[id];\n"
+        "      if (ok) {\n"
+        "        try { p.resolve(JSON.parse(payload)); } catch (e) { p.reject(e); }\n"
+        "      } else {\n"
+        "        p.reject(new Error(String(payload)));\n"
+        "      }\n"
+        "    };\n"
+        "    window.__searchExtReply.__searchExtShim = true;\n"
+        "  }\n"
         "  function __cb(promise, callback) {\n"
         "    if (typeof callback === 'function') {\n"
         "      promise.then(function(v){ callback(v); }, function(e){\n"
-        "        chrome.runtime.lastError = {message: String(e && e.message || e)};\n"
+        "        __extChrome.runtime.lastError = {message: String(e && e.message || e)};\n"
         "        callback(undefined);\n"
-        "        chrome.runtime.lastError = null;\n"
+        "        __extChrome.runtime.lastError = null;\n"
         "      });\n"
         "      return undefined;\n"
         "    }\n"
         "    return promise;\n"
         "  }\n"
-        "  var chrome = {\n"
+        "  var __extChrome = {\n"
         "    runtime: {\n"
         "      id: __extId,\n"
         "      name: __extName,\n"
         "      __searchExtShim: true,\n"
         "      lastError: null,\n"
-        "      getManifest: function(){ return {manifest_version: 3, name: __extName}; },\n"
+        "      getManifest: function(){ try { var m = JSON.parse(%s); if (m && typeof m === 'object') { if (typeof m.name === 'string') m.name = __extName; return m; } } catch (e) {} return {manifest_version: 3, name: __extName}; },\n"
         "      getURL: function(path){\n"
         "        var p = String(path || '').replace(/^\\/+/, '');\n"
         "        return __extBase + '/' + p.split('/').map(encodeURIComponent).join('/');\n"
@@ -985,6 +1114,7 @@ char *extensions_chrome_shim_js(const Extension *ext) {
         "      onMessage: {addListener: function(){}, removeListener: function(){}}\n"
         "    },\n"
         "    storage: {\n"
+        "      onChanged: {addListener: function(){}, removeListener: function(){}, hasListener: function(){ return false; }},\n"
         "      local: {\n"
         "        get: function(keys, callback){ return __cb(__send('storage.get', {keys: keys === undefined ? null : keys}), callback); },\n"
         "        set: function(items, callback){ return __cb(__send('storage.set', {items: items || {}}), callback); },\n"
@@ -999,13 +1129,20 @@ char *extensions_chrome_shim_js(const Extension *ext) {
         "      }\n"
         "    }\n"
         "  };\n"
-        "  window.chrome = chrome;\n"
-        "})();\n",
-        qid, qname, qbase);
+        "%s"
+        "  return __extChrome;\n"
+        "})()\n",
+        qid, reuse_existing, qname, qbase, qmanifest, install);
     g_free(qid);
     g_free(qname);
     g_free(qbase);
+    g_free(qmanifest);
     return js;
+}
+
+char *extensions_chrome_shim_js(const Extension *ext) {
+    // Extension pages (options/popup) use the shim as window.chrome directly.
+    return chrome_shim_js(ext, TRUE);
 }
 
 static gboolean read_extension_file(const Extension *ext, const char *rel_path, char **out,
@@ -1041,11 +1178,11 @@ char *extension_content_script_source(const Extension *ext, const ExtContentScri
                                       GError **error) {
     if (ext == NULL || script == NULL) return NULL;
     if (script->js->len == 0 && script->css->len == 0) return NULL;
+    // "world": "MAIN" runs in the page world without extension APIs; the
+    // default isolated world gets its own chrome.* object per extension.
+    gboolean main_world = script->world != NULL && strcmp(script->world, "MAIN") == 0;
     GString *out = g_string_new(NULL);
-    char *shim = extensions_chrome_shim_js(ext);
-    g_string_append(out, shim);
-    g_free(shim);
-    g_string_append_c(out, '\n');
+    if (!main_world) g_string_append(out, "(function(chrome){\n");
     for (guint i = 0; i < script->js->len; i++) {
         const char *path = g_ptr_array_index(script->js, i);
         char *source = NULL;
@@ -1090,6 +1227,17 @@ char *extension_content_script_source(const Extension *ext, const ExtContentScri
         g_free(quoted_css);
         g_free(quoted_id);
         g_string_free(css, TRUE);
+    }
+    // Each content script gets its own chrome.* object as the local `chrome`
+    // binding, so several extensions on one page (or a page that defines its
+    // own chrome global) cannot steal each other's id, getURL base or storage.
+    // It stays local: the page and MAIN-world scripts must not see a shim.
+    if (!main_world) {
+        char *shim = chrome_shim_js(ext, FALSE);
+        g_string_append(out, "\n}).call(window, ");
+        g_string_append(out, shim);
+        g_string_append(out, ");\n");
+        g_free(shim);
     }
     return g_string_free(out, FALSE);
 }

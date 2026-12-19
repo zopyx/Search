@@ -25,10 +25,10 @@ The original **Search for macOS** by Office Commun is available at [searchbrowse
 [![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
 [![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
 [![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
-[![Linux tests: 84 files](https://img.shields.io/badge/Linux_tests-84_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Linux-specific tests: 55](https://img.shields.io/badge/Linux--specific_tests-55-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 85 files](https://img.shields.io/badge/Linux_tests-85_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux-specific tests: 56](https://img.shields.io/badge/Linux--specific_tests-56-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Ported from macOS: 32 test files](https://img.shields.io/badge/Ported_from_macOS-32_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
-[![Tests passing: 84/84](https://img.shields.io/badge/Tests_passing-84%2F84-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 85/85](https://img.shields.io/badge/Tests_passing-85%2F85-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![UI tests passing: 31/31](https://img.shields.io/badge/UI_tests_passing-31%2F31-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Parity tracked: 149/986](https://img.shields.io/badge/Parity_tracked-149%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
 [![Coverage: not measured](https://img.shields.io/badge/Coverage-not_measured-9f9f9f)](linux/tests/TEST_OVERVIEW.md)
@@ -84,7 +84,8 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | DevTools / Web Inspector | ✅ | ✅ | Developer extras, View/context Inspect Element everywhere, Ctrl+Shift+I/J/C, Developer Mode; no Chrome color skin |
 | AI / Agent / MCP / Scripting | ✅ local AI engine, page questions, MCP | 🟡 | Opt-in OpenAI-compatible AI panel (Summarize/Ask/Draft, SSE), Settings › AI + keyring, local `linux/search-mcp` stdio server; macOS llama.cpp engine, agent.sock/AgentControl and scripting API not ported |
 | Picture-in-Picture / media keys | ✅ always-on-top video window | ✅ | Float window with live frames, Play/Pause/Mute/Seek, MPRIS media keys, HTML5 video fullscreen in-window; Wayland always-on-top limited to transient parent |
-| Chrome extensions | ✅ WebKit extension engine + shims | 🟡 | Lightweight loader: unpacked + CRX2/CRX3 containers, MV2/MV3 subset, `chrome.*` shim, content scripts, popup/options, one-shot native messaging; no real WebKit engine/service workers, CRX signatures not cryptographically verified |
+| Chrome extensions | ✅ WebKit extension engine + shims | 🟡 | Lightweight loader: unpacked + CRX2/CRX3 containers, MV2/MV3 subset, per-extension `chrome.*` shim, content scripts (`_locales` `__MSG_*`, `world: MAIN`/`ISOLATED`), popup/options, one-shot native messaging; no real WebKit engine/service workers/`chrome-extension://` origin, CRX signatures not cryptographically verified |
+| Extensions on Twitch: 7TV + BTTV + Purple Ads Blocker + Previews (issue #27) | ✅ (macOS 15.4 WebKit extension engine; upstream #2620, 1.0.29/macOS 27.3) | 🟡 | No crash/slowdown reproduced in the Linux port on live Twitch with all four real CRX3 packages (45 s + channel switching alive, 1.8–2.2 GB WebProcess RSS with and without extensions); fixed the port's multi-extension interference (per-extension `chrome` wrapper, real `getManifest`, `storage.onChanged`, `__MSG_*` localization, MAIN world unwrapped, namespaced reply routing); platform limit remains: no `chrome-extension://` origin/service workers, so `getURL()` resources are blocked `file://` URLs; see "Chrome extensions on Twitch" in [`linux/README.md`](linux/README.md) |
 | Profiles | ✅ | ✅ | Profile switcher, separate config/data/keyring namespace |
 | Multiple windows | ✅ | ✅ | Ctrl+N / Ctrl+Shift+W, shared profile stores; geometry restore absent |
 | Spaces extras (colours, gradients, export) | ✅ | ✅ | Space Settings colour/gradient/icon, Spaces export/import JSON |

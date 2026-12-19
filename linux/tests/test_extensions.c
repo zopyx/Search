@@ -149,7 +149,8 @@ static void test_manifest_and_store(const char *root) {
         EXPECT(source != NULL, "content script source built");
         if (source != NULL) {
             EXPECT(strstr(source, "document.title = 'EXT';") != NULL, "js file included");
-            EXPECT(strstr(source, "chrome.runtime") != NULL, "shim included");
+            EXPECT(strstr(source, "__searchExtRegistry") != NULL, "shim included");
+            EXPECT(strstr(source, "getManifest") != NULL, "shim exposes manifest");
             EXPECT(strstr(source, "outline: 1px solid red") != NULL, "css included");
             EXPECT(strstr(source, "data-search-ext") != NULL, "css style injection");
             g_free(source);
@@ -534,13 +535,120 @@ static void test_native_messaging(const char *root) {
     g_free(quoted);
 }
 
-int main(void) {
+static void test_localization_world_and_wrapper(const char *root) {
+    const char *manifest =
+        "{\"manifest_version\":3,\"name\":\"__MSG_appName__\","
+        "\"description\":\"__MSG_appDesc__\",\"default_locale\":\"en\",\"version\":\"1.0\","
+        "\"action\":{\"default_title\":\"__MSG_ACTION_TITLE__\",\"default_popup\":\"p.html\"},"
+        "\"content_scripts\":["
+        "{\"matches\":[\"<all_urls>\"],\"js\":[\"iso.js\"],\"world\":\"ISOLATED\"},"
+        "{\"matches\":[\"<all_urls>\"],\"js\":[\"main.js\"],\"world\":\"MAIN\"},"
+        "{\"matches\":[\"<all_urls>\"],\"js\":[\"default.js\"]}]}";
+    char *dir = make_extension(root, "localized", manifest);
+    write_text_file(dir, "_locales/en/messages.json",
+        "{\"appName\":{\"message\":\"Purple Ads Blocker\"},"
+        "\"appdesc\":{\"message\":\"Costs $$5 a month\"},"
+        "\"action_title\":{\"message\":\"Open settings\"}}");
+    write_text_file(dir, "iso.js", "window.__isoLoaded = true;");
+    write_text_file(dir, "main.js", "window.__mainLoaded = true;");
+    write_text_file(dir, "default.js", "window.__defaultLoaded = true;");
+
+    Extension *ext = NULL;
+    GError *error = NULL;
+    EXPECT(extension_manifest_parse(dir, &ext, &error), "parse localized manifest");
+    EXPECT(ext != NULL, "localized extension returned");
+    if (ext != NULL) {
+        EXPECT(g_strcmp0(ext->name, "Purple Ads Blocker") == 0, "localized name");
+        EXPECT(g_strcmp0(ext->short_name, "Purple Ads Blocker") == 0, "short_name falls back to localized name");
+        EXPECT(g_strcmp0(ext->description, "Costs $5 a month") == 0, "localized description with $$ escape");
+        EXPECT(g_strcmp0(ext->action_title, "Open settings") == 0, "localized action title");
+        EXPECT(ext->manifest_json != NULL && strstr(ext->manifest_json, "__MSG_appName__") != NULL,
+               "raw manifest kept for getManifest");
+        EXPECT(ext->content_scripts->len == 3, "three content scripts");
+        ExtContentScript *iso = g_ptr_array_index(ext->content_scripts, 0);
+        ExtContentScript *main_world = g_ptr_array_index(ext->content_scripts, 1);
+        ExtContentScript *default_world = g_ptr_array_index(ext->content_scripts, 2);
+        EXPECT(g_strcmp0(iso->world, "ISOLATED") == 0, "explicit ISOLATED world");
+        EXPECT(g_strcmp0(main_world->world, "MAIN") == 0, "MAIN world parsed");
+        EXPECT(g_strcmp0(default_world->world, "ISOLATED") == 0, "world defaults to ISOLATED");
+
+        char *shim = extensions_chrome_shim_js(ext);
+        EXPECT(strstr(shim, "__searchExtRegistry") != NULL, "shim uses shared reply registry");
+        EXPECT(strstr(shim, "getManifest") != NULL, "shim exposes getManifest");
+        EXPECT(strstr(shim, "onChanged: {addListener") != NULL, "storage.onChanged stub");
+        EXPECT(strstr(shim, "Purple Ads Blocker") != NULL, "shim embeds localized name");
+        EXPECT(strstr(shim, "window.chrome = __extChrome") != NULL, "shim installs window.chrome");
+        g_free(shim);
+
+        char *iso_src = extension_content_script_source(ext, iso, &error);
+        EXPECT(iso_src != NULL && strstr(iso_src, "(function(chrome){") != NULL,
+               "ISOLATED script wrapped with own chrome binding");
+        EXPECT(iso_src != NULL && strstr(iso_src, "}).call(window, ") != NULL,
+               "wrapper gets its own shim argument");
+        EXPECT(iso_src != NULL && strstr(iso_src, ext->id) != NULL, "wrapper carries extension id");
+        EXPECT(iso_src != NULL && strstr(iso_src, "window.chrome = __extChrome") == NULL,
+               "content-script shim does not pollute the page");
+        g_free(iso_src);
+
+        char *main_src = extension_content_script_source(ext, main_world, &error);
+        EXPECT(main_src != NULL && strstr(main_src, "window.__mainLoaded = true;") != NULL,
+               "MAIN script content included");
+        EXPECT(main_src != NULL && strstr(main_src, "(function(chrome){") == NULL,
+               "MAIN script not wrapped");
+        EXPECT(main_src != NULL && strstr(main_src, "__searchExtRegistry") == NULL,
+               "MAIN script has no chrome shim");
+        g_free(main_src);
+    }
+    extension_free(ext);
+
+    // Invalid content_scripts world value is rejected.
+    char *bad_dir = make_extension(root, "badworld",
+        "{\"manifest_version\":3,\"name\":\"Bad\",\"version\":\"1\","
+        "\"content_scripts\":[{\"matches\":[\"<all_urls>\"],\"js\":[\"a.js\"],\"world\":\"ISOLATE\"}]}");
+    Extension *bad = NULL;
+    GError *bad_error = NULL;
+    EXPECT(!extension_manifest_parse(bad_dir, &bad, &bad_error), "invalid world rejected");
+    EXPECT(bad == NULL && bad_error != NULL, "invalid world sets error");
+    if (bad_error) g_error_free(bad_error);
+    g_free(bad_dir);
+
+    g_free(dir);
+}
+
+int main(int argc, char **argv) {
+    // Test helper: print the assembled content-script source (or shim) for an
+    // extension folder, so the Node VM test can execute the real generated JS.
+    if (argc >= 2 && strcmp(argv[1], "--emit-source") == 0 && argc >= 4) {
+        Extension *ext = NULL;
+        GError *error = NULL;
+        if (!extension_manifest_parse(argv[2], &ext, &error)) {
+            fprintf(stderr, "parse failed: %s\n", error ? error->message : "?");
+            if (error) g_error_free(error);
+            return 1;
+        }
+        guint index = (guint)g_ascii_strtoull(argv[3], NULL, 10);
+        char *source = NULL;
+        if (index < ext->content_scripts->len) {
+            ExtContentScript *cs = g_ptr_array_index(ext->content_scripts, index);
+            source = extension_content_script_source(ext, cs, &error);
+        }
+        extension_free(ext);
+        if (source == NULL) {
+            fprintf(stderr, "no source: %s\n", error ? error->message : "?");
+            if (error) g_error_free(error);
+            return 1;
+        }
+        fputs(source, stdout);
+        g_free(source);
+        return 0;
+    }
     char *root = g_dir_make_tmp("search-extensions-XXXXXX", NULL);
     if (root == NULL) {
         fprintf(stderr, "cannot create temp dir\n");
         return 1;
     }
     test_manifest_and_store(root);
+    test_localization_world_and_wrapper(root);
     test_ids_and_storage(root);
     test_crx(root);
     test_native_messaging(root);

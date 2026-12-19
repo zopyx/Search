@@ -283,6 +283,7 @@ test: $(BUILD)/test_address $(BUILD)/test_omnibox $(BUILD)/test_history $(BUILD)
 	python3 tests/test_i18n_coverage.py
 	node tests/test_pip_js.js
 	node tests/test_media_js.js
+	node tests/test_extensions_js.js
 	$(BUILD)/test_pip
 	$(BUILD)/test_extensions
 	$(BUILD)/test_http_auth

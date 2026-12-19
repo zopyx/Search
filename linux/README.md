@@ -866,28 +866,43 @@ loader instead and says so in Settings › Extensions.
 - **Manifest parsing** (`manifest.json`, MV2/MV3): name, short_name, version,
   description, permissions, host_permissions (MV2 host patterns in
   `permissions` are split out), `content_scripts` (matches, js, css, run_at,
-  all_frames), `action`/`browser_action` default_popup/title, `options_page`
-  and `options_ui.page`, `background.service_worker` / `scripts` (parsed and
-  listed as unsupported). Unsafe paths (`..`, absolute paths, backslashes) and
-  invalid match patterns are rejected.
+  all_frames, `world`: `ISOLATED` default or `MAIN`), `action`/`browser_action`
+  default_popup/title, `options_page` and `options_ui.page`,
+  `background.service_worker` / `scripts` (parsed and listed as unsupported).
+  `__MSG_<key>__` strings in name, short_name, description and action title are
+  resolved from `_locales/<default_locale>/messages.json` (falling back to
+  `en`; `$$` becomes a literal `$`); the raw manifest is kept for
+  `chrome.runtime.getManifest()`. Unsafe paths (`..`, absolute paths,
+  backslashes) and invalid match patterns are rejected.
 - **Content scripts**: injected through `WebKitUserScript` on every tab and
   new page load, with allow lists built from Chrome match patterns
   (`<all_urls>` → `*://*/*` + `file:///*`); `document_start`/`document_end`
   map to WebKit's start/end, `document_idle` approximates end; `all_frames`
-  maps to all frames. CSS files are inserted as a `<style data-search-ext>`
-  element by the same injected script (WebKit's user-style sheets are cleared
-  by the hide-rule path on each navigation). Extension IDs follow Chrome's
-  unpacked rule (SHA-256 of the canonical folder path, first 16 bytes, a–p);
-  CRX installs use the key-derived crx_id.
+  maps to all frames. Each isolated-world content script is wrapped as
+  `(function(chrome){…}).call(window, <per-extension shim>)`, so several
+  extensions on one page (7TV, BetterTTV, Purple, Previews) each see their own
+  `chrome.runtime.id`, `getURL` base and storage; the shim stays local and
+  does not replace the page's `window.chrome`. `world: "MAIN"` scripts run
+  unwrapped in the page world without a shim. CSS files are inserted as a
+  `<style data-search-ext>` element by the same injected script (WebKit's
+  user-style sheets are cleared by the hide-rule path on each navigation).
+  Extension IDs follow Chrome's unpacked rule (SHA-256 of the canonical folder
+  path, first 16 bytes, a–p); CRX installs use the key-derived crx_id.
 - **`chrome.*` shim** (built in `extensions.c`, injected before content scripts
   and into popup/options pages): `chrome.runtime.id/name/getManifest/getURL`,
-  `storage.local.get/set/remove/clear` (persistent per extension, promise or
-  callback), `tabs.query({active, url})` (this window's tabs, URL pattern
-  supported), `sendNativeMessage(host, message, callback)` and a minimal
+  `getManifest()` returns the extension's real parsed manifest with the
+  localized name, `storage.local.get/set/remove/clear` (persistent per
+  extension, promise or callback), a no-op `storage.onChanged`, `tabs.query`
+  ({active, url}; this window's tabs, URL pattern supported),
+  `sendNativeMessage(host, message, callback)` and a minimal
   `runtime.sendMessage` local event (no cross-context messaging).
   `storage.get` accepts null (all), a string, an array, or a defaults object.
   Requests go over the `searchext` WebKit script message handler; the native
-  side replies by evaluating `window.__searchExtReply`.
+  side replies by evaluating the shared `window.__searchExtReply` dispatcher.
+  Pending requests live in one `window.__searchExtRegistry` table keyed by
+  `<extension-id>:<seq>`, so replies from the host cannot resolve another
+  extension's request; extension pages (`extensions_open_page`) still get the
+  shim as `window.chrome`.
 - **Popup/Options**: `action.default_popup` / `options_page` open in a
   420×520 window loading the extension file (`file://`, with file access from
   files enabled so relative scripts load) with the shim injected; the
@@ -927,10 +942,19 @@ loader instead and says so in Settings › Extensions.
   panel under View › Side Panel is a separate feature and does run extension
   content scripts in its page.)
   Unknown methods return a clear "not supported by this loader" rejection.
-- Content scripts run in the page's JavaScript world (not isolated worlds), so
-  page scripts can see/overwrite the shim and DOM globals; the shim is not a
-  security boundary, and permissions shown in the prompt are informational
-  beyond match-pattern injection (no per-API permission enforcement).
+- Content scripts still run in the page's JavaScript world (WebKitGTK has no
+  public per-extension isolated worlds): each script is wrapped with its own
+  local `chrome` object so extensions cannot read each other's id/storage, but
+  page scripts can still see DOM globals and the shim is not a security
+  boundary; permissions shown in the prompt are informational beyond
+  match-pattern injection (no per-API permission enforcement).
+- No `chrome-extension://` origin means `chrome.runtime.getURL()` yields a
+  `file://` URL that the web process refuses to load from https pages (logged
+  as "Not allowed to load local resource" / cross-origin fetch failures), so
+  web-accessible resources (7TV `site.js`/styles/emoji, BTTV's own bundle
+  detection, Purple assets) cannot be fetched; `world: "MAIN"` bundles still
+  run inline. Background service workers and declarativeNetRequest rules are
+  not executed either.
 - Content scripts are attached at injection time and apply on the next
   navigation/reload (reload open tabs after loading/enabling an extension).
   There is no dynamic `chrome.scripting` injection. CSS/JS content scripts
@@ -1854,6 +1878,56 @@ fails before it can receive video.
 - **The macOS report itself.** It concerns Search 1.0.23 on macOS (WKWebView,
   App Nap kept out of calls since 1.0.24, video decode/energy compared with
   Brave); without a working WebRTC call page it cannot be reproduced here.
+
+## Chrome extensions on Twitch (issue #27)
+
+Checked on the Linux port for the macOS report (upstream driceroland/Search#2620,
+Search 1.0.29, macOS 27.3 on M2): with 7TV, BetterTTV, Purple Ads Blocker and
+Previews installed, Twitch pages slow down and the tab/browser crashes.
+
+- **No crash or port-specific slowdown reproduced.** Real Chrome Web Store CRX3
+  packages were installed through the port's own CRX pipeline (7TV 3.1.27,
+  BetterTTV 7.7.36, Purple Ads Blocker 2.10.0, Previews 20.0; their keys match
+  the crx ids) and the real app was run under Xvfb on live Twitch channels
+  (`/lpmassive`, channel switching lpmassive → xqc → kaicenat, 45 s runs): the
+  app and `WebKitWebProcess` stayed alive, RSS was 1.8–2.2 GB both with all
+  four extensions and without extensions (engine page retention on Twitch, not
+  extension-specific); after the fixes below re-runs (35 s and 28 s on
+  `/lpmassive`) stayed alive at ~1.0–1.6 GB WebProcess RSS.
+- **Multi-extension breakage fixed (port-side root causes).** All content
+  scripts ran in the page world and shared the *first* extension's global
+  `chrome` shim (Purple, `document_start`), so on Twitch 7TV resolved
+  `chrome.runtime.getURL('site.js')` into Purple's folder
+  (`…/purple/site.js`), BetterTTV read Purple's `chrome.runtime.id`
+  (`moz-extension://lkgcfo…`), Purple threw `TypeError: undefined is not an
+  object (evaluating 'storageArea().onChanged.addListener')`, and the
+  Extensions page showed raw `__MSG_…__` names for BetterTTV/Previews.
+  Now: each isolated-world content script is a per-extension wrapper with its
+  own local `chrome` object (the shim is not installed as `window.chrome`
+  globally, so page/MAIN scripts see no leaked id); `runtime.getManifest()`
+  returns the real manifest with its localized name; `storage.onChanged` is a
+  no-op stub; `__MSG_*` names/descriptions/action titles are resolved from
+  `_locales`; `world: "MAIN"` (BetterTTV, Purple) runs unwrapped in the page
+  world; host replies for several extensions route through one
+  `window.__searchExtRegistry` keyed by `<extension-id>:<seq>` so they cannot
+  resolve the wrong extension's pending request.
+- **Remaining platform limit.** The lightweight loader has no
+  `chrome-extension://` origin (WebKitGTK 2.54.5 is built without
+  `ENABLE_WK_WEB_EXTENSIONS`; see "Extensions"), so `chrome.runtime.getURL()`
+  produces `file://` URLs which the web process blocks on https pages
+  ("Not allowed to load local resource: …/7tv/site.js",
+  ".../7tv/assets/…", fetch failures). Features that depend on web-accessible
+  resources, background service workers or declarativeNetRequest rules
+  therefore do not fully work, and BTTV's own bundle detection logs failed
+  fetches for its known store ids; these are graceful in the loader, not
+  crashes. Twitch's remaining console errors in the run are its own
+  unauthenticated GraphQL/permission-policy messages.
+- **Tests.** `tests/test_extensions.c` covers localized manifests, `world`
+  parsing/rejection and wrapper/MAIN emission; `tests/test_extensions_js.js`
+  (run by `make test`) executes the real generated sources in a Node VM with
+  two extensions on one page and asserts per-extension `id`/`getURL`/
+  `getManifest`, `storage.onChanged`, unwrapped MAIN scripts, no page
+  `window.chrome` pollution, and non-colliding namespaced reply routing.
 
 ## Still to port
 
