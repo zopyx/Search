@@ -233,6 +233,11 @@ fi
 
 grep -q '^encrypt-at-rest=true$' "$CFG/settings.ini" || fail "encrypt-at-rest not saved"
 KEYRING_KEY="$(printf "" | secret-tool lookup purpose at-rest-key 2>/dev/null || true)"
+if [ -z "$KEYRING_KEY" ] && grep -aqs 'at-rest encryption key' "$HOME"/.local/share/keyrings/*.keyring 2>/dev/null; then
+  # secret-tool (libsecret-tools) may not be installed; the keyring file itself
+  # still records the stored item.
+  KEYRING_KEY="stored"
+fi
 if [ -n "$KEYRING_KEY" ]; then
   [ ! -e "$CFG/atrest.key" ] || fail "key file written even though the keyring stored the key"
 else
