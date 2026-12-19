@@ -1992,6 +1992,45 @@ while Chrome and Firefox allow them.
   no cookie kept; preflight logged), and switched on through the real site
   card UI with Ctrl+L → ⓘ (Tab+Space) → click → reload.
 
+## Take Take Take / WebGPU (issue #29)
+
+Checked on the Linux port (GTK 4 + WebKitGTK 2.54.5) for the macOS
+compatibility report (upstream driceroland/Search#2622, Search 1.0.29 on
+macOS 15 / Safari 18.6): the chessboard of taketaketake.com needs WebGPU, and
+a browser without it shows "GPU-Schachbrett nicht verfügbar — Aktiviere die
+Hardwarebeschleunigung oder probiere einen Browser aus, der WebGPU
+unterstützt."
+
+- **Reproduced in the real app.** The real app under Xvfb opens
+  `https://taketaketake.com/daily-puzzles/177`; the board area shows the
+  site's fallback "GPU-Schachbrett nicht verfügbar" instead of the puzzle.
+  The site loads `WebGpuGate-DA_ncFFO.js` for the board (probe
+  `navigator.gpu.requestAdapter({featureLevel:'compatibility'})`; its
+  diagnostics report contains `failure: "api-unavailable"`, `reason:
+  "navigator.gpu is unavailable"` — the same JSON as in the issue) and
+  `gpuRoot-CQn8x9gM.js` (TypeGPU 0.12.12); its own text: "This browser does
+  not support the graphics technology (WebGPU) we use to render the board."
+- **No WebGPU in WebKitGTK (platform limitation).** `navigator.gpu` is
+  `undefined` in both engines the port builds against: the local 2.54.5 and
+  the prebuilt 2.52.6 in `.sysroot` (probe page under Xvfb, same result).
+  Enabling WebKit's `WebGPU` feature through the WebKitSettings feature API
+  (status: unstable, default off) only makes `navigator.gpu` `null` and
+  `window.GPU` present — no adapter is created. In WebKit 2.54.5 WebGPU is
+  Cocoa-only: `Source/WTF/wtf/PlatformEnable.h` defaults `ENABLE_WEBGPU` to
+  `PLATFORM(COCOA)` and `Source/WebGPU/WebGPU/CMakeLists.txt` builds the
+  WebGPU target with Objective-C++ against Metal, CoreFoundation, CoreVideo,
+  QuartzCore, Foundation and IOSurface. `OptionsGTK.cmake` does not turn it
+  on and the CMake default in `Source/cmake/WebKitFeatures.cmake` is `OFF`
+  (`ENABLE_WEBGPU:BOOL=OFF` in the local `WebKitBuild/GTK/CMakeCache.txt`);
+  the port's "WebKit from source" build cannot enable it either. The macOS
+  report has the same cause: WebKit enables WebGPU by default only on
+  macOS 26+/iOS/visionOS (`ENABLE_WEBGPU_BY_DEFAULT`), not in Safari 18.
+- **What works here.** The rest of the site loads normally (landing page,
+  puzzle text, cookie banner); only the WebGPU chessboard is affected. The
+  port cannot fix this in `main.c`; the board needs a browser with a WebGPU
+  implementation (Chrome/Chromium/Edge with Vulkan on Linux) or the native
+  Take Take Take apps.
+
 ## Still to port
 
 - Passkeys (WebAuthn): blocked on WebKitGTK — the 2.54.5 GTK build has
@@ -2005,6 +2044,11 @@ while Chrome and Firefox allow them.
   undefined in both the local 2.54.5 build and the Ubuntu package; see
   "In-browser video calls (issue #25)". The port-side call-page DOM scan cost
   is fixed in `data/pip.js`.
+- Take Take Take chessboard (WebGPU, issue #29): the site renders its board
+  with WebGPU (TypeGPU); WebKitGTK 2.54.5/2.52.6 have `navigator.gpu ===
+  undefined` because WebGPU in WebKit is Cocoa-only (`ENABLE_WEBGPU`
+  `PLATFORM(COCOA)`), so the page shows "GPU-Schachbrett nicht verfügbar";
+  see "Take Take Take / WebGPU (issue #29)".
 - Reach Servers on This Computer (issue #28) covers `fetch`, `XMLHttpRequest`
   and `EventSource` from the site's own https page; WebSockets, web workers
   and CSP `connect-src` limits on local addresses are not covered, matching
@@ -2091,7 +2135,10 @@ The built library is linked with video and audio (GStreamer) enabled; its
 helper processes come from `WebKit-deps/install/libexec/webkitgtk-6.0`, so
 no bubblewrap overlay is needed (`./search` sets `LD_LIBRARY_PATH`). The
 build leaves WebKit's default `ENABLE_WEB_RTC=OFF`, so `RTCPeerConnection` is
-not available; see "In-browser video calls (issue #25)".
+not available; see "In-browser video calls (issue #25)". It also has no
+WebGPU: WebKit's WebGPU target is Cocoa-only (Metal), so WebGPU-only pages
+such as take take take's chessboard stay unavailable; see "Take Take Take /
+WebGPU (issue #29)".
 
 ## CI and releases
 
