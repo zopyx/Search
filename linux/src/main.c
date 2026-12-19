@@ -314,6 +314,10 @@ struct App {
     char *profile_id;
     guint script_window_no; // scripting API window id (1, 2, ...)
     gboolean owns_session; // oldest window of its profile writes session.ini
+    guint window_index;    // position among this profile's windows, oldest = 0
+    gboolean geometry_position_pending; // saved X11 x/y still to apply on map
+    int geometry_x;
+    int geometry_y;
     Profiles *profiles;
     GtkWidget *profile_button;
     GtkWidget *window;
@@ -10709,6 +10713,73 @@ static gpointer secure_window_token(GtkWidget *win) {
     return surface; // non-X11: opaque, never dereferenced
 }
 
+// Window geometry on X11: GTK 4 has no get/set window position API, so the
+// toplevel X window is queried and moved through libX11 (loaded lazily like
+// the secure-input grab above). Wayland has no position protocol; callers
+// treat a FALSE result as "size only".
+typedef struct {
+    int (*translate)(void *display, unsigned long src, unsigned long dst, int src_x, int src_y,
+                     int *dest_x, int *dest_y, unsigned long *child);
+    int (*move)(void *display, unsigned long window, int x, int y);
+    int (*flush)(void *display);
+    unsigned long (*root)(void *display);
+} GeometryX11Api;
+
+static GeometryX11Api *geometry_x11_api(void) {
+    static gboolean tried = FALSE;
+    static gboolean ready = FALSE;
+    static GeometryX11Api api;
+    if (!tried) {
+        tried = TRUE;
+        GModule *lib = g_module_open("libX11.so.6", G_MODULE_BIND_LAZY);
+        if (lib != NULL) {
+            ready = g_module_symbol(lib, "XTranslateCoordinates", (gpointer *)&api.translate) &&
+                    g_module_symbol(lib, "XMoveWindow", (gpointer *)&api.move) &&
+                    g_module_symbol(lib, "XFlush", (gpointer *)&api.flush) &&
+                    g_module_symbol(lib, "XDefaultRootWindow", (gpointer *)&api.root);
+        }
+    }
+    return ready ? &api : NULL;
+}
+
+static gboolean geometry_x11_target(GtkWidget *win, void **display, unsigned long *xid) {
+    if (win == NULL || !GTK_IS_NATIVE(win)) return FALSE;
+    void *dpy = secure_x11_get_display(win);
+    if (dpy == NULL) return FALSE;
+    gpointer token = secure_window_token(win);
+    unsigned long id = token != NULL ? (unsigned long)GPOINTER_TO_UINT(token) : 0;
+    if (id == 0) return FALSE;
+    if (display != NULL) *display = dpy;
+    if (xid != NULL) *xid = id;
+    return TRUE;
+}
+
+static gboolean x11_window_position(GtkWidget *win, int *x, int *y) {
+    GeometryX11Api *api = geometry_x11_api();
+    if (api == NULL) return FALSE;
+    void *dpy = NULL;
+    unsigned long xid = 0;
+    if (!geometry_x11_target(win, &dpy, &xid)) return FALSE;
+    unsigned long root = api->root(dpy);
+    if (root == 0) return FALSE;
+    int dest_x = 0, dest_y = 0;
+    unsigned long child = 0;
+    if (!api->translate(dpy, xid, root, 0, 0, &dest_x, &dest_y, &child)) return FALSE;
+    if (x != NULL) *x = dest_x;
+    if (y != NULL) *y = dest_y;
+    return TRUE;
+}
+
+static void x11_window_move(GtkWidget *win, int x, int y) {
+    GeometryX11Api *api = geometry_x11_api();
+    if (api == NULL) return;
+    void *dpy = NULL;
+    unsigned long xid = 0;
+    if (!geometry_x11_target(win, &dpy, &xid)) return;
+    api->move(dpy, xid, x, y);
+    api->flush(dpy);
+}
+
 static void secure_x11_unload(SecureX11 *x) {
     if (x == NULL) return;
     if (x->lib != NULL) {
@@ -18942,6 +19013,60 @@ static void open_settings(App *app) {
 
 // ── session: save and restore ───────────────────────────────────────────────
 
+static char *read_session_text(App *app) {
+    char *path = app_config_path(app, "session.ini");
+    char *text = NULL;
+    Shared *sh = app_shared(app);
+    Runtime *rt = app_runtime(app);
+    gboolean decrypt = app->settings->encrypt_at_rest && sh != NULL && rt != NULL &&
+                       shared_atrest_key_ensure(rt, sh, app->profile_id);
+    GError *read_error = NULL;
+    gboolean have = atrest_read_text(path, decrypt ? sh->atrest_key : NULL, decrypt, &text, NULL, &read_error);
+    if (!have && read_error != NULL) {
+        if (!g_error_matches(read_error, G_FILE_ERROR, G_FILE_ERROR_NOENT) &&
+            !g_error_matches(read_error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
+            g_warning("search: could not read session: %s", read_error->message);
+        g_error_free(read_error);
+    }
+    g_free(path);
+    if (!have) return NULL;
+    return text;
+}
+
+static void collect_window_geometries(App *app, Session *session) {
+    Runtime *rt = app_runtime(app);
+    if (rt == NULL) return;
+    guint count = 0;
+    for (guint i = 0; i < rt->apps->len; i++) {
+        App *other = g_ptr_array_index(rt->apps, i);
+        if (strcmp(other->profile_id, app->profile_id) == 0) count++;
+    }
+    for (guint slot = 0; slot < count; slot++) {
+        App *target = NULL;
+        for (guint i = 0; i < rt->apps->len; i++) {
+            App *other = g_ptr_array_index(rt->apps, i);
+            if (strcmp(other->profile_id, app->profile_id) == 0 && other->window_index == slot) {
+                target = other;
+                break;
+            }
+        }
+        if (target == NULL) continue;
+        int x = 0, y = 0, width = 0, height = 0;
+        gboolean has_position = FALSE;
+        if (target->window != NULL) {
+            width = gtk_widget_get_width(GTK_WIDGET(target->window));
+            height = gtk_widget_get_height(GTK_WIDGET(target->window));
+            if (width <= 0 || height <= 0) {
+                gtk_window_get_default_size(GTK_WINDOW(target->window), &width, &height);
+            }
+            has_position = x11_window_position(target->window, &x, &y);
+        }
+        if (width <= 0) width = 1200;
+        if (height <= 0) height = 800;
+        session_window_add(session, x, y, width, height, has_position);
+    }
+}
+
 static void collect_session(App *app, Session *session) {
     for (guint i = 0; i < app->spaces->len; i++) {
         Space *space = g_ptr_array_index(app->spaces, i);
@@ -19017,6 +19142,7 @@ static void collect_session(App *app, Session *session) {
         ClosedTab *c = g_ptr_array_index(app->closed, i);
         session_closed_push(session, c->url, c->title);
     }
+    collect_window_geometries(app, session);
 }
 
 static void save_session_now(App *app) {
@@ -19057,22 +19183,8 @@ static void schedule_save(App *app) {
 }
 
 static gboolean restore_session(App *app) {
-    char *path = app_config_path(app, "session.ini");
-    char *text = NULL;
-    Shared *sh = app_shared(app);
-    Runtime *rt = app_runtime(app);
-    gboolean decrypt = app->settings->encrypt_at_rest && sh != NULL && rt != NULL &&
-                       shared_atrest_key_ensure(rt, sh, app->profile_id);
-    GError *read_error = NULL;
-    gboolean have = atrest_read_text(path, decrypt ? sh->atrest_key : NULL, decrypt, &text, NULL, &read_error);
-    if (!have && read_error != NULL) {
-        if (!g_error_matches(read_error, G_FILE_ERROR, G_FILE_ERROR_NOENT) &&
-            !g_error_matches(read_error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
-            g_warning("search: could not read session: %s", read_error->message);
-        g_error_free(read_error);
-    }
-    g_free(path);
-    if (!have) return FALSE;
+    char *text = read_session_text(app);
+    if (text == NULL) return FALSE;
     Session *session = session_from_text(text);
     g_free(text);
     if (session->spaces->len == 0) {
@@ -27838,6 +27950,27 @@ static App *app_first_for_profile(Runtime *rt, const char *profile_id) {
     return NULL;
 }
 
+static guint next_profile_window_index(Runtime *rt, const char *profile_id) {
+    guint count = 0;
+    if (rt == NULL || rt->apps == NULL) return 0;
+    for (guint i = 0; i < rt->apps->len; i++) {
+        App *a = g_ptr_array_index(rt->apps, i);
+        if (strcmp(a->profile_id, profile_id) == 0) count++;
+    }
+    return count;
+}
+
+// Window geometry is ordered oldest-first inside a profile's session.ini;
+// when one window closes the remaining windows keep that order compacted.
+static void compact_profile_window_indices(Runtime *rt, const char *profile_id) {
+    if (rt == NULL || rt->apps == NULL) return;
+    guint next = 0;
+    for (guint i = 0; i < rt->apps->len; i++) {
+        App *a = g_ptr_array_index(rt->apps, i);
+        if (strcmp(a->profile_id, profile_id) == 0) a->window_index = next++;
+    }
+}
+
 static gboolean on_window_close(GtkWindow *window, gpointer data) {
     (void)window;
     App *app = data;
@@ -27846,7 +27979,8 @@ static gboolean on_window_close(GtkWindow *window, gpointer data) {
     if (app->ai_chat != NULL) close_ai_panel(app);
     secure_input_window_free(app);
     Runtime *rt = app_runtime(app);
-    if (app->owns_session) save_session_now(app);
+    gboolean was_owner = app->owns_session;
+    if (was_owner) save_session_now(app);
     update_schedule_cancel(app);
     if (app->update_client != NULL) update_client_cancel(app->update_client);
     if (app->save_source) {
@@ -27861,9 +27995,18 @@ static gboolean on_window_close(GtkWindow *window, gpointer data) {
                 break;
             }
         }
-        if (app->owns_session) {
+        compact_profile_window_indices(rt, app->profile_id);
+        if (was_owner) {
             App *next = app_first_for_profile(rt, app->profile_id);
-            if (next != NULL) next->owns_session = TRUE;
+            if (next != NULL) {
+                next->owns_session = TRUE;
+                if (next->window != NULL) save_session_now(next);
+            }
+        } else {
+            // An extra window's geometry leaves the profile's window list;
+            // let the owning window rewrite session.ini with the rest.
+            App *owner = app_first_for_profile(rt, app->profile_id);
+            if (owner != NULL && owner->owns_session && owner->window != NULL) save_session_now(owner);
         }
     }
     if (g_front_app == app) {
@@ -28970,6 +29113,103 @@ static char *load_script(const char *resource) {
     return text;
 }
 
+static Session *saved_session(App *app) {
+    char *text = read_session_text(app);
+    if (text == NULL) return NULL;
+    Session *session = session_from_text(text);
+    g_free(text);
+    return session;
+}
+
+static gboolean monitor_area_for_window(const SessionWindow *window, int *area_x, int *area_y,
+                                        int *area_width, int *area_height) {
+    GdkDisplay *display = gdk_display_get_default();
+    if (display == NULL) return FALSE;
+    GListModel *monitors = gdk_display_get_monitors(display);
+    if (monitors == NULL) return FALSE;
+    guint n = g_list_model_get_n_items(monitors);
+    if (n == 0) return FALSE;
+    gboolean have_best = FALSE;
+    GdkRectangle best = { 0, 0, 0, 0 };
+    gint64 cx = (gint64)window->x + (gint64)window->width / 2;
+    gint64 cy = (gint64)window->y + (gint64)window->height / 2;
+    for (guint i = 0; i < n; i++) {
+        GdkMonitor *monitor = g_list_model_get_item(monitors, i);
+        if (monitor == NULL) continue;
+        GdkRectangle geometry = { 0, 0, 0, 0 };
+        gdk_monitor_get_geometry(monitor, &geometry);
+        g_object_unref(monitor);
+        if (geometry.width <= 0 || geometry.height <= 0) continue;
+        if (!have_best) {
+            best = geometry;
+            have_best = TRUE;
+        }
+        if (window->has_position && cx >= geometry.x && cx < (gint64)geometry.x + geometry.width &&
+            cy >= geometry.y && cy < (gint64)geometry.y + geometry.height) {
+            best = geometry;
+            break;
+        }
+        if (!window->has_position) break; // primary/first monitor
+    }
+    if (!have_best) return FALSE;
+    if (area_x != NULL) *area_x = best.x;
+    if (area_y != NULL) *area_y = best.y;
+    if (area_width != NULL) *area_width = best.width;
+    if (area_height != NULL) *area_height = best.height;
+    return TRUE;
+}
+
+// Restores the geometry stored for this window's slot in its profile's
+// session.ini. Sizes are always restored; X11 positions are applied on map.
+static void apply_window_geometry(App *app) {
+    SessionWindow window = { 0, 0, 1200, 800, FALSE };
+    Session *saved = saved_session(app);
+    if (saved != NULL) {
+        if (app->window_index < saved->windows->len) {
+            SessionWindow *stored = g_ptr_array_index(saved->windows, app->window_index);
+            window = *stored;
+        }
+        session_free(saved);
+    }
+    int area_x = 0, area_y = 0, area_width = 0, area_height = 0;
+    if (monitor_area_for_window(&window, &area_x, &area_y, &area_width, &area_height)) {
+        session_window_fit(&window, area_x, area_y, area_width, area_height);
+    } else {
+        session_window_fit(&window, 0, 0, 0, 0);
+    }
+    gtk_window_set_default_size(GTK_WINDOW(app->window), window.width, window.height);
+    if (window.has_position) {
+        app->geometry_position_pending = TRUE;
+        app->geometry_x = window.x;
+        app->geometry_y = window.y;
+    }
+}
+
+static guint saved_window_count(App *app) {
+    Session *saved = saved_session(app);
+    if (saved == NULL) return 0;
+    guint count = saved->windows->len;
+    session_free(saved);
+    return count;
+}
+
+// The owning window restores the session; the profile's other saved windows
+// reopen with their own geometry and a fresh tab stack.
+static void restore_profile_windows(App *first) {
+    if (first == NULL || first->settings == NULL || !first->settings->restore_session) return;
+    guint windows = saved_window_count(first);
+    for (guint i = 1; i < windows; i++) {
+        if (app_new_window(first->gapp, first->profile_id, FALSE) == NULL) break;
+    }
+}
+
+static void on_window_map_geometry(GObject *window, gpointer data) {
+    App *app = data;
+    if (!app->geometry_position_pending) return;
+    app->geometry_position_pending = FALSE;
+    x11_window_move(GTK_WIDGET(window), app->geometry_x, app->geometry_y);
+}
+
 static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolean restore) {
     Runtime *rt = runtime_of(gapp);
     if (rt == NULL) return NULL;
@@ -28981,6 +29221,7 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     app->script_window_no = ++rt->next_window_no;
     app->profile_id = g_strdup(pid);
     app->owns_session = app_first_for_profile(rt, pid) == NULL;
+    app->window_index = next_profile_window_index(rt, pid);
     app->spaces = g_ptr_array_new();
     app->pins = g_ptr_array_new();
     app->closed = g_ptr_array_new();
@@ -29103,7 +29344,8 @@ static void on_activate(GtkApplication *gapp, gpointer data) {
     const char *wanted = g_getenv("SEARCH_PROFILE");
     if (wanted == NULL || profiles_find(rt->profiles, wanted) == NULL) wanted = rt->profiles->active;
     if (wanted == NULL || profiles_find(rt->profiles, wanted) == NULL) wanted = PROFILE_DEFAULT_ID;
-    app_new_window(gapp, wanted, TRUE);
+    App *first = app_new_window(gapp, wanted, TRUE);
+    restore_profile_windows(first);
 }
 
 // Every invocation reaches the primary process here: a second `search URL`
@@ -29115,6 +29357,7 @@ static gint on_command_line(GApplication *application, GApplicationCommandLine *
     GtkApplication *gapp = GTK_APPLICATION(application);
     Runtime *rt = runtime_of(gapp);
     if (rt == NULL) rt = runtime_create(gapp);
+    gboolean first_launch = rt->apps->len == 0;
     int argc = 0;
     char **argv = g_application_command_line_get_arguments(cmdline, &argc);
     GPtrArray *urls = g_ptr_array_new();
@@ -29141,11 +29384,13 @@ static gint on_command_line(GApplication *application, GApplicationCommandLine *
         } else {
             char **saved = startup_urls;
             startup_urls = (char **)urls->pdata;
-            app_new_window(gapp, wanted, TRUE);
+            App *created = app_new_window(gapp, wanted, TRUE);
+            if (first_launch) restore_profile_windows(created);
             startup_urls = saved;
         }
     } else {
-        app_new_window(gapp, wanted, TRUE);
+        App *created = app_new_window(gapp, wanted, TRUE);
+        if (first_launch) restore_profile_windows(created);
     }
     g_ptr_array_free(urls, TRUE);
     g_strfreev(argv);
@@ -29158,10 +29403,11 @@ static void app_build_window(App *app, gboolean restore) {
 
     app->window = gtk_application_window_new(gapp);
     gtk_window_set_title(GTK_WINDOW(app->window), "Search");
-    gtk_window_set_default_size(GTK_WINDOW(app->window), 1200, 800);
+    apply_window_geometry(app);
     g_signal_connect(app->window, "close-request", G_CALLBACK(on_window_close), app);
     g_signal_connect(app->window, "notify::is-active", G_CALLBACK(on_window_focus), app);
     g_signal_connect(app->window, "map", G_CALLBACK(on_window_secure_state), app);
+    g_signal_connect(app->window, "map", G_CALLBACK(on_window_map_geometry), app);
     g_signal_connect(app->window, "unmap", G_CALLBACK(on_window_secure_state), app);
 
     if (rt == NULL || !rt->css_loaded) {
@@ -30004,6 +30250,14 @@ static void on_app_shutdown(GApplication *application, gpointer data) {
     (void)data;
     Runtime *rt = g_object_get_data(G_OBJECT(application), "search-runtime");
     if (rt == NULL) return;
+    // Quit via Ctrl+Q skips the per-window close-request path in some
+    // desktops; persist the live geometry of each profile's owning window.
+    if (rt->apps != NULL) {
+        for (guint i = 0; i < rt->apps->len; i++) {
+            App *app = g_ptr_array_index(rt->apps, i);
+            if (app->owns_session && app->window != NULL) save_session_now(app);
+        }
+    }
     if (rt->scripting != NULL) {
         scripting_stop(rt->scripting);
         rt->scripting = NULL;

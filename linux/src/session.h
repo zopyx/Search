@@ -46,10 +46,21 @@ typedef struct {
     int active;
 } SessionSpace;
 
+// Size and (where the display server allows it) position of one browser
+// window. One entry per window of the profile, oldest first.
 typedef struct {
-    GPtrArray *spaces; // SessionSpace*
-    GPtrArray *pins;   // SessionPage*
-    GPtrArray *closed; // SessionPage*, most recently closed last
+    int x;
+    int y;
+    int width;
+    int height;
+    gboolean has_position; // x/y are meaningful only on an X11 surface
+} SessionWindow;
+
+typedef struct {
+    GPtrArray *spaces;  // SessionSpace*
+    GPtrArray *pins;    // SessionPage*
+    GPtrArray *closed;  // SessionPage*, most recently closed last
+    GPtrArray *windows; // SessionWindow*
     int active_space;
 } Session;
 
@@ -83,6 +94,14 @@ void session_pin_remove(Session *session, const char *url);
 void session_pin_set_keep_awake(Session *session, const char *url, gboolean keep_awake);
 void session_pin_set_folder(Session *session, const char *url, const char *folder);
 void session_closed_push(Session *session, const char *url, const char *title);
+// Remembers the geometry of one window of this profile (oldest window first).
+guint session_window_add(Session *session, int x, int y, int width, int height, gboolean has_position);
+// Clamps a window's size and position to a display area. Missing or
+// non-positive sizes fall back to 1200x800; windows smaller than 400x300 grow
+// to that minimum; a window larger than the area shrinks to it; and a saved
+// position is moved back inside the area. A non-positive area skips the
+// area-dependent checks (used when no monitor geometry is available).
+void session_window_fit(SessionWindow *window, int area_x, int area_y, int area_width, int area_height);
 
 char *session_to_text(Session *session);
 Session *session_from_text(const char *text);
