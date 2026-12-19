@@ -67,20 +67,20 @@ static const char *skip_bullets_and_counters(const char *text) {
         if (c == '(' || c == '[') {
             gunichar close = c == '(' ? ')' : ']';
             const char *q = next;
-            gboolean digits = FALSE;
+            gboolean any = FALSE;
             gboolean valid = TRUE;
             while (*q != '\0') {
                 gunichar d = g_utf8_get_char(q);
                 if (d == close) break;
-                if (g_unichar_isdigit(d)) {
-                    digits = TRUE;
-                } else if (d != ',' && d != '.' && d != '+' && !g_unichar_isspace(d)) {
+                if (g_unichar_isdigit(d) || d == ',' || d == '.' || d == '+') {
+                    any = TRUE;
+                } else {
                     valid = FALSE;
                     break;
                 }
                 q = g_utf8_next_char(q);
             }
-            if (valid && digits && *q != '\0') {
+            if (valid && any && *q != '\0') {
                 p = g_utf8_next_char(q);
                 continue;
             }
@@ -181,4 +181,122 @@ char *titles_tidy(const char *title) {
     char *limited = titles_limit(clean, TITLES_DEFAULT_MAX);
     g_free(clean);
     return limited;
+}
+
+char *titles_plain(const char *title) {
+    if (title == NULL) return g_strdup("");
+    char *valid = g_utf8_make_valid(title, -1);
+    const char *rest = skip_bullets_and_counters(valid);
+    char *out = *rest == '\0' ? g_strdup(valid) : g_strdup(rest);
+    g_free(valid);
+    return out;
+}
+
+char *titles_place(const char *url) {
+    if (url == NULL || url[0] == '\0') return g_strdup("");
+    GUri *uri = g_uri_parse(url, G_URI_FLAGS_NONE, NULL);
+    if (uri == NULL) return g_strdup("");
+    const char *scheme = g_uri_get_scheme(uri);
+    const char *host = g_uri_get_host(uri);
+    char *out = NULL;
+    if (scheme != NULL && host != NULL && host[0] != '\0' &&
+        (g_ascii_strcasecmp(scheme, "http") == 0 || g_ascii_strcasecmp(scheme, "https") == 0)) {
+        const char *path = g_uri_get_path(uri);
+        if (path == NULL) path = "";
+        glong len = g_utf8_strlen(path, -1);
+        char *short_path = len > 80 ? g_utf8_substring(path, 0, 80) : g_strdup(path);
+        out = g_strconcat(host, short_path, NULL);
+        g_free(short_path);
+    }
+    g_uri_unref(uri);
+    return out != NULL ? out : g_strdup("");
+}
+
+static gboolean is_trim_char(gunichar c) {
+    if (g_unichar_isspace(c)) return TRUE;
+    switch (c) {
+    case '"': case '\'': case '*':
+    case 0x201c: case 0x201d: // “ ”
+    case 0x2018: case 0x2019: // ‘ ’
+    case 0x00ab: case 0x00bb: // « »
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+static char *trim_title_answer(const char *text) {
+    const char *start = text;
+    const char *end = text + strlen(text);
+    while (*start != '\0') {
+        gunichar c = g_utf8_get_char(start);
+        if (!is_trim_char(c)) break;
+        start = g_utf8_next_char(start);
+    }
+    while (end > start) {
+        const char *prev = g_utf8_prev_char(end);
+        if (!is_trim_char(g_utf8_get_char(prev))) break;
+        end = prev;
+    }
+    return g_strndup(start, (gsize)(end - start));
+}
+
+char *titles_clean_answer(const char *answer, const char *title) {
+    char *valid_title = g_utf8_make_valid(title != NULL ? title : "", -1);
+    if (answer == NULL) {
+        g_free(valid_title);
+        return g_strdup("");
+    }
+    char *valid = g_utf8_make_valid(answer, -1);
+
+    // First line only.
+    const char *line_end = valid;
+    while (*line_end != '\0' && *line_end != '\n' && *line_end != '\r')
+        line_end = g_utf8_next_char(line_end);
+    char *line = g_strndup(valid, (gsize)(line_end - valid));
+    g_free(valid);
+
+    const char *body = line;
+    if (g_str_has_prefix(body, "Short title:")) body += strlen("Short title:");
+
+    char *text = trim_title_answer(body);
+    g_free(line);
+
+    // No trailing full stops (ASCII or CJK).
+    for (;;) {
+        gsize len = strlen(text);
+        if (len == 0) break;
+        const char *last = g_utf8_prev_char(text + len);
+        gunichar c = g_utf8_get_char(last);
+        if (c != '.' && c != 0x3002) break; // . 。
+        *((char *)last) = '\0';
+    }
+    char *trimmed = trim_title_answer(text);
+    g_free(text);
+    text = trimmed;
+
+    glong count = g_utf8_strlen(text, -1);
+    glong max = TITLES_LONGEST;
+    if (count > max) {
+        const char *cut = g_utf8_offset_to_pointer(text, max);
+        const char *space = NULL;
+        for (const char *p = text; p < cut; p = g_utf8_next_char(p)) {
+            if (g_unichar_isspace(g_utf8_get_char(p))) space = p;
+        }
+        const char *end = space != NULL ? space : cut;
+        char *head = g_strndup(text, (gsize)(end - text));
+        char *next = g_strconcat(head, "\xe2\x80\xa6", NULL);
+        g_free(head);
+        g_free(text);
+        text = next;
+        count = g_utf8_strlen(text, -1);
+    }
+
+    glong title_count = g_utf8_strlen(valid_title, -1);
+    if (count * 4 > title_count * 3) {
+        g_free(text);
+        text = g_strdup("");
+    }
+    g_free(valid_title);
+    return text;
 }

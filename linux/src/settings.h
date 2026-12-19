@@ -173,6 +173,11 @@ void settings_free(Settings *settings);
 // Put every setting back to its default, keeping the file path.
 void settings_reset_defaults(Settings *settings);
 
+// True when either motion switch asks for less movement: Appearance › Reduce
+// motion or Accessibility › Reduced motion (the Mac's Motion.reduced covers
+// both the person's choice and the system's setting).
+gboolean settings_reduced_motion(const Settings *s);
+
 // Settings transfer: a key file with [transfer] plus [general] (and room for
 // the shortcuts sections the app adds). The same [general] layout as
 // settings.ini, so an exported file can also be used as settings.ini.
