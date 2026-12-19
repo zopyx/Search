@@ -251,9 +251,18 @@ so the frame is rebuilt in GTK.
     alpha (`rgba` backgrounds on `.root`, sidebar, top tab strip, page area
     and panel) for a glass-like look. It is only applied when the display is
     composited (Mutter, KWin, Xfwm4 with compositing, …; `gdk_display_is_composited`);
-    without a compositor the window stays opaque. GTK cannot blur what is
-    behind the window, so there is no backdrop blur, colour clearness slider
-    or grain — the page itself is not blurred. `glass`.
+    without a compositor the window stays opaque. On GTK 4.22 and newer the
+    glass panels, find bar, fill bars, link peek and tab switcher are also
+    translucent and use CSS `backdrop-filter: blur(20px)` to blur the app's own
+    page content behind them (`data/glass-blur.css`, loaded only when the GTK
+    runtime supports `backdrop-filter` so older GTK — e.g. the 4.14 in CI —
+    does not log a CSS parse error). Platform limit: GTK has no API to blur the
+    desktop or other windows behind a transparent window, and compositors only
+    blur windows that ask them to with their own extensions/hints (KWin X11
+    property, GNOME Shell extension, wlroots `ext-background-blur`); none of
+    that is portable through GTK 4, so there is no behind-window backdrop
+    blur, no colour clearness slider or grain, and glass style presets are not
+    ported. `glass`.
   * **Screenshot** (File › Take Screenshot, `Ctrl+Shift+P`): takes WebKit's
     visible-page snapshot (`webkit_web_view_get_snapshot`,
     `WEBKIT_SNAPSHOT_REGION_VISIBLE`) and writes `screenshot-YYYYMMDD-HHMMSS.png`
@@ -270,10 +279,23 @@ so the frame is rebuilt in GTK.
     `$XDG_PICTURES_DIR`, else the desktop folder; `SEARCH_SCREENSHOT_DIR`
     overrides it for tests). Files are matched by image kind and the
     multilingual screenshot names (Mac, GNOME `Screenshot from …`, KDE/xfce
-    `Screenshot_…`, `Bildschirmfoto vom …`, …), sorted newest first. A
-    folder monitor plus a once-a-second listing check while the panel is open
-    updates the list without reopening it. The Settings switch is off by
-    default because it reads a folder of yours, as on the Mac.
+    `Screenshot_…`, `Bildschirmfoto vom …`, …), sorted newest first.
+    **Desktop screenshot watcher**: both folders are watched with GLib
+    `GFileMonitor` (`G_FILE_MONITOR_WATCH_MOVES`) and a 200 ms debounce so a
+    tool that writes a hidden temporary file and renames it is seen once;
+    while the setting is on (or the Downloads panel is open) a once-a-second
+    listing poll runs as fallback — it covers hosts at the inotify instance
+    limit and re-arms the monitors when the resolved screenshot folder changes
+    (e.g. `Pictures/Screenshots` is created later). A new desktop screenshot
+    therefore updates the Downloads badge/sidebar button even when the panel
+    is closed, and updates an open panel without reopening it. Platform limits
+    vs the Mac `Screenshots.swift`: there is no `kMDItemIsScreenCapture` mark
+    (kind plus name decide), no Spotlight query, no TCC permission dialog
+    (an unreadable folder is skipped silently), existing screenshots in the
+    folder are listed rather than only captures that arrive after the switch
+    is turned on, the Mac's custom `com.apple.screencapture` location is not
+    read, and a row cannot be dragged onto a page. The Settings switch is off
+    by default because it reads a folder of yours, as on the Mac.
   * **Pointer lock**: WebKitGTK has `WebKitPointerLockPermissionRequest`.
     A page's `requestPointerLock()` from its own user gesture is allowed only
     for the active tab; background tabs are denied. No allow/deny dialog is
@@ -1628,7 +1650,7 @@ make               # ./search.bin, started by ./search
 ./tests/ui_pip_xvfb.sh         # Picture-in-Picture, MPRIS and video fullscreen UI test (display :61)
 ./tests/ui_import_export_xvfb.sh # welcome + unified Import UI test (display :58)
 ./tests/ui_polish_xvfb.sh      # optional Xvfb UI test (fullscreen, screenshot, pointer lock, settings, display :56)
-./tests/ui_downloads_xvfb.sh   # screenshots list in the Downloads panel (empty state, live folder update, open/show/remove, display :137)
+./tests/ui_downloads_xvfb.sh   # screenshots list in the Downloads panel (empty state, folder watcher while closed/open, open/show/remove, display :137)
 ./tests/ui_http_auth_xvfb.sh   # HTTP/proxy auth, keyring, captive portal, DNS retry (display :55)
 ./tests/ui_http_client_cert_xvfb.sh # persistent client cert choice/enumeration, mTLS (display :202)
 ./tests/ui_integration_xvfb.sh # optional Xvfb UI test (Settings › Integration, single instance, notification, display :53)
@@ -1920,6 +1942,7 @@ WebKit libraries to the helpers.
 | `data/hide-picker.js` | Element picker for "hide for good" |
 | `data/peek.js` | Link peek badge under the configured modifier and Peek-at-a-link clicks |
 | `data/style.css` | Colours and spacing (`Design.swift`) |
+| `data/glass-blur.css` | Glass-mode overlay translucency and CSS `backdrop-filter: blur(20px)`; loaded only on GTK 4.22+ |
 | `data/reader.js` | Reader mode extraction, sanitizer, options and live theme updates |
 | `data/stickers.js` | Ten new-tab sticker packs (canvas paths, palette, seeded scatter) and `paintCanvas` |
 | `data/outline.js` | Heading extraction and jump-to-heading for the Outline panel |
@@ -1933,7 +1956,7 @@ WebKit libraries to the helpers.
 | `search-mcp` | Stdio MCP server for AI tools (stdlib Python) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_gotoselection.c`/`test_selection_js.js` (Go to selected address rules), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path, mailto/webmail template validation, mailto parsing, compose URL encoding, xdg-email fallback, xdg-mime registration and mimeapps removal), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), `test_media_js.js` (What's playing watcher: cached media scan and state), `test_spaceproxy.c` and `ui_space_proxy_xvfb.sh` (per-space proxy parsing/routing; Work/Home/Direct routes, invalid address refused, unreachable proxy fails closed; display `:246`), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `test_screenshots.c` and `ui_downloads_xvfb.sh` (screenshots list in Downloads: naming rules, newest-first listing, open/show/remove, empty state, live desktop folder update; display `:137`), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_window_geometry_xvfb.sh` (per-window/per-profile geometry save, restore and clamp, display `:203`), `ui_http_client_cert_xvfb.sh` (persistent client certificate picker, keyring remember/enumeration, mTLS restart, display `:202`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_mailto_xvfb.sh` (mailto/webmail handler, template validation, xdg-mime registration/removal, xdg-email fallback, display `:206`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), `ui_a11y_tidy_xvfb.sh` (TidyTitles rules, own-title offers/search, private tabs untouched, display `:207`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_gotoselection.c`/`test_selection_js.js` (Go to selected address rules), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path, mailto/webmail template validation, mailto parsing, compose URL encoding, xdg-email fallback, xdg-mime registration and mimeapps removal), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), `test_media_js.js` (What's playing watcher: cached media scan and state), `test_spaceproxy.c` and `ui_space_proxy_xvfb.sh` (per-space proxy parsing/routing; Work/Home/Direct routes, invalid address refused, unreachable proxy fails closed; display `:246`), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `test_screenshots.c` and `ui_downloads_xvfb.sh` (screenshots list in Downloads: naming/desktop-folder rules, newest-first listing, open/show/remove, empty state, desktop folder watcher updating the sidebar button while the panel is closed and the open panel live; display `:137`), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_window_geometry_xvfb.sh` (per-window/per-profile geometry save, restore and clamp, display `:203`), `ui_http_client_cert_xvfb.sh` (persistent client certificate picker, keyring remember/enumeration, mTLS restart, display `:202`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_mailto_xvfb.sh` (mailto/webmail handler, template validation, xdg-mime registration/removal, xdg-email fallback, display `:206`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), `ui_a11y_tidy_xvfb.sh` (TidyTitles rules, own-title offers/search, private tabs untouched, display `:207`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
 
 ## Memory and CPU
 
@@ -2570,14 +2593,18 @@ not exist in `Sources/Search`).
   network and cosmetic rules cover the ad requests and slots). Theme
   wallpapers (the painted walls); the sticker packs are ported as the bundled
   code-drawn packs above.
-- Liquid Glass extras (backdrop blur, clearness/grain sliders and glass style
-  presets); the Linux glass option is GTK CSS alpha only and needs a
-  compositor. Screenshots from the desktop's own tool are listed in Downloads
-  with Settings › Downloads › Show screenshots in Downloads on, as on the Mac
-  `Screenshots.swift` folder watcher, but without the macOS
-  `kMDItemIsScreenCapture` mark (the folder and the multilingual names decide)
-  and without dragging a row from the list onto a page. Pointer lock has no
-  saved per-site permission rule — only the active tab is granted.
+- Liquid Glass extras (desktop/behind-window backdrop blur, clearness/grain
+  sliders and glass style presets); the Linux glass option is GTK CSS alpha
+  over a compositor plus in-app CSS `backdrop-filter` blur on glass panels
+  over page content where GTK 4.22+ is available — GTK cannot blur the
+  desktop or other windows behind the window. Screenshots from the desktop's
+  own tool are listed in Downloads with Settings › Downloads › Show screenshots
+  in Downloads on, as on the Mac `Screenshots.swift` folder watcher, but
+  without the macOS `kMDItemIsScreenCapture` mark (the folder and the
+  multilingual names decide), without the Mac's new-arrivals-only rule, without
+  the `com.apple.screencapture` location preference and without dragging a row
+  from the list onto a page. Pointer lock has no saved per-site permission
+  rule — only the active tab is granted.
 - Client certificate identities from the system keyring: WebKitGTK exposes the
   per-challenge `WebKitCredential` API (used here with a file-backed picker for
   PEM / PKCS#12) but no public identity enumeration/issuer filtering API. The

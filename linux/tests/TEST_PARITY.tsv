@@ -172,7 +172,7 @@ Tests/SearchTests/FullScreenTitleTests.swift	swift	3		macos-only	macOS window se
 Tests/SearchTests/FullScreenTransitionTests.swift	swift	4		macos-only	NSWindow full-screen delegate forwarding
 Tests/SearchTests/GeckoTabsTests.swift	swift	5		pending	Firefox/Zen open-tab and tab-group import is not ported to Linux
 Tests/SearchTests/GlassColumnEdgeTests.swift	swift	5		pending	glass sidebar hairline edge styling not implemented/tested in Linux
-Tests/SearchTests/GlassPanesTests.swift	swift	1		macos-only	AppKit NSVisualEffectView glass blur; Linux uses CSS glass only
+Tests/SearchTests/GlassPanesTests.swift	swift	1		macos-only	AppKit NSVisualEffectView behind-window glass blur; Linux glass is CSS alpha plus in-app CSS backdrop-filter blur on GTK 4.22+, no API to blur the desktop behind the window
 Tests/SearchTests/GroundedMenuTests.swift	swift	7		pending	Per-site PiP grounding / Meet PiP auto-open feature missing in Linux port
 Tests/SearchTests/GroupCommandLinksTests.swift	swift	5		pending	command-click group link behavior untested on Linux
 Tests/SearchTests/GroupCrossClosesTests.swift	swift	1		pending	tab groups covered by test_session.c/ui_tabs_xvfb.sh; group cross/middle-click close not covered
@@ -217,7 +217,7 @@ Tests/SearchTests/LauncherTests.swift	swift	11		macos-only	Carbon.HIToolbox glob
 Tests/SearchTests/LightsTests.swift	swift	5		macos-only	Traffic-light button placement uses AppKit NSWindow buttons
 Tests/SearchTests/LikeArcTests.swift	swift	3		pending	Set Up Like Arc presets/undo feature missing in Linux port
 Tests/SearchTests/LinkChooserTests.swift	swift	12		pending	link space chooser panel not in Linux port
-Tests/SearchTests/LiquidLensTests.swift	swift	3		pending	Liquid Glass/lens animation model not in Linux (backdrop blur/liquid glass not ported)
+Tests/SearchTests/LiquidLensTests.swift	swift	3		pending	Liquid Glass/lens animation model not in Linux; in-app CSS backdrop-filter blur on glass panels (GTK 4.22+) only, no behind-window blur, no clearness/grain sliders or glass presets
 Tests/SearchTests/LiquidPinTests.swift	swift	2		macos-only	Liquid Glass pin styling logic is macOS-only design
 Tests/SearchTests/ListedPinsTilesTests.swift	swift	5		pending	Listed pins as tiles setting not ported
 Tests/SearchTests/LittleKeepTests.swift	swift	1		pending	kept small-window page handoff has no Linux counterpart/implementation
@@ -528,7 +528,7 @@ Tests/call_background.py	python	1		pending	Keeping background tab on a call is a
 Tests/capture.py	python	1		pending	whole-page screenshot exists; area/element/clipboard capture not ported
 Tests/capture_marks.py	python	1		pending	camera/mic tab marks and pause not implemented/tested in Linux port
 Tests/capture_permission_state.py	python	1		pending	navigator.permissions camera/mic state not bridged/tested in Linux port
-Tests/card_hidden_column.py	python	1		pending	Page-as-card / hide-column-until-edge (Glass Frosted) layout is not in Linux (glass is CSS alpha only)
+Tests/card_hidden_column.py	python	1		pending	Page-as-card / hide-column-until-edge (Glass Frosted) layout is not in Linux (glass is CSS alpha, plus in-app backdrop-filter blur on GTK 4.22+)
 Tests/claude_panel_frame.py	python	1		pending	Extension panel-frame fallback not implemented in Linux lightweight extension shim
 Tests/clear_cache_workers.py	python	1		pending	cache clear exists; Cache Storage/service-worker cache clearing not implemented/tested
 Tests/clear_everything_space.py	python	1		pending	clear browsing data covered by test_privacy.c; website-store disk reclaim test missing
