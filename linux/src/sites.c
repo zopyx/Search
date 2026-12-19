@@ -30,10 +30,12 @@ static void entry_clear(SiteEntry *e) {
     e->adblock = TRUE;
     e->has_darken = FALSE;
     e->darken = FALSE;
+    e->has_reach_local = FALSE;
+    e->reach_local = FALSE;
 }
 
 static gboolean entry_empty(const SiteEntry *e) {
-    if (e->has_adblock || e->has_darken) return FALSE;
+    if (e->has_adblock || e->has_darken || e->has_reach_local) return FALSE;
     for (guint i = 0; i < SITE_PERMISSION_COUNT; i++) {
         if (e->permissions[i] != SITE_DECISION_ASK) return FALSE;
     }
@@ -66,6 +68,7 @@ static void save(Sites *sites) {
         }
         if (e->has_adblock) g_key_file_set_boolean(file, group, "adblock", e->adblock);
         if (e->has_darken) g_key_file_set_boolean(file, group, "darken", e->darken);
+        if (e->has_reach_local) g_key_file_set_boolean(file, group, "reach-local", e->reach_local);
         g_free(group);
     }
     char *data = g_key_file_to_data(file, NULL, NULL);
@@ -155,6 +158,14 @@ Sites *sites_open(const char *path) {
                     e->darken = darken;
                 } else {
                     g_error_free(e3);
+                }
+                GError *e4 = NULL;
+                gboolean reach_local = g_key_file_get_boolean(file, group, "reach-local", &e4);
+                if (e4 == NULL) {
+                    e->has_reach_local = TRUE;
+                    e->reach_local = reach_local;
+                } else {
+                    g_error_free(e4);
                 }
                 if (entry_empty(e)) {
                     g_ptr_array_remove(sites->entries, e);
@@ -275,6 +286,28 @@ gboolean sites_adblock_overridden(const Sites *sites, const char *host, gboolean
     return TRUE;
 }
 
+gboolean sites_reach_local(const Sites *sites, const char *host) {
+    if (sites == NULL || host == NULL || host[0] == '\0') return FALSE;
+    SiteEntry *e = entry_find(sites, host, FALSE);
+    return e != NULL && e->has_reach_local && e->reach_local;
+}
+
+void sites_set_reach_local(Sites *sites, const char *host, gboolean enabled) {
+    if (sites == NULL || host == NULL || host[0] == '\0') return;
+    SiteEntry *e = entry_find(sites, host, FALSE);
+    if (enabled) {
+        if (e == NULL) e = entry_find(sites, host, TRUE);
+        e->has_reach_local = TRUE;
+        e->reach_local = TRUE;
+    } else {
+        if (e == NULL) return;
+        e->has_reach_local = FALSE;
+        e->reach_local = FALSE;
+        if (entry_empty(e)) g_ptr_array_remove(sites->entries, e);
+    }
+    save(sites);
+}
+
 void sites_reset_host(Sites *sites, const char *host) {
     if (sites == NULL || host == NULL || host[0] == '\0') return;
     SiteEntry *e = entry_find(sites, host, FALSE);
@@ -305,6 +338,8 @@ GPtrArray *sites_entries(const Sites *sites) {
         copy->adblock = src->adblock;
         copy->has_darken = src->has_darken;
         copy->darken = src->darken;
+        copy->has_reach_local = src->has_reach_local;
+        copy->reach_local = src->reach_local;
         g_ptr_array_add(out, copy);
     }
     g_ptr_array_sort(out, entry_compare);

@@ -73,6 +73,18 @@ int main(void) {
            "dark override reported");
     EXPECT(!sites_darken_overridden(sites, "other.test", &dark_on), "no dark override elsewhere");
 
+    // Reach Servers on This Computer is off for every site by default and
+    // only stored when switched on.
+    EXPECT(sites_reach_local(sites, "smith.langchain.com") == FALSE, "reach off by default");
+    sites_set_reach_local(sites, "smith.langchain.com", TRUE);
+    EXPECT(sites_reach_local(sites, "smith.langchain.com") == TRUE, "reach stored on");
+    EXPECT(sites_reach_local(sites, "other.test") == FALSE, "reach stays off elsewhere");
+    sites_set_reach_local(sites, "off.test", TRUE);
+    sites_set_reach_local(sites, "off.test", FALSE);
+    EXPECT(!sites_has_exceptions(sites, "off.test"), "reach off drops an empty host");
+    sites_set_adblock(sites, "smith.langchain.com", FALSE);
+    EXPECT(sites_reach_local(sites, "smith.langchain.com") == TRUE, "reach survives other settings");
+
     // Saved and read back.
     sites_free(sites);
     Sites *again = sites_open(path);
@@ -84,15 +96,21 @@ int main(void) {
     EXPECT(sites_adblock(again, "heise.de", TRUE) == TRUE, "adblock on persisted");
     EXPECT(sites_darken(again, "example.com", FALSE) == TRUE, "dark on persisted");
     EXPECT(sites_darken(again, "heise.de", TRUE) == FALSE, "dark off persisted");
+    EXPECT(sites_reach_local(again, "smith.langchain.com") == TRUE, "reach persisted");
+    EXPECT(sites_reach_local(again, "example.com") == FALSE, "no reach elsewhere");
     GPtrArray *entries = sites_entries(again);
-    EXPECT(entries->len == 2, "two hosts listed");
-    if (entries->len == 2) {
-        SiteEntry *first = g_ptr_array_index(entries, 0);
-        SiteEntry *second = g_ptr_array_index(entries, 1);
-        EXPECT(strcmp(first->host, "example.com") == 0, "entries sorted");
-        EXPECT(first->has_adblock && !first->adblock, "entry carries adblock");
-        EXPECT(first->has_darken && first->darken, "entry carries dark mode");
-        EXPECT(second->permissions[SITE_PERMISSION_NOTIFICATION] == SITE_DECISION_ALLOW,
+    EXPECT(entries->len == 3, "three hosts listed");
+    if (entries->len == 3) {
+        SiteEntry *example = g_ptr_array_index(entries, 0);
+        SiteEntry *heise = g_ptr_array_index(entries, 1);
+        SiteEntry *lang = g_ptr_array_index(entries, 2);
+        EXPECT(strcmp(example->host, "example.com") == 0, "first entry");
+        EXPECT(strcmp(heise->host, "heise.de") == 0, "entries sorted");
+        EXPECT(strcmp(lang->host, "smith.langchain.com") == 0, "last entry");
+        EXPECT(lang->has_reach_local && lang->reach_local, "entry carries reach");
+        EXPECT(!lang->adblock && lang->has_adblock, "entry carries adblock");
+        EXPECT(example->has_darken && example->darken, "entry carries dark mode");
+        EXPECT(heise->permissions[SITE_PERMISSION_NOTIFICATION] == SITE_DECISION_ALLOW,
                "entry carries permission");
     }
     sites_entries_free(entries);
@@ -105,6 +123,8 @@ int main(void) {
     sites_reset_adblock(again, "example.com");
     sites_reset_darken(again, "example.com");
     EXPECT(!sites_has_exceptions(again, "example.com"), "host dropped when empty");
+    sites_reset_host(again, "smith.langchain.com");
+    EXPECT(!sites_has_exceptions(again, "smith.langchain.com"), "reset host drops reach");
     sites_reset_host(again, "heise.de");
     EXPECT(!sites_has_exceptions(again, "heise.de"), "reset host removes it");
     sites_free(again);

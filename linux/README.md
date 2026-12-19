@@ -614,7 +614,12 @@ so the frame is rebuilt in GTK.
   caches and service workers for that host via WebKit's website data manager).
   Per-site tracker blocking and permission decisions persist in
   `~/.config/search-linux/sites.ini`; with no per-site choice the global
-  Settings toggle applies.
+  Settings toggle applies. An https site in Developer Mode also gets **Local
+  network › Reach Servers on This Computer** in its site card (off for every
+  site by default; `reach-local` in `sites.ini`), which lets the page call
+  http servers on `localhost`, `127.0.0.0/8` and `[::1]` through Search
+  instead of being blocked as mixed content — see "Reach Servers on This
+  Computer (issue #28)".
 - **Addresses on the command line**: `./search heise.de spiegel.de` opens them
   as tabs (also how a link from another program gets here).
 - **Settings** (`Ctrl+,`), a window with a sidebar of pages, a live search
@@ -1544,7 +1549,10 @@ WebKit libraries to the helpers.
 | `src/importer.c` | Netscape bookmark HTML parser (links and folder hierarchy) |
 | `src/migration.c` | Other-browser import: Chrome/Firefox bookmark JSON, Safari plist, history SQLite (runtime libsqlite3) and JSON, detection and What's New notes parser |
 | `data/whatsnew.txt` | Bundled release notes for the Welcome panel and Help › What's New |
-| `src/sites.c` | Per-site permissions and tracker-blocking overrides (`sites.ini`) |
+| `src/sites.c` | Per-site permissions, tracker-blocking overrides and the Reach Servers switch (`sites.ini`) |
+| `src/reach_local.c` | Reach Servers on This Computer rules: local target/host checks, `searchlocal://` URL rewrite and parse, token validation, CORS preflight decision, header filtering, same-server redirect check |
+| `data/reach-local.js` | Page script for an enabled https site: rewrites `fetch`, `XMLHttpRequest` and `EventSource` calls to local http URLs into `searchlocal://` (top frame, page world, issue #28) |
+| `tests/reach_local_test_server.py` | Local HTTPS page server + HTTP target server for the Reach Servers UI test (CORS, preflight, SSE, redirects, cookies) |
 | `src/secrets.c` | Saved passwords, autofill and the at-rest vault key in the system keyring (libsecret) |
 | `src/http_auth.c` | HTTP/proxy auth spaces, dialog decisions, Remember policy and in-memory test vault |
 | `src/http_auth_secrets.c` | Remembered HTTP/proxy sign-ins in libsecret (`...SearchLinux.HTTPAuth`) |
@@ -1929,6 +1937,61 @@ Previews installed, Twitch pages slow down and the tab/browser crashes.
   `getManifest`, `storage.onChanged`, unwrapped MAIN scripts, no page
   `window.chrome` pollution, and non-colliding namespaced reply routing.
 
+## Reach Servers on This Computer (issue #28)
+
+Checked on the Linux port (GTK 4 + WebKitGTK 2.54.5) for the macOS report
+(upstream driceroland/Search#2621): LangGraph Studio at
+`https://smith.langchain.com` cannot talk to its dev server at
+`http://127.0.0.1:2024` because WebKit blocks the requests as mixed content,
+while Chrome and Firefox allow them.
+
+- **Reproduced in the real app.** `tests/ui_reach_local_xvfb.sh` serves an
+  https page on `https://localhost` (trusted for the test through the
+  `SEARCH_TESTING`/`SEARCH_TEST_TLS_CERT` test hook, a certificate for
+  `localhost` is allowed in the default network session) that fetches,
+  XHRs and opens an `EventSource` against `http://127.0.0.1:<port>`. With the
+  switch off every call fails (`TypeError: Load failed`/XHR error) and the
+  local server sees no request — WebKitGTK's normal mixed-content blocking,
+  like the Mac report.
+- **The switch.** The site card (**View › Site Settings…** or the ⓘ button)
+  shows **Local network › Reach Servers on This Computer** only for an https
+  site in Developer Mode (local sites are in Developer Mode by default; other
+  sites need View › Developer Mode). It is off for every site by default and
+  stored as `reach-local=true` in `sites.ini`. Toggling it applies to open
+  tabs right away (the page script is injected/re-evaluated in the tab).
+- **How it works.** A page script (`data/reach-local.js`, top frame, page's
+  own world, only on enabled sites) rewrites `fetch`, `XMLHttpRequest` and
+  `EventSource` calls to `http://localhost`, `127.0.0.0/8` or `[::1]` into the
+  custom `searchlocal://<host>[:port]/__search_reach/<token>/<path>` scheme.
+  The scheme is registered with WebKitGTK's public
+  `webkit_security_manager_register_uri_scheme_as_secure()` and
+  `…_as_cors_enabled()` (no private call needed, unlike the Mac draft), so the
+  https page does not see mixed content. `on_local_reach_scheme` in `main.c`
+  accepts only requests whose token matches the requesting tab's view, whose
+  top-level page is an enabled https site, and whose target is a local http
+  host (rules in `src/reach_local.c`). It proxies with libsoup3: no cookies
+  are sent or kept (request `Cookie` and response `Set-Cookie` are dropped),
+  CORS still applies — the handler sends the preflight (`OPTIONS`) because
+  WebKit does not send one to a custom scheme — and the response streams
+  through as it arrives (`WebKitURISchemeResponse` with an unknown length, so
+  SSE/chunked data arrives immediately). Redirects are resolved by hand: a
+  redirect on the same local server is followed (up to 5 hops), a redirect to
+  another server is refused. Only the top frame gets the script, so frames
+  from other sites cannot use it; tokens are random per tab/view.
+- **Not covered (as on the Mac).** WebSockets, web workers and pages whose
+  CSP limits which addresses they may contact. The script also leaves URLs
+  with `user:password@` alone. On Linux the feature depends on WebKitGTK 6.0's
+  security-manager API, which ships in 2.52/2.54; it is registered at startup.
+- **Tests.** `tests/test_reach_local.c` covers the host/URL/token/CORS/
+  redirect/header rules; `tests/test_reach_local_js.js` runs the page script
+  in a Node VM (fetch, Request, XHR, EventSource, off state, non-https page);
+  `tests/ui_reach_local_xvfb.sh` runs the real app under Xvfb three times:
+  switch off (blocked, server untouched), switch on in `sites.ini` (GET fetch,
+  preflighted JSON POST with a custom header, XHR, streaming SSE
+  `first,second`, same-server redirect followed, other-server redirect refused,
+  no cookie kept; preflight logged), and switched on through the real site
+  card UI with Ctrl+L → ⓘ (Tab+Space) → click → reload.
+
 ## Still to port
 
 - Passkeys (WebAuthn): blocked on WebKitGTK — the 2.54.5 GTK build has
@@ -1942,6 +2005,10 @@ Previews installed, Twitch pages slow down and the tab/browser crashes.
   undefined in both the local 2.54.5 build and the Ubuntu package; see
   "In-browser video calls (issue #25)". The port-side call-page DOM scan cost
   is fixed in `data/pip.js`.
+- Reach Servers on This Computer (issue #28) covers `fetch`, `XMLHttpRequest`
+  and `EventSource` from the site's own https page; WebSockets, web workers
+  and CSP `connect-src` limits on local addresses are not covered, matching
+  the macOS draft.
 - WebKitGTK's public Web Inspector API exposes only show/close/attach/detach:
   the JavaScript Console key opens the inspector without focusing Console, and
   View › Inspect Element opens the inspector (element picking from the menu is

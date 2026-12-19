@@ -25,11 +25,11 @@ The original **Search for macOS** by Office Commun is available at [searchbrowse
 [![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
 [![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
 [![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
-[![Linux tests: 85 files](https://img.shields.io/badge/Linux_tests-85_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Linux-specific tests: 56](https://img.shields.io/badge/Linux--specific_tests-56-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 88 files](https://img.shields.io/badge/Linux_tests-88_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux-specific tests: 59](https://img.shields.io/badge/Linux--specific_tests-59-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Ported from macOS: 32 test files](https://img.shields.io/badge/Ported_from_macOS-32_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
-[![Tests passing: 85/85](https://img.shields.io/badge/Tests_passing-85%2F85-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![UI tests passing: 31/31](https://img.shields.io/badge/UI_tests_passing-31%2F31-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 88/88](https://img.shields.io/badge/Tests_passing-88%2F88-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![UI tests passing: 32/32](https://img.shields.io/badge/UI_tests_passing-32%2F32-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Parity tracked: 149/986](https://img.shields.io/badge/Parity_tracked-149%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
 [![Coverage: not measured](https://img.shields.io/badge/Coverage-not_measured-9f9f9f)](linux/tests/TEST_OVERVIEW.md)
 <!-- test-badges:end -->
@@ -82,6 +82,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ❌ not ported yet (in pr
 | Page outline / find rail / scroll memory / wheel zoom / autoscroll | ✅ | ✅ | Outline panel Ctrl+Shift+O, find count+rail, per-tab scroll memory (live tabs), Ctrl+Wheel zoom, AutoScroll |
 | Translate page | ✅ Apple Translation framework | ✅ | Google Translate endpoint (configurable), “Translate to…”, in-place text nodes, Show Original, cache |
 | DevTools / Web Inspector | ✅ | ✅ | Developer extras, View/context Inspect Element everywhere, Ctrl+Shift+I/J/C, Developer Mode; no Chrome color skin |
+| Reach Servers on This Computer (issue #28) | ✅ https site opt-in to local http servers (WKURLSchemeHandler) | ✅ | Site card **Local network › Reach Servers on This Computer** (https site in Developer Mode, off by default, `reach-local` in `sites.ini`); `fetch`/XHR/EventSource to `localhost`, `127.0.0.0/8`, `[::1]` go through a secure, CORS-enabled `searchlocal://` scheme proxied with libsoup3: CORS preflight sent by Search, streaming responses, no cookies, redirects to other servers refused; WebSockets/workers/CSP limits not covered; `test_reach_local.c`, `test_reach_local_js.js`, `ui_reach_local_xvfb.sh`; see "Reach Servers on This Computer" in [`linux/README.md`](linux/README.md) |
 | AI / Agent / MCP / Scripting | ✅ local AI engine, page questions, MCP | 🟡 | Opt-in OpenAI-compatible AI panel (Summarize/Ask/Draft, SSE), Settings › AI + keyring, local `linux/search-mcp` stdio server; macOS llama.cpp engine, agent.sock/AgentControl and scripting API not ported |
 | Picture-in-Picture / media keys | ✅ always-on-top video window | ✅ | Float window with live frames, Play/Pause/Mute/Seek, MPRIS media keys, HTML5 video fullscreen in-window; Wayland always-on-top limited to transient parent |
 | Chrome extensions | ✅ WebKit extension engine + shims | 🟡 | Lightweight loader: unpacked + CRX2/CRX3 containers, MV2/MV3 subset, per-extension `chrome.*` shim, content scripts (`_locales` `__MSG_*`, `world: MAIN`/`ISOLATED`), popup/options, one-shot native messaging; no real WebKit engine/service workers/`chrome-extension://` origin, CRX signatures not cryptographically verified |

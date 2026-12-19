@@ -28,6 +28,7 @@
 #include "neterror.h"
 #include "zoom.h"
 #include "sites.h"
+#include "reach_local.h"
 #include "menu.h"
 #include "shortcuts.h"
 #include "privacy.h"
@@ -461,6 +462,8 @@ struct App {
     char *find_js;
     char *autoscroll_js;
     char *scroll_js;
+    char *reach_local_js; // data/reach-local.js (Reach Servers on This Computer, issue #28)
+    SoupSession *reach_session; // libsoup client for searchlocal:// requests
     Outline *outline; // headings extracted from the active page (panel)
     char *doc_js;
     SoupSession *doc_session;
@@ -570,6 +573,7 @@ typedef struct {
     char *data_root;
     gboolean css_loaded;
     gboolean scheme_registered;
+    gboolean local_scheme_registered;
     gboolean downloads_connected;
 } Runtime;
 
@@ -763,6 +767,12 @@ static void open_file_dialog(App *app);
 static void on_fullscreen_changed(GObject *window, GParamSpec *spec, gpointer data);
 static void shortcuts_apply_accels(App *app);
 static void install_content_scripts(App *app, Tab *tab);
+static void install_content_scripts_for_uri(App *app, Tab *tab, const char *uri);
+static gboolean reach_local_uri_in_devmode(App *app, const char *uri);
+static gboolean reach_local_enabled_for_uri(App *app, const char *uri);
+static void reach_local_refresh_for_host(App *app, const char *host);
+static void reach_local_refresh_all(App *app);
+static void on_local_reach_scheme(WebKitURISchemeRequest *request, gpointer data);
 static void apply_peek_modifier(App *app);
 static void apply_extensions_all(App *app);
 static void extensions_refresh_sidebar(App *app);
@@ -771,7 +781,7 @@ static void on_ext_message(WebKitUserContentManager *manager, JSCValue *value, g
 static void open_hidden_dialog(App *app);
 static const char *site_permission_title(SitePermission permission);
 static const char *site_decision_title(SiteDecision decision);
-static void open_site_card(App *app, const char *host);
+static void open_site_card(App *app, const char *host, const char *uri);
 static void open_site_card_active(App *app);
 static void on_site_button_clicked(GtkButton *button, gpointer data);
 static void apply_adblock_for_uri(App *app, Tab *tab, const char *uri);
@@ -1771,6 +1781,9 @@ static gboolean on_view_decide_policy(WebKitWebView *view, WebKitPolicyDecision 
             if (tab->doc_internal_load) return FALSE;
             if (doc_handle_navigation(tab, decision, uri)) return TRUE;
             doc_reset(tab);
+            // The reach-servers script depends on the destination site, so
+            // the registered page scripts follow the main-frame target.
+            if (is_web_uri(uri)) install_content_scripts_for_uri(tab->app, tab, uri);
         }
     }
     return FALSE;
@@ -2197,11 +2210,28 @@ static void install_extension_content_scripts(App *app, WebKitUserContentManager
     }
 }
 
-static void install_content_scripts(App *app, Tab *tab) {
+static void install_content_scripts_for_uri(App *app, Tab *tab, const char *uri) {
     if (tab == NULL || tab->view == NULL) return;
     WebKitUserContentManager *manager =
         webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(tab->view));
     webkit_user_content_manager_remove_all_scripts(manager);
+    // Reach Servers on This Computer: only on an https site in Developer
+    // Mode with the site card switch on, top frame, page's own world, before
+    // the page's scripts run. The per-tab token binds the custom scheme to
+    // this view (see on_local_reach_scheme).
+    if (reach_local_enabled_for_uri(app, uri) && app->reach_local_js != NULL) {
+        const char *token = g_object_get_data(G_OBJECT(tab->view), "search-reach-token");
+        if (token != NULL) {
+            char *reach_src = g_strdup_printf("window.__searchReachToken = \"%s\";\n%s",
+                                             token, app->reach_local_js);
+            WebKitUserScript *reach_script = webkit_user_script_new(
+                reach_src, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+            webkit_user_content_manager_add_script(manager, reach_script);
+            webkit_user_script_unref(reach_script);
+            g_free(reach_src);
+        }
+    }
     // Media watcher for the "What's playing" widget.
     if (app->media_js != NULL) {
         WebKitUserScript *media_script =
@@ -2280,6 +2310,10 @@ static void install_content_scripts(App *app, Tab *tab) {
     // restricted by its match-pattern allow list. This is the port's own
     // lightweight loader, not WebKit's WebExtension engine (see extensions.h).
     install_extension_content_scripts(app, manager);
+}
+
+static void install_content_scripts(App *app, Tab *tab) {
+    install_content_scripts_for_uri(app, tab, tab_url(tab));
 }
 
 static void apply_peek_modifier(App *app) {
@@ -2825,6 +2859,9 @@ static void tab_setup_view(App *app, Tab *tab, gboolean is_private, WebKitNetwor
         g_signal_connect(inspector, "open-window", G_CALLBACK(on_inspector_shown), tab);
     }
     g_object_set_data(G_OBJECT(tab->view), "tab", tab);
+    if (g_object_get_data(G_OBJECT(tab->view), "search-reach-token") == NULL)
+        g_object_set_data_full(G_OBJECT(tab->view), "search-reach-token",
+                               g_uuid_string_random(), g_free);
     char *stack_name = g_strdup_printf("tab-%u", ++app->tab_seq);
     gtk_stack_add_named(GTK_STACK(app->stack), tab->view, stack_name);
     g_free(stack_name);
@@ -9782,6 +9819,7 @@ static void on_developer_local_switch(GObject *sw, GParamSpec *spec, gpointer da
     app->settings->developer_local = gtk_switch_get_active(GTK_SWITCH(sw));
     settings_save(app->settings);
     menu_refresh(app);
+    reach_local_refresh_all(app);
 }
 
 static void on_translate_enabled_switch(GObject *sw, GParamSpec *spec, gpointer data) {
@@ -16123,6 +16161,14 @@ static void on_site_darken_changed(GObject *sw, GParamSpec *spec, gpointer data)
     refresh_page_styles_all(ui->app);
 }
 
+static void on_site_reach_changed(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    SiteCardUi *ui = data;
+    if (ui->updating) return;
+    sites_set_reach_local(ui->app->sites, ui->host, gtk_switch_get_active(GTK_SWITCH(sw)));
+    reach_local_refresh_for_host(ui->app, ui->host);
+}
+
 static void site_card_save_selector(SiteCardUi *ui, const char *old_selector, const char *text) {
     char *next = g_strdup(text != NULL ? text : "");
     g_strstrip(next);
@@ -16360,7 +16406,7 @@ static void on_site_card_closed(GtkWindow *window, gpointer data) {
     g_free(ui);
 }
 
-static void open_site_card(App *app, const char *host) {
+static void open_site_card(App *app, const char *host, const char *uri) {
     if (app == NULL || host == NULL || host[0] == '\0') return;
     SiteCardUi *ui = g_new0(SiteCardUi, 1);
     ui->app = app;
@@ -16426,6 +16472,29 @@ static void open_site_card(App *app, const char *host) {
     gtk_box_append(GTK_BOX(dark_row), ui->darken_switch);
     gtk_box_append(GTK_BOX(box), dark_row);
     gtk_box_append(GTK_BOX(box), site_card_hint("Overrides Settings \xe2\x80\xba Appearance \xe2\x80\xba Darken light pages for this host only, and switches off again on the same switch."));
+
+    // Local network: only an https site in Developer Mode can reach local servers.
+    if (reach_local_uri_in_devmode(app, uri)) {
+        gtk_box_append(GTK_BOX(box), site_card_section("Local network"));
+        GtkWidget *reach_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+        GtkWidget *reach_label = gtk_label_new("Reach Servers on This Computer");
+        gtk_label_set_xalign(GTK_LABEL(reach_label), 0.0f);
+        gtk_widget_set_hexpand(reach_label, TRUE);
+        GtkWidget *reach_switch = gtk_switch_new();
+        ui->updating = TRUE;
+        gtk_switch_set_active(GTK_SWITCH(reach_switch),
+                              sites_reach_local(app->sites, host));
+        ui->updating = FALSE;
+        g_signal_connect(reach_switch, "notify::active",
+                         G_CALLBACK(on_site_reach_changed), ui);
+        gtk_box_append(GTK_BOX(reach_row), reach_label);
+        gtk_box_append(GTK_BOX(reach_row), reach_switch);
+        gtk_box_append(GTK_BOX(box), reach_row);
+        gtk_box_append(GTK_BOX(box),
+                       site_card_hint("Lets this https site call http servers on localhost, "
+                                      "127.0.0.1 and ::1. CORS still applies; Search sends no "
+                                      "cookies and refuses redirects to another server."));
+    }
 
     // Permissions.
     gtk_box_append(GTK_BOX(box), site_card_section("Permissions"));
@@ -16509,8 +16578,9 @@ static void open_site_card(App *app, const char *host) {
 
 static void open_site_card_active(App *app) {
     if (app == NULL || app->active == NULL) return;
-    char *host = host_of(tab_url(app->active));
-    if (host != NULL && host[0] != '\0') open_site_card(app, host);
+    const char *uri = tab_url(app->active);
+    char *host = host_of(uri);
+    if (host != NULL && host[0] != '\0') open_site_card(app, host, uri);
     g_free(host);
 }
 
@@ -19854,6 +19924,454 @@ static char *newtab_page_html(App *app) {
     return g_string_free(html, FALSE);
 }
 
+// ── Reach Servers on This Computer (issue #28) ──────────────────────────────
+//
+// An https site in Developer Mode with the site card switch on may reach
+// http servers on this computer. The page script (data/reach-local.js) sends
+// those fetch/XHR/EventSource calls to searchlocal://, registered as secure
+// and CORS-enabled; this handler validates the per-tab token and the site
+// state, forwards the request with libsoup (no cookies, preflight sent here
+// because WebKit skips it for custom schemes), streams the response back as it
+// arrives and refuses redirects to another server.
+
+static gboolean reach_local_uri_in_devmode(App *app, const char *uri) {
+    if (app == NULL || uri == NULL || app->settings == NULL) return FALSE;
+    if (!reach_local_is_https_uri(uri)) return FALSE;
+    return app->devmode != NULL &&
+           devmode_is_on(app->devmode, uri, app->settings->developer_local);
+}
+
+static gboolean reach_local_enabled_for_uri(App *app, const char *uri) {
+    if (!reach_local_uri_in_devmode(app, uri)) return FALSE;
+    char *host = devmode_host_of(uri);
+    gboolean on = host != NULL && sites_reach_local(app->sites, host);
+    g_free(host);
+    return on;
+}
+
+static char *reach_local_script_for_view(App *app, GtkWidget *view) {
+    if (app == NULL || app->reach_local_js == NULL || view == NULL) return NULL;
+    const char *token = g_object_get_data(G_OBJECT(view), "search-reach-token");
+    if (token == NULL) return NULL;
+    return g_strdup_printf("window.__searchReachToken = \"%s\";\n%s", token,
+                           app->reach_local_js);
+}
+
+static void reach_local_eval_now(Tab *tab, gboolean enabled) {
+    if (tab == NULL || tab->view == NULL) return;
+    if (enabled) {
+        char *script = reach_local_script_for_view(tab->app, tab->view);
+        if (script == NULL) return;
+        webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), script, -1, NULL, NULL,
+                                            NULL, NULL, NULL);
+        g_free(script);
+    } else {
+        webkit_web_view_evaluate_javascript(
+            WEBKIT_WEB_VIEW(tab->view),
+            "window.__searchReachLocal && window.__searchReachLocal.setEnabled(false);",
+            -1, NULL, NULL, NULL, NULL, NULL);
+    }
+}
+
+static void reach_local_apply_tab(App *app, Tab *tab) {
+    if (app == NULL || tab == NULL || tab->view == NULL) return;
+    const char *uri = tab_url(tab);
+    gboolean on = reach_local_enabled_for_uri(app, uri);
+    install_content_scripts_for_uri(app, tab, uri);
+    reach_local_eval_now(tab, on);
+}
+
+static void reach_local_refresh_for_host(App *app, const char *host) {
+    if (app == NULL || host == NULL || app->spaces == NULL) return;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; space != NULL && space->tabs != NULL && j < space->tabs->len; j++) {
+            Tab *tab = g_ptr_array_index(space->tabs, j);
+            const char *uri = tab != NULL ? tab_url(tab) : NULL;
+            char *tab_host = uri != NULL ? devmode_host_of(uri) : NULL;
+            if (tab_host != NULL && g_ascii_strcasecmp(tab_host, host) == 0)
+                reach_local_apply_tab(app, tab);
+            g_free(tab_host);
+        }
+    }
+}
+
+static void reach_local_refresh_all(App *app) {
+    if (app == NULL || app->spaces == NULL) return;
+    for (guint i = 0; i < app->spaces->len; i++) {
+        Space *space = g_ptr_array_index(app->spaces, i);
+        for (guint j = 0; space != NULL && space->tabs != NULL && j < space->tabs->len; j++)
+            reach_local_apply_tab(app, g_ptr_array_index(space->tabs, j));
+    }
+}
+
+typedef struct {
+    char *name;
+    char *value;
+} ReachHeader;
+
+static void reach_header_free(gpointer data) {
+    ReachHeader *h = data;
+    if (h == NULL) return;
+    g_free(h->name);
+    g_free(h->value);
+    g_free(h);
+}
+
+typedef struct {
+    WebKitURISchemeRequest *request; // ref held until finished
+    WebKitWebView *view;             // ref held while in flight
+    App *app;
+    char *target_url;
+    char *method;
+    char *origin;       // Origin for CORS and preflight (request or page origin)
+    char *content_type;
+    GPtrArray *headers; // ReachHeader* forwarded from the page request
+    GBytes *body;
+    guint redirects;
+    SoupMessage *current; // message in flight (owned)
+    GCancellable *cancellable;
+} ReachProxy;
+
+static void on_reach_view_destroy(GtkWidget *widget, gpointer data);
+
+static void reach_proxy_free(ReachProxy *p) {
+    if (p == NULL) return;
+    if (p->view != NULL && p->cancellable != NULL)
+        g_signal_handlers_disconnect_by_func(p->view, G_CALLBACK(on_reach_view_destroy), p);
+    if (p->cancellable != NULL) g_object_unref(p->cancellable);
+    if (p->current != NULL) g_object_unref(p->current);
+    if (p->headers != NULL) g_ptr_array_unref(p->headers);
+    if (p->body != NULL) g_bytes_unref(p->body);
+    if (p->view != NULL) g_object_unref(p->view);
+    if (p->request != NULL) g_object_unref(p->request);
+    g_free(p->target_url);
+    g_free(p->method);
+    g_free(p->origin);
+    g_free(p->content_type);
+    g_free(p);
+}
+
+static void reach_proxy_fail(ReachProxy *p, GIOErrorEnum code, const char *message) {
+    if (p == NULL) return;
+    GError *error = g_error_new_literal(G_IO_ERROR, code,
+                                        message != NULL ? message : "local request failed");
+    if (p->request != NULL) webkit_uri_scheme_request_finish_error(p->request, error);
+    g_error_free(error);
+    reach_proxy_free(p);
+}
+
+static void reach_header_collect(const char *name, const char *value, gpointer data) {
+    GPtrArray *headers = data;
+    if (!reach_local_request_header_forwardable(name)) return;
+    ReachHeader *h = g_new0(ReachHeader, 1);
+    h->name = g_strdup(name);
+    h->value = g_strdup(value != NULL ? value : "");
+    g_ptr_array_add(headers, h);
+}
+
+static GBytes *reach_request_body(WebKitURISchemeRequest *request) {
+    GInputStream *input = webkit_uri_scheme_request_get_http_body(request);
+    if (input == NULL) return NULL;
+    GByteArray *buf = g_byte_array_new();
+    guint8 chunk[16384];
+    for (;;) {
+        gssize n = g_input_stream_read(input, chunk, sizeof chunk, NULL, NULL);
+        if (n <= 0) break;
+        g_byte_array_append(buf, chunk, (guint)n);
+    }
+    if (buf->len == 0) {
+        g_byte_array_unref(buf);
+        return NULL;
+    }
+    return g_byte_array_free_to_bytes(buf);
+}
+
+static char *reach_origin_from_uri(const char *uri) {
+    if (uri == NULL) return NULL;
+    GUri *u = g_uri_parse(uri, G_URI_FLAGS_NONE, NULL);
+    if (u == NULL) return NULL;
+    const char *scheme = g_uri_get_scheme(u);
+    const char *host = g_uri_get_host(u);
+    gint port = g_uri_get_port(u);
+    if (scheme == NULL || host == NULL) {
+        g_uri_unref(u);
+        return NULL;
+    }
+    gboolean ipv6 = strchr(host, ':') != NULL;
+    GString *out = g_string_new(scheme);
+    g_string_append(out, "://");
+    if (ipv6) g_string_append_c(out, '[');
+    g_string_append(out, host);
+    if (ipv6) g_string_append_c(out, ']');
+    if (port > 0) g_string_append_printf(out, ":%d", port);
+    g_uri_unref(u);
+    return g_string_free(out, FALSE);
+}
+
+static SoupMessage *reach_build_message(ReachProxy *p, const char *method) {
+    SoupMessage *msg = soup_message_new(method, p->target_url);
+    if (msg == NULL) return NULL;
+    soup_message_add_flags(msg, SOUP_MESSAGE_NO_REDIRECT);
+    SoupMessageHeaders *mh = soup_message_get_request_headers(msg);
+    for (guint i = 0; p->headers != NULL && i < p->headers->len; i++) {
+        ReachHeader *h = g_ptr_array_index(p->headers, i);
+        if (g_ascii_strcasecmp(h->name, "origin") == 0) continue;
+        soup_message_headers_append(mh, h->name, h->value);
+    }
+    if (p->origin != NULL && p->origin[0] != '\0')
+        soup_message_headers_append(mh, "Origin", p->origin);
+    if (p->body != NULL && g_bytes_get_size(p->body) > 0) {
+        soup_message_set_request_body_from_bytes(
+            msg, p->content_type != NULL ? p->content_type : "application/octet-stream", p->body);
+    }
+    return msg;
+}
+
+static void reach_send_actual(ReachProxy *p);
+
+static void on_reach_preflight(GObject *source, GAsyncResult *res, gpointer data) {
+    ReachProxy *p = data;
+    GError *error = NULL;
+    GBytes *bytes = soup_session_send_and_read_finish(SOUP_SESSION(source), res, &error);
+    if (bytes != NULL) g_bytes_unref(bytes);
+    if (error != NULL) {
+        char *message = g_strdup(error->message);
+        g_error_free(error);
+        reach_proxy_fail(p, G_IO_ERROR_FAILED, message);
+        g_free(message);
+        return;
+    }
+    SoupMessage *msg = p->current;
+    guint status = msg != NULL ? soup_message_get_status(msg) : 0;
+    SoupMessageHeaders *rh = msg != NULL ? soup_message_get_response_headers(msg) : NULL;
+    const char *allow_origin = rh != NULL ? soup_message_headers_get_one(rh, "Access-Control-Allow-Origin") : NULL;
+    const char *allow_methods = rh != NULL ? soup_message_headers_get_one(rh, "Access-Control-Allow-Methods") : NULL;
+    const char *allow_headers = rh != NULL ? soup_message_headers_get_one(rh, "Access-Control-Allow-Headers") : NULL;
+    gboolean ok = status >= 200 && status < 300 &&
+                  reach_local_cors_origin_matches(allow_origin, p->origin) &&
+                  reach_local_cors_list_has(allow_methods, p->method);
+    if (ok && p->headers != NULL) {
+        for (guint i = 0; i < p->headers->len && ok; i++) {
+            ReachHeader *h = g_ptr_array_index(p->headers, i);
+            if (g_ascii_strcasecmp(h->name, "origin") == 0) continue;
+            gboolean needs;
+            if (g_ascii_strcasecmp(h->name, "content-type") == 0) {
+                needs = reach_local_needs_preflight("GET", p->content_type, NULL, 0);
+            } else {
+                const char *name = h->name;
+                needs = reach_local_needs_preflight("GET", NULL, &name, 1);
+            }
+            if (needs && !reach_local_cors_list_has(allow_headers, h->name)) ok = FALSE;
+        }
+    }
+    if (!ok) {
+        reach_proxy_fail(p, G_IO_ERROR_PERMISSION_DENIED, "CORS preflight failed");
+        return;
+    }
+    g_clear_object(&p->current);
+    reach_send_actual(p);
+}
+
+static void reach_send_preflight(ReachProxy *p) {
+    SoupMessage *msg = soup_message_new("OPTIONS", p->target_url);
+    if (msg == NULL) {
+        reach_proxy_fail(p, G_IO_ERROR_FAILED, "could not create preflight request");
+        return;
+    }
+    SoupMessageHeaders *mh = soup_message_get_request_headers(msg);
+    if (p->origin != NULL && p->origin[0] != '\0')
+        soup_message_headers_append(mh, "Origin", p->origin);
+    soup_message_headers_append(mh, "Access-Control-Request-Method", p->method);
+    GString *requested = g_string_new("");
+    for (guint i = 0; p->headers != NULL && i < p->headers->len; i++) {
+        ReachHeader *h = g_ptr_array_index(p->headers, i);
+        if (g_ascii_strcasecmp(h->name, "origin") == 0) continue;
+        gboolean needs;
+        if (g_ascii_strcasecmp(h->name, "content-type") == 0) {
+            needs = reach_local_needs_preflight("GET", p->content_type, NULL, 0);
+        } else {
+            const char *name = h->name;
+            needs = reach_local_needs_preflight("GET", NULL, &name, 1);
+        }
+        if (!needs) continue;
+        if (requested->len > 0) g_string_append(requested, ", ");
+        char *lower = g_ascii_strdown(h->name, -1);
+        g_string_append(requested, lower);
+        g_free(lower);
+    }
+    if (requested->len > 0)
+        soup_message_headers_append(mh, "Access-Control-Request-Headers", requested->str);
+    g_string_free(requested, TRUE);
+    p->current = msg;
+    soup_session_send_and_read_async(p->app->reach_session, msg, G_PRIORITY_DEFAULT,
+                                     p->cancellable, on_reach_preflight, p);
+}
+
+static void reach_header_append_response(const char *name, const char *value, gpointer data) {
+    SoupMessageHeaders *out = data;
+    if (!reach_local_response_header_forwardable(name)) return;
+    soup_message_headers_append(out, name, value != NULL ? value : "");
+}
+
+static void on_reach_actual(GObject *source, GAsyncResult *res, gpointer data) {
+    ReachProxy *p = data;
+    GError *error = NULL;
+    GInputStream *stream = soup_session_send_finish(SOUP_SESSION(source), res, &error);
+    if (error != NULL || stream == NULL) {
+        char *message = g_strdup(error != NULL ? error->message : "local request failed");
+        if (error != NULL) g_error_free(error);
+        reach_proxy_fail(p, G_IO_ERROR_FAILED, message);
+        g_free(message);
+        return;
+    }
+    SoupMessage *msg = p->current;
+    guint status = msg != NULL ? soup_message_get_status(msg) : 0;
+    SoupMessageHeaders *rh = msg != NULL ? soup_message_get_response_headers(msg) : NULL;
+    const char *location = rh != NULL ? soup_message_headers_get_one(rh, "Location") : NULL;
+    if ((status == 301 || status == 302 || status == 303 || status == 307 || status == 308) &&
+        location != NULL) {
+        g_object_unref(stream);
+        char *next = NULL;
+        if (!reach_local_redirect_target(p->target_url, location, &next) || p->redirects >= 5) {
+            g_free(next);
+            reach_proxy_fail(p, G_IO_ERROR_PERMISSION_DENIED, "redirect to another server refused");
+            return;
+        }
+        p->redirects++;
+        g_free(p->target_url);
+        p->target_url = next;
+        if (status == 303 || ((status == 301 || status == 302) &&
+                              g_ascii_strcasecmp(p->method, "POST") == 0)) {
+            g_free(p->method);
+            p->method = g_strdup("GET");
+            if (p->body != NULL) {
+                g_bytes_unref(p->body);
+                p->body = NULL;
+            }
+        }
+        g_clear_object(&p->current);
+        reach_send_actual(p);
+        return;
+    }
+    WebKitURISchemeResponse *response = webkit_uri_scheme_response_new(stream, -1);
+    const char *reason = msg != NULL ? soup_message_get_reason_phrase(msg) : NULL;
+    const char *content_type = rh != NULL ? soup_message_headers_get_one(rh, "Content-Type") : NULL;
+    webkit_uri_scheme_response_set_status(response, status,
+                                          reason != NULL && reason[0] ? reason : "OK");
+    if (content_type != NULL && content_type[0] != '\0')
+        webkit_uri_scheme_response_set_content_type(response, content_type);
+    SoupMessageHeaders *out = soup_message_headers_new(SOUP_MESSAGE_HEADERS_RESPONSE);
+    if (rh != NULL) soup_message_headers_foreach(rh, reach_header_append_response, out);
+    webkit_uri_scheme_response_set_http_headers(response, out);
+    if (msg != NULL)
+        g_object_set_data_full(G_OBJECT(stream), "reach-local-msg", g_object_ref(msg), g_object_unref);
+    webkit_uri_scheme_request_finish_with_response(p->request, response);
+    g_object_unref(stream);
+    reach_proxy_free(p);
+}
+
+static void reach_send_actual(ReachProxy *p) {
+    SoupMessage *msg = reach_build_message(p, p->method);
+    if (msg == NULL) {
+        reach_proxy_fail(p, G_IO_ERROR_FAILED, "could not create local request");
+        return;
+    }
+    p->current = msg;
+    soup_session_send_async(p->app->reach_session, msg, G_PRIORITY_DEFAULT, p->cancellable,
+                            on_reach_actual, p);
+}
+
+static void on_reach_view_destroy(GtkWidget *widget, gpointer data) {
+    (void)widget;
+    ReachProxy *p = data;
+    if (p != NULL && p->cancellable != NULL) g_cancellable_cancel(p->cancellable);
+}
+
+static gboolean reach_method_valid(const char *method) {
+    if (method == NULL || method[0] == '\0' || strlen(method) > 20) return FALSE;
+    for (const char *c = method; *c != '\0'; c++) {
+        if (!(g_ascii_isalnum(*c) || *c == '-' || *c == '_')) return FALSE;
+    }
+    return g_ascii_strcasecmp(method, "CONNECT") != 0 &&
+           g_ascii_strcasecmp(method, "TRACE") != 0;
+}
+
+static void reach_request_fail(WebKitURISchemeRequest *request, GIOErrorEnum code, const char *message) {
+    GError *error = g_error_new_literal(G_IO_ERROR, code, message);
+    webkit_uri_scheme_request_finish_error(request, error);
+    g_error_free(error);
+}
+
+static void on_local_reach_scheme(WebKitURISchemeRequest *request, gpointer data) {
+    (void)data;
+    char *token = NULL;
+    char *target = NULL;
+    if (!reach_local_parse_request_uri(webkit_uri_scheme_request_get_uri(request), &token, &target)) {
+        reach_request_fail(request, G_IO_ERROR_PERMISSION_DENIED, "Not a local server request");
+        g_free(token);
+        g_free(target);
+        return;
+    }
+    WebKitWebView *view = webkit_uri_scheme_request_get_web_view(request);
+    Tab *tab = view != NULL ? g_object_get_data(G_OBJECT(view), "tab") : NULL;
+    App *app = tab != NULL ? tab->app : NULL;
+    const char *expected = view != NULL ? g_object_get_data(G_OBJECT(view), "search-reach-token") : NULL;
+    const char *page_uri = view != NULL ? webkit_web_view_get_uri(view) : NULL;
+    if (app == NULL || expected == NULL || strcmp(token, expected) != 0 ||
+        page_uri == NULL || !reach_local_enabled_for_uri(app, page_uri)) {
+        reach_request_fail(request, G_IO_ERROR_PERMISSION_DENIED,
+                           "Reach Servers on This Computer is not enabled for this site");
+        g_free(token);
+        g_free(target);
+        return;
+    }
+    g_free(token);
+    const char *method = webkit_uri_scheme_request_get_http_method(request);
+    if (method == NULL || method[0] == '\0') method = "GET";
+    if (!reach_method_valid(method)) {
+        reach_request_fail(request, G_IO_ERROR_PERMISSION_DENIED,
+                           "Method not allowed for local servers");
+        g_free(target);
+        return;
+    }
+    ReachProxy *p = g_new0(ReachProxy, 1);
+    p->request = g_object_ref(request);
+    p->view = view != NULL ? g_object_ref(view) : NULL;
+    p->app = app;
+    p->target_url = target;
+    p->method = g_strdup(method);
+    p->headers = g_ptr_array_new_with_free_func(reach_header_free);
+    p->cancellable = g_cancellable_new();
+    SoupMessageHeaders *req_headers = webkit_uri_scheme_request_get_http_headers(request);
+    const char *request_origin = NULL;
+    if (req_headers != NULL) {
+        soup_message_headers_foreach(req_headers, reach_header_collect, p->headers);
+        request_origin = soup_message_headers_get_one(req_headers, "Origin");
+        p->content_type = g_strdup(soup_message_headers_get_one(req_headers, "Content-Type"));
+    }
+    if (request_origin != NULL && request_origin[0] != '\0')
+        p->origin = g_strdup(request_origin);
+    else
+        p->origin = reach_origin_from_uri(page_uri);
+    if (g_ascii_strcasecmp(method, "GET") != 0 && g_ascii_strcasecmp(method, "HEAD") != 0)
+        p->body = reach_request_body(request);
+    if (p->view != NULL)
+        g_signal_connect(p->view, "destroy", G_CALLBACK(on_reach_view_destroy), p);
+
+    const char **names = g_new0(const char *, p->headers->len + 1);
+    guint n_names = 0;
+    for (guint i = 0; i < p->headers->len; i++) {
+        ReachHeader *h = g_ptr_array_index(p->headers, i);
+        names[n_names++] = h->name;
+    }
+    gboolean preflight = p->origin != NULL && p->origin[0] != '\0' &&
+                         reach_local_needs_preflight(p->method, p->content_type, names, n_names);
+    g_free(names);
+    if (preflight) reach_send_preflight(p);
+    else reach_send_actual(p);
+}
+
 static void on_uri_scheme(WebKitURISchemeRequest *request, gpointer data) {
     (void)data;
     App *app = g_front_app;
@@ -22511,6 +23029,7 @@ static void menu_perform(App *app, const char *id, GVariant *value) {
                                 : state;
             devmode_set(app->devmode, uri, want, app->settings->developer_local);
             devmode_save(app->devmode);
+            reach_local_refresh_all(app);
         }
     } else if (strcmp(id, "full-screen") == 0) {
         gboolean want = value == NULL ? !gtk_window_is_fullscreen(GTK_WINDOW(app->window)) : state;
@@ -23373,6 +23892,21 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     app->update_client = update_client_new();
     if (testing != NULL && testing[0] != '\0')
         update_client_set_allow_http_loopback(app->update_client, TRUE);
+    const char *test_cert_file = g_getenv("SEARCH_TEST_TLS_CERT");
+    if (testing != NULL && testing[0] != '\0' && test_cert_file != NULL && test_cert_file[0] != '\0') {
+        // UI tests run a local https server with a throw-away certificate.
+        GError *cert_error = NULL;
+        GTlsCertificate *test_cert = g_tls_certificate_new_from_file(test_cert_file, &cert_error);
+        if (test_cert != NULL) {
+            webkit_network_session_allow_tls_certificate_for_host(
+                webkit_network_session_get_default(), test_cert, "localhost");
+            g_object_unref(test_cert);
+        } else {
+            g_warning("search: test TLS certificate %s not loaded: %s", test_cert_file,
+                      cert_error != NULL ? cert_error->message : "unknown error");
+            if (cert_error != NULL) g_error_free(cert_error);
+        }
+    }
     update_client_set_proxy(app->update_client, app->settings->proxy);
     app->reader_js = load_script("/app/search/reader.js");
     app->login_js = load_script("/app/search/login.js");
@@ -23396,6 +23930,10 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     app->find_js = load_script("/app/search/find.js");
     app->autoscroll_js = load_script("/app/search/autoscroll.js");
     app->scroll_js = load_script("/app/search/scroll.js");
+    app->reach_local_js = load_script("/app/search/reach-local.js");
+    app->reach_session = soup_session_new_with_options("max-conns", 64u,
+                                                      "max-conns-per-host", 64u, NULL);
+    soup_session_set_timeout(app->reach_session, 0);
     app->doc_js = load_script("/app/search/doc.js");
     app->ai_js = load_script("/app/search/ai-page.js");
     app->doc_session = soup_session_new();
@@ -24202,6 +24740,17 @@ static void app_build_window(App *app, gboolean restore) {
     if (rt == NULL || !rt->scheme_registered) {
         webkit_web_context_register_uri_scheme(webkit_web_context_get_default(), "search", on_uri_scheme, NULL, NULL);
         if (rt != NULL) rt->scheme_registered = TRUE;
+    }
+    if (rt == NULL || !rt->local_scheme_registered) {
+        WebKitWebContext *wk_context = webkit_web_context_get_default();
+        webkit_web_context_register_uri_scheme(wk_context, REACH_LOCAL_SCHEME,
+                                               on_local_reach_scheme, NULL, NULL);
+        WebKitSecurityManager *security = webkit_web_context_get_security_manager(wk_context);
+        if (security != NULL) {
+            webkit_security_manager_register_uri_scheme_as_secure(security, REACH_LOCAL_SCHEME);
+            webkit_security_manager_register_uri_scheme_as_cors_enabled(security, REACH_LOCAL_SCHEME);
+        }
+        if (rt != NULL) rt->local_scheme_registered = TRUE;
     }
 
     gboolean restored = FALSE;
