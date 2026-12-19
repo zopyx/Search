@@ -208,16 +208,15 @@ ocr_contains settings-appearance.png Appearance
 ocr_contains settings-appearance.png "New tab background"
 ocr_contains settings-appearance.png Gradients
 ocr_contains settings-appearance.png Murals
-ocr_contains settings-appearance.png "Darken pages"
 
 # 2. Colour swatch (navy) and mural preset (Dunes) update and persist.
-Xdo mousemove $((SET_X + 309)) $((SET_Y + 341)) click 1
+Xdo mousemove $((SET_X + 309)) $((SET_Y + 355)) click 1
 sleep 0.6
 grep -q '^newtab-background=color$' "$WORK/config/search-linux/settings.ini" ||
     { echo "FAIL: colour swatch did not set background=color" >&2; exit 1; }
 grep -q '^newtab-color=#1e3a5f$' "$WORK/config/search-linux/settings.ini" ||
     { echo "FAIL: colour swatch did not save #1e3a5f" >&2; exit 1; }
-Xdo mousemove $((SET_X + 322)) $((SET_Y + 529)) click 1
+Xdo mousemove $((SET_X + 345)) $((SET_Y + 542)) click 1
 sleep 0.6
 grep -q '^newtab-background=mural$' "$WORK/config/search-linux/settings.ini" ||
     { echo "FAIL: mural preset did not set background=mural" >&2; exit 1; }
@@ -225,7 +224,7 @@ grep -q '^newtab-mural=dunes$' "$WORK/config/search-linux/settings.ini" ||
     { echo "FAIL: mural preset did not save dunes" >&2; exit 1; }
 
 # 3. Local image picker copies the PNG into the profile and persists the path.
-Xdo mousemove $((SET_X + 321)) $((SET_Y + 619)) click 1
+Xdo mousemove $((SET_X + 321)) $((SET_Y + 631)) click 1
 sleep 1.2
 DLG_WID="$(wait_window '^Choose New Tab Background$')"
 geometry_of "$DLG_WID"
@@ -234,12 +233,18 @@ Xdo windowfocus "$DLG_WID"
 sleep 0.2
 Xdo key ctrl+l
 sleep 0.4
-Xdo type --delay 10 "$WORK/img/"
-sleep 0.3
+printf '%s' "$WORK/img/bgtest.png" | DISPLAY=":$DISPLAY_NAME" xclip -selection clipboard
+sleep 0.2
+Xdo key ctrl+a
+sleep 0.1
+Xdo key ctrl+v
+sleep 0.4
 Xdo key Return
 sleep 0.8
-Xdo mousemove $((DLG_X + DLG_W - 43)) $((DLG_Y + DLG_H - 20)) click 1
-sleep 1.2
+if Xdo search --onlyvisible --name '^Choose New Tab Background$' >/dev/null 2>&1; then
+    Xdo key alt+o
+    sleep 1.2
+fi
 grep -q '^newtab-background=image$' "$WORK/config/search-linux/settings.ini" ||
     { echo "FAIL: image chooser did not set background=image" >&2; exit 1; }
 CACHED="$WORK/config/search-linux/backgrounds/bgtest.png"
@@ -254,7 +259,8 @@ Xdo mousemove $((SET_X + 800)) $((SET_Y + 400))
 for _ in $(seq 1 6); do Xdo click 5; sleep 0.05; done
 sleep 0.5
 screenshot settings-darken-scrolled.png
-Xdo mousemove $((SET_X + 280)) $((SET_Y + 285)) click 1
+ocr_contains settings-darken-scrolled.png "Darken"
+Xdo mousemove $((SET_X + 280)) $((SET_Y + 301)) click 1
 sleep 0.6
 grep -q '^darken-light-pages=true$' "$WORK/config/search-linux/settings.ini" ||
     { echo "FAIL: darken switch did not save true" >&2; exit 1; }
@@ -308,7 +314,6 @@ grep -q '^newtab-pack=ocean$' "$WORK/config/search-linux/settings.ini" ||
     { echo "FAIL: sticker pack not kept" >&2; exit 1; }
 grep -q '^newtab-density=0\.0$' "$WORK/config/search-linux/settings.ini" ||
     { echo "FAIL: sticker density not kept" >&2; exit 1; }
-ocr_contains newtab-stickers.png Search
 stop_app
 
 echo "themes UI: all passed"

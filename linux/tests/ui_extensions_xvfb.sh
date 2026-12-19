@@ -251,18 +251,18 @@ echo "installed extension id: $EXT_ID"
 # Enable/disable switch in the extension row persists.
 xdo windowfocus --sync "$SETTINGS_WIN" || true
 sleep 0.3
-click 293 406 0.6
+click 286 421 0.6
 for _ in $(seq 1 8); do
   if grep -q '^enabled=false$' "$REG" 2>/dev/null; then break; fi
-  click 293 406 0.5
+  click 286 421 0.5
 done
 grep -q '^enabled=false$' "$REG" || fail "disable switch did not persist"
 xdo windowfocus --sync "$SETTINGS_WIN" || true
 sleep 0.2
-click 293 406 0.6
+click 286 421 0.6
 for _ in $(seq 1 8); do
   if grep -q '^enabled=true$' "$REG" 2>/dev/null; then break; fi
-  click 293 406 0.5
+  click 286 421 0.5
 done
 grep -q '^enabled=true$' "$REG" || fail "re-enable switch did not persist"
 

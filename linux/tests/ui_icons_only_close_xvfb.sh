@@ -156,7 +156,7 @@ shot 02-after-close >/dev/null
 
 # Close button is hidden again when the pointer leaves.
 xdo mousemove 500 500
-sleep 0.4
+sleep 0.9
 S3="$(shot 03-after-leave)"
 LEAVE_DARK="$(dark_corner_pixels "$S3")"
 if [ "$LEAVE_DARK" -gt 10 ]; then

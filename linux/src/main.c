@@ -1918,6 +1918,11 @@ static void close_tab(App *app, Tab *tab) {
         g_signal_handlers_disconnect_by_data(fc, tab);
         WebKitWebInspector *inspector = tab_inspector(tab);
         if (inspector != NULL) g_signal_handlers_disconnect_by_data(inspector, tab);
+        if (WEBKIT_IS_WEB_VIEW(view)) {
+            WebKitUserContentManager *ucm =
+                webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(view));
+            if (ucm != NULL) g_signal_handlers_disconnect_by_data(ucm, tab);
+        }
         g_signal_handlers_disconnect_by_data(view, tab);
         ext_pending_drop_view(app, WEBKIT_WEB_VIEW(view));
     }
@@ -5056,6 +5061,11 @@ static void free_space_tabs(App *app, Space *space) {
         if (view != NULL) {
             WebKitFindController *fc = webkit_web_view_get_find_controller(WEBKIT_WEB_VIEW(view));
             g_signal_handlers_disconnect_by_data(fc, tab);
+            if (WEBKIT_IS_WEB_VIEW(view)) {
+                WebKitUserContentManager *ucm =
+                    webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(view));
+                if (ucm != NULL) g_signal_handlers_disconnect_by_data(ucm, tab);
+            }
             g_signal_handlers_disconnect_by_data(view, tab);
         }
         g_signal_handlers_disconnect_by_data(row, tab);
