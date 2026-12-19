@@ -71,8 +71,8 @@ static const SettingsPageInfo pages[] = {
      "Proxy, translation endpoint, settings transfer and reset.",
      "advanced proxy endpoint transfer export import reset defaults settings.ini shortcuts.ini"},
     {"integration", "Integration",
-     "Default browser registration, desktop notifications and macOS-only services.",
-     "integration desktop default browser xdg mime handler notification macos icloud handoff services"},
+     "Default browser registration, desktop notifications, mailto handler and macOS-only services.",
+     "integration desktop default browser xdg mime handler notification macos icloud handoff services mailto webmail email"},
 };
 
 static const SettingsEntry entries[] = {
@@ -95,6 +95,12 @@ static const SettingsEntry entries[] = {
     {"integration.notifications", "integration", "Download notifications",
      "Show a desktop notification through GNotification when a download finishes.",
      "integration desktop notifications gnotification download complete"},
+    {"integration.mailto", "integration", "Handle mailto: links",
+     "Register Search as the desktop mailto handler and open mailto links in a webmail compose URL or with xdg-email.",
+     "integration mailto email webmail handler xdg-email gmail outlook fastmail compose links"},
+    {"integration.webmail-url", "integration", "Webmail URL",
+     "Compose URL template with {to}, {subject}, {body}, {cc} and {bcc} for mailto links; empty uses xdg-email.",
+     "integration webmail mailto url template compose gmail outlook fastmail xdg-email"},
     {"integration.services", "integration", "macOS-only services",
      "iCloud sync, Handoff, Messages codes, Apple Passwords, App Store and the Mac updater are not available on Linux.",
      "integration macos icloud handoff messages apple passwords app store updater unavailable services"},

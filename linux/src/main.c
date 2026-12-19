@@ -684,6 +684,7 @@ static void update_private_indicator(App *app);
 static char *tab_hides_css(Tab *tab, const char *host);
 static void tab_add_private_hide(Tab *tab, const char *host, const char *selector);
 static void open_link_tab(App *app, Tab *from, const char *uri, gboolean is_private, gboolean split);
+static gboolean handle_mailto_uri(App *app, Tab *from, const char *uri);
 static void on_menu_closed(GtkPopover *popover, gpointer data);
 static gboolean on_context_menu(WebKitWebView *view, WebKitContextMenu *menu, WebKitHitTestResult *hit, gpointer data);
 static void activate_tab(App *app, Tab *tab);
@@ -1945,6 +1946,17 @@ static gboolean on_view_decide_policy(WebKitWebView *view, WebKitPolicyDecision 
         WebKitURIRequest *request = action ? webkit_navigation_action_get_request(action) : NULL;
         const char *uri = request ? webkit_uri_request_get_uri(request) : NULL;
         if (uri != NULL) {
+            // mailto: links are handed to the opt-in handler (webmail compose
+            // URL or xdg-email) when it is enabled; otherwise the desktop's
+            // own mail handler stays in charge and WebKit's decision stands.
+            if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION &&
+                g_ascii_strncasecmp(uri, "mailto:", 7) == 0 &&
+                tab->app != NULL && tab->app->settings != NULL &&
+                tab->app->settings->mailto_handler_enabled) {
+                handle_mailto_uri(tab->app, tab, uri);
+                webkit_policy_decision_ignore(decision);
+                return TRUE;
+            }
             adblock_tab_apply(tab, uri);
             // Our own generated document page loading in about:blank; let
             // WebKit finish it without treating it as a user navigation.
@@ -11578,6 +11590,11 @@ typedef struct {
 
     // Integration page
     GtkWidget *integration_status;
+    GtkWidget *integration_mailto_switch;
+    GtkWidget *integration_webmail_entry;
+    GtkWidget *integration_webmail_preset;
+    GtkWidget *integration_webmail_status;
+    gboolean integration_webmail_syncing;
 
     // Privacy page
     GtkWidget *privacy_status;
@@ -12784,6 +12801,124 @@ static void integration_report(SettingsUi *ui, const char *headline, const GErro
     g_free(status);
 }
 
+static void integration_webmail_set_status(SettingsUi *ui, const char *text) {
+    if (ui != NULL && ui->integration_webmail_status != NULL &&
+        GTK_IS_LABEL(ui->integration_webmail_status))
+        gtk_label_set_text(GTK_LABEL(ui->integration_webmail_status), text ? text : "");
+}
+
+static void integration_webmail_validate(SettingsUi *ui, const char *url) {
+    if (ui == NULL) return;
+    if (url == NULL || url[0] == '\0') {
+        integration_webmail_set_status(ui, "");
+        return;
+    }
+    GError *error = NULL;
+    if (!desktop_webmail_template_valid(url, &error)) {
+        integration_webmail_set_status(ui, error != NULL ? error->message : "");
+    } else {
+        integration_webmail_set_status(ui, "");
+    }
+    g_clear_error(&error);
+}
+
+static void integration_webmail_sync_preset(SettingsUi *ui, const char *url) {
+    if (ui == NULL || ui->integration_webmail_preset == NULL) return;
+    gsize count = 0;
+    const DesktopWebmailProvider *providers = desktop_webmail_providers(&count);
+    guint index = (guint)count + 1; // Custom URL…
+    if (url == NULL || url[0] == '\0') {
+        index = 0;
+    } else {
+        for (guint i = 0; i < count; i++) {
+            if (g_strcmp0(url, providers[i].template) == 0) {
+                index = i + 1;
+                break;
+            }
+        }
+    }
+    ui->integration_webmail_syncing = TRUE;
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(ui->integration_webmail_preset), index);
+    ui->integration_webmail_syncing = FALSE;
+}
+
+static void on_webmail_url_changed(GtkEditable *editable, gpointer data) {
+    SettingsUi *ui = data;
+    App *app = ui != NULL ? ui->app : NULL;
+    if (app == NULL || app->settings == NULL) return;
+    const char *raw = gtk_editable_get_text(editable);
+    char *trimmed = g_strstrip(g_strdup(raw != NULL ? raw : ""));
+    g_free(app->settings->webmail_url);
+    app->settings->webmail_url = trimmed;
+    settings_save(app->settings);
+    integration_webmail_validate(ui, trimmed);
+    if (!ui->integration_webmail_syncing) integration_webmail_sync_preset(ui, trimmed);
+    if (app->settings->mailto_handler_enabled) integration_refresh_status(ui);
+}
+
+static void on_webmail_preset_changed(GObject *drop, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    SettingsUi *ui = data;
+    App *app = ui != NULL ? ui->app : NULL;
+    if (ui == NULL || ui->integration_webmail_syncing || app == NULL || app->settings == NULL) return;
+    guint index = gtk_drop_down_get_selected(GTK_DROP_DOWN(drop));
+    gsize count = 0;
+    const DesktopWebmailProvider *providers = desktop_webmail_providers(&count);
+    if (index > count) return; // Custom URL…: keep whatever the entry holds
+    const char *tpl = index == 0 ? "" : providers[index - 1].template;
+    if (g_strcmp0(tpl, app->settings->webmail_url) != 0 &&
+        ui->integration_webmail_entry != NULL && GTK_IS_EDITABLE(ui->integration_webmail_entry)) {
+        gtk_editable_set_text(GTK_EDITABLE(ui->integration_webmail_entry), tpl);
+    }
+}
+
+static gboolean integration_apply_mailto_state(gboolean enable, GError **error) {
+    char *launcher = desktop_launcher_path(NULL);
+    char *path = NULL;
+    gboolean ok = desktop_install_entry_for(launcher, enable, &path, error);
+    g_free(path);
+    g_free(launcher);
+    if (!ok) return FALSE;
+    if (enable) return desktop_register_mailto(error);
+    return desktop_unregister_mailto(error);
+}
+
+static void on_mailto_handler_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    SettingsUi *ui = data;
+    App *app = ui != NULL ? ui->app : NULL;
+    if (app == NULL || app->settings == NULL) return;
+    gboolean active = gtk_switch_get_active(GTK_SWITCH(sw));
+    if (active == app->settings->mailto_handler_enabled) return;
+    if (active && app->settings->webmail_url != NULL && app->settings->webmail_url[0] != '\0') {
+        GError *verr = NULL;
+        if (!desktop_webmail_template_valid(app->settings->webmail_url, &verr)) {
+            integration_webmail_set_status(ui, verr != NULL ? verr->message : "");
+            g_clear_error(&verr);
+            gtk_switch_set_active(GTK_SWITCH(sw), FALSE);
+            return;
+        }
+    }
+    app->settings->mailto_handler_enabled = active;
+    settings_save(app->settings);
+    GError *error = NULL;
+    if (!integration_apply_mailto_state(active, &error)) {
+        app->settings->mailto_handler_enabled = !active;
+        settings_save(app->settings);
+        gtk_switch_set_active(GTK_SWITCH(sw), !active);
+        integration_report(ui,
+                           active ? "Could not register Search as the mailto handler"
+                                  : "Could not unregister the mailto handler",
+                           error);
+        g_clear_error(&error);
+        return;
+    }
+    integration_report(ui,
+                       active ? "Enabled mailto link handling (x-scheme-handler/mailto)."
+                              : "Disabled mailto link handling.",
+                       NULL);
+}
+
 static void on_integration_install_clicked(GtkButton *button, gpointer data) {
     (void)button;
     SettingsUi *ui = data;
@@ -12886,6 +13021,58 @@ static GtkWidget *build_integration_page(SettingsUi *ui) {
     gtk_label_set_max_width_chars(GTK_LABEL(services), 80);
     gtk_widget_add_css_class(services, "hint");
     gtk_box_append(GTK_BOX(box), settings_label_row("macOS-only services", NULL, services));
+
+    // Mailto links / webmail handler (opt-in): appended after the macOS-only
+    // services block so the existing Integration rows keep their order.
+    GtkWidget *mailto_switch = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(mailto_switch), app->settings->mailto_handler_enabled);
+    g_signal_connect(mailto_switch, "notify::active", G_CALLBACK(on_mailto_handler_switch), ui);
+    ui->integration_mailto_switch = mailto_switch;
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Handle mailto: links",
+                                      "Registers Search as the desktop mailto handler (x-scheme-handler/mailto "
+                                      "in the .desktop entry and xdg-mime default) and opens mailto links from "
+                                      "pages and other apps with the webmail URL below, or with your desktop mail "
+                                      "app through xdg-email when no URL is set. Off leaves mailto links to the "
+                                      "desktop's own handler.",
+                                      mailto_switch));
+
+    GtkWidget *webmail_controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    static const char *webmail_preset_names[] = {
+        "External mail app (xdg-email)", "Gmail", "Outlook", "Fastmail", "Custom URL…", NULL};
+    GtkWidget *preset = gtk_drop_down_new_from_strings(webmail_preset_names);
+    ui->integration_webmail_preset = preset;
+    GtkWidget *webmail_entry = gtk_entry_new();
+    gtk_editable_set_text(GTK_EDITABLE(webmail_entry),
+                          app->settings->webmail_url != NULL ? app->settings->webmail_url : "");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(webmail_entry),
+                                   "https://example.com/compose?to={to}&subject={subject}&body={body}");
+    gtk_widget_set_hexpand(webmail_entry, TRUE);
+    gtk_widget_set_size_request(webmail_entry, 360, -1);
+    g_signal_connect(webmail_entry, "changed", G_CALLBACK(on_webmail_url_changed), ui);
+    g_signal_connect(preset, "notify::selected", G_CALLBACK(on_webmail_preset_changed), ui);
+    gtk_box_append(GTK_BOX(webmail_controls), preset);
+    gtk_box_append(GTK_BOX(webmail_controls), webmail_entry);
+    ui->integration_webmail_entry = webmail_entry;
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Webmail URL",
+                                      "Compose URL template with {to}, {subject}, {body}, {cc} and {bcc} "
+                                      "(http:// or https://, must contain {to}). Gmail, Outlook and Fastmail "
+                                      "presets are in the list; leave the URL empty to hand mailto links to your "
+                                      "desktop mail app through xdg-email.",
+                                      webmail_controls));
+    GtkWidget *webmail_status = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(webmail_status), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(webmail_status), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(webmail_status), 80);
+    gtk_widget_add_css_class(webmail_status, "hint");
+    gtk_widget_set_margin_start(webmail_status, 16);
+    gtk_widget_set_margin_end(webmail_status, 16);
+    gtk_widget_set_margin_bottom(webmail_status, 12);
+    ui->integration_webmail_status = webmail_status;
+    gtk_box_append(GTK_BOX(box), webmail_status);
+    integration_webmail_sync_preset(ui, app->settings->webmail_url);
+    integration_webmail_validate(ui, app->settings->webmail_url);
 
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
     return scroll;
@@ -27950,20 +28137,77 @@ static void on_settings_changed(GObject *settings, GParamSpec *spec, gpointer da
 
 static char **startup_urls = NULL; // links handed to the program on the command line
 
+// Open one already-normalized URL: reuse a blank active tab or add a new tab.
+static void open_cli_url(App *app, const char *url) {
+    if (app == NULL || url == NULL || url[0] == '\0') return;
+    Tab *tab = app->active;
+    const char *current = tab ? tab_url(tab) : NULL;
+    if (tab && current == NULL) {
+        tab->newtab = FALSE;
+        hide_entry(app);
+        webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), url);
+    } else {
+        app_open_tab(app, url);
+    }
+}
+
+// Handle a mailto: URI (from a page link or handed over on the command line):
+// translate it into the configured webmail compose URL and open it in a tab,
+// or fall back to the desktop mail app through xdg-email. Invalid URIs and
+// invalid templates fall back to xdg-email only after validation, so a bad
+// template (javascript:, missing {to}) can never be turned into a page URL.
+static gboolean handle_mailto_uri(App *app, Tab *from, const char *uri) {
+    if (app == NULL || uri == NULL) return FALSE;
+    DesktopMailto mailto;
+    GError *error = NULL;
+    if (!desktop_mailto_parse(uri, &mailto, &error)) {
+        g_message("search: invalid mailto link: %s", error != NULL ? error->message : "malformed");
+        g_clear_error(&error);
+        return FALSE;
+    }
+    const char *tpl = app->settings != NULL ? app->settings->webmail_url : NULL;
+    char *compose = NULL;
+    if (tpl != NULL && tpl[0] != '\0') {
+        compose = desktop_mailto_compose_url_parsed(tpl, &mailto, &error);
+        if (compose == NULL && error != NULL) {
+            g_message("search: webmail URL rejected: %s", error->message);
+            g_clear_error(&error);
+        }
+    }
+    gboolean handled = FALSE;
+    if (compose != NULL) {
+        if (from != NULL && app->active_space != NULL) {
+            Space *space = from->space != NULL ? from->space : app->active_space;
+            gboolean stay_private = from->is_private;
+            Tab *tab = app_open_tab_ex(app, space, compose, FALSE, NULL, stay_private, FALSE,
+                                       stay_private ? from->network_session : NULL, NULL);
+            if (tab != NULL && app->active != tab) activate_tab(app, tab);
+        } else {
+            open_cli_url(app, compose);
+        }
+        g_free(compose);
+        handled = TRUE;
+    } else if (desktop_mailto_launch_external(uri, &error)) {
+        handled = TRUE;
+    } else {
+        g_message("search: could not open mailto link: %s",
+                  error != NULL ? error->message : "unknown error");
+    }
+    g_clear_error(&error);
+    desktop_mailto_clear(&mailto);
+    return handled;
+}
+
 static void open_cli_urls(App *app, char **urls) {
     if (app == NULL || urls == NULL) return;
     for (int i = 0; urls[i]; i++) {
+        if (g_ascii_strncasecmp(urls[i], "mailto:", 7) == 0) {
+            handle_mailto_uri(app, NULL, urls[i]);
+            continue;
+        }
         char *url = address_url_from_text(urls[i], settings_engine_template(app->settings->engine));
         if (url == NULL) continue;
-        Tab *tab = app->active;
-        const char *current = tab ? tab_url(tab) : NULL;
-        if (tab && current == NULL) {
-            tab->newtab = FALSE;
-            hide_entry(app);
-            webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), url);
-        } else {
-            app_open_tab(app, url);
-        }
+        open_cli_url(app, url);
         g_free(url);
     }
 }
