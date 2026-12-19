@@ -97,6 +97,14 @@ int main(void) {
     EXPECT(s->update_require_signature == TRUE, "signed update checksums required by default");
     EXPECT(s->fullscreen_hide_sidebar == TRUE, "hide sidebar in fullscreen by default");
     EXPECT(s->reduce_motion == FALSE, "motion enabled by default");
+    EXPECT(!settings_reduced_motion(s), "motion not reduced by default");
+    EXPECT(!settings_reduced_motion(NULL), "reduced motion helper NULL safe");
+    s->reduced_motion = TRUE;
+    EXPECT(settings_reduced_motion(s), "accessibility reduced motion stops motion");
+    s->reduced_motion = FALSE;
+    s->reduce_motion = TRUE;
+    EXPECT(settings_reduced_motion(s), "appearance reduce motion stops motion");
+    s->reduce_motion = FALSE;
     EXPECT(s->scrollbars == SCROLLBARS_SYSTEM, "system scrollbars by default");
     EXPECT(s->glass == FALSE, "glass off by default");
     EXPECT(s->encrypt_at_rest == FALSE, "at-rest encryption off by default");

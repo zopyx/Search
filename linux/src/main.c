@@ -1296,7 +1296,8 @@ static void apply_surface_settings(App *app) {
     if (app == NULL || app->window == NULL || app->settings == NULL) return;
     Settings *s = app->settings;
     GtkWidget *win = app->window;
-    set_css_class(win, "reduce-motion", s->reduce_motion);
+    gboolean reduced = settings_reduced_motion(s);
+    set_css_class(win, "reduce-motion", reduced);
     GdkDisplay *display = gtk_widget_get_display(win);
     gboolean composited = display != NULL && gdk_display_is_composited(display);
     // GTK CSS alpha needs a compositing display (Mutter, KWin, Xfwm4 with
@@ -1306,7 +1307,7 @@ static void apply_surface_settings(App *app) {
     set_css_class(win, "scrollbars-hidden", s->scrollbars == SCROLLBARS_HIDDEN);
     set_css_class(win, "fullscreen", gtk_window_is_fullscreen(GTK_WINDOW(win)));
     if (app->settings_window != NULL)
-        set_css_class(app->settings_window, "reduce-motion", s->reduce_motion);
+        set_css_class(app->settings_window, "reduce-motion", reduced);
     GtkWidget *revealers[] = {
         app->revealer, app->find_revealer, app->panel_revealer, app->switch_revealer,
         app->fill_revealer, app->popup_revealer, app->translate_revealer,
@@ -1316,7 +1317,7 @@ static void apply_surface_settings(App *app) {
         if (r == NULL || !GTK_IS_REVEALER(r)) continue;
         gint duration = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(r), "search-transition-ms"));
         gtk_revealer_set_transition_duration(GTK_REVEALER(r),
-                                             s->reduce_motion ? 0 : (guint)MAX(0, duration));
+                                             reduced ? 0 : (guint)MAX(0, duration));
     }
 }
 
@@ -1360,6 +1361,8 @@ static void tab_update_tooltip(Tab *tab) {
 // changes what is displayed.
 static char *tab_display_title(Tab *tab) {
     if (tab == NULL || tab->name == NULL) return g_strdup("");
+    // A private tab's title is never handed to TidyTitles (Mac TidyTitles.wanted).
+    if (tab->is_private) return g_strdup(tab->name);
     if (tab->app != NULL && tab->app->settings != NULL && tab->app->settings->tidy_titles)
         return titles_tidy(tab->name);
     return g_strdup(tab->name);
@@ -18920,7 +18923,7 @@ static void open_settings_on(App *app, const char *page_id) {
     gtk_window_set_default_size(GTK_WINDOW(dlg), 960, 720);
     gtk_widget_add_css_class(dlg, "settings-window");
     gtk_widget_add_css_class(dlg, gtk_widget_has_css_class(app->window, "dark") ? "dark" : "light");
-    if (app->settings != NULL && app->settings->reduce_motion)
+    if (app->settings != NULL && settings_reduced_motion(app->settings))
         gtk_widget_add_css_class(dlg, "reduce-motion");
     apply_accessibility_classes(dlg, app->settings);
     widget_set_accessible_label(dlg, i18n_tr("Settings"));
@@ -26531,7 +26534,7 @@ static void apply_layout(App *app) {
     GtkSettings *gtk_settings = gtk_settings_get_default();
     if (gtk_settings != NULL)
         g_object_set(gtk_settings, "gtk-enable-animations",
-                     !app->settings->reduced_motion, NULL);
+                     !settings_reduced_motion(app->settings), NULL);
     for (guint i = 0; i < app->spaces->len; i++) {
         Space *space = g_ptr_array_index(app->spaces, i);
         for (guint j = 0; j < space->tabs->len; j++) {

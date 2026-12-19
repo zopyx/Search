@@ -445,8 +445,8 @@ Tests/SearchTests/TabSwitchFocusTests.swift	swift	1		macos-only	macOS Secure Eve
 Tests/SearchTests/TabSwitcherTests.swift	swift	8		pending	Ctrl+K text switcher exists; card previews/back-and-behind not ported/tested
 Tests/SearchTests/TabTearOffTests.swift	swift	5		pending	Tab tear-off to new window not implemented in Linux (issue #32: no window-without-pins option)
 Tests/SearchTests/TestWorld.swift	swift	1		macos-only	XCTest test-world/NoWindows harness scaffolding; Linux has its own test harness
-Tests/SearchTests/TidyTitlesSearchTests.swift	swift	2		pending	TidyTitles tested (test_titles.c, ui_accessibility_xvfb.sh); search/copy own-title cases untested
-Tests/SearchTests/TidyTitlesTests.swift	swift	8		pending	rule-based tidying covered by test_titles.c/ui_accessibility_xvfb.sh; AI/model title behavior untested
+Tests/SearchTests/TidyTitlesSearchTests.swift	swift	2		pending	TidyTitles and own-title tab offers search covered by test_titles.c/ui_a11y_tidy_xvfb.sh; copied-link/new-tab-tile own-title cases untested
+Tests/SearchTests/TidyTitlesTests.swift	swift	8		pending	rule-based tidying and Mac plain/place/clean rules covered by test_titles.c, ui_accessibility_xvfb.sh and ui_a11y_tidy_xvfb.sh; AI/model title behavior is macOS-only
 Tests/SearchTests/TilePinTests.swift	swift	1		pending	new-tab site tiles / pin reuse not in Linux port
 Tests/SearchTests/ToolbarTests.swift	swift	4		pending	Address-above-page toolbar layout is not in Linux (field overlays the page); glass hairline is AppKit rendering
 Tests/SearchTests/TopEdgeTests.swift	swift	16		macos-only	Full-screen menu bar/title bar top-edge reveal and traffic-light geometry are AppKit/macOS-only

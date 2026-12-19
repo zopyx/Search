@@ -64,22 +64,31 @@ so the frame is rebuilt in GTK.
 - **Accessibility** (Settings › Accessibility): high-contrast text (stronger
   colours for tab titles, headings and hints, `.high-contrast-tabs`), larger
   roomier tabs (`.roomy-tabs`), reduced motion (turns off GTK animations and
-  adds `.reduced-motion`), visible focus rings (`.focus-rings`, an outline and
-  ring around the focused control via `:focus-visible`, switchable with
-  `.no-focus-rings`) and **Tidy tab titles**. TidyTitles trims whitespace,
+  CSS transitions and adds `.reduced-motion` / `.reduce-motion`; either the
+  Accessibility switch `reduced-motion` or Appearance › Reduce motion
+  `reduce-motion` stops revealer durations and animations through
+  `settings_reduced_motion()`), visible focus rings (`.focus-rings`, an
+  outline and ring around the focused control via `:focus-visible`, switchable
+  with `.no-focus-rings`) and **Tidy tab titles**. TidyTitles trims whitespace,
   strips unread counters and noisy site suffixes such as ` - YouTube` or
-  ` | GitHub`, and shortens very long titles to 64 characters, UTF-8 safely
-  (`src/titles.c`); the real page title stays in `tab->name` for history,
-  sessions and the window title, and only the tab/top-strip label changes.
-  Persisted in `settings.ini` as `high-contrast-tabs`, `roomy-tabs`,
-  `reduced-motion`, `focus-rings` and `tidy-titles`. Keyboard focus reaches
-  the sidebar buttons, tab close buttons, top tabs, menus, panels, dialogs and
-  popovers; icon-only buttons and tab rows carry accessible labels through
-  `gtk_accessible_update_property()` (GTK 4 `GtkAccessible`) and tooltips, and
-  settings rows label their controls from the heading/hint.
+  ` | GitHub`, and shortens titles to 48 characters (`TITLES_LONGEST`, Mac
+  `TidyTitles.longest`), UTF-8 safely (`src/titles.c`); the module also ports
+  the Mac's pure `plain()` counter stripping, `place()` host/path extraction
+  and `clean()` answer rules (48-character word-boundary cut, quote/stop
+  trimming, three-quarter length guard). The real page title stays in
+  `tab->name` for history, sessions, the window title, tab offers/copied
+  links and the string a page's search matches, so words cut by the tidy pass
+  stay findable; only the tab/top-strip label changes, and private tabs are
+  never tidied. Persisted in `settings.ini` as `high-contrast-tabs`,
+  `roomy-tabs`, `reduced-motion`, `focus-rings` and `tidy-titles`. Keyboard
+  focus reaches the sidebar buttons, tab close buttons, top tabs, menus,
+  panels, dialogs and popovers; icon-only buttons and tab rows carry
+  accessible labels through `gtk_accessible_update_property()` (GTK 4
+  `GtkAccessible`) and tooltips, and settings rows label their controls from
+  the heading/hint.
 - **Internationalisation / German UI**: the UI strings are written in English
   in the sources; `src/i18n.c` holds a gettext-like `i18n_tr()` wrapper with a
-  built-in English/German catalogue (906 entries: every menu label and section
+  built-in English/German catalogue (945 entries: every menu label and section
   title, Settings page titles/descriptions, settings rows and hints, dialogs,
   buttons, tooltips, placeholders and file-filter names, plus the option
   labels of the dropdowns). `src/i18n_gtk.h`, included by `src/main.c` after
@@ -1811,7 +1820,7 @@ WebKit libraries to the helpers.
 | `src/bookmarks.c` | Bookmarks key file, folders, ordering, sort, HTML/INI export; optional AES-256-GCM sealing via `atrest.c` |
 | `src/settings.c` | Settings key file, defaults, export/import transfer, search engines (`Engine.swift`); scrollbar/motion/glass keys and page scrollbar CSS; optional AES-256-GCM sealing of `settings.ini` itself |
 | `src/settings_index.c` | Settings page map, page descriptions and search index |
-| `src/titles.c` | TidyTitles: title trimming, unread counters, noisy site suffixes, UTF-8 safe length limit |
+| `src/titles.c` | TidyTitles: title trimming, unread counters, noisy site suffixes, UTF-8 safe length limit, Mac `plain`/`place`/`clean` rules |
 | `src/i18n.c` | gettext-like `i18n_tr()` wrapper, language selection and a small English/German catalogue |
 | `src/settings_transfer.c` | Export/import `settings.ini` + `shortcuts.ini` as one transfer file |
 | `src/filters.c` | Custom filter list, Adblock-subset parser and WebKit rule compiler |
@@ -1871,7 +1880,7 @@ WebKit libraries to the helpers.
 | `search-mcp` | Stdio MCP server for AI tools (stdlib Python) |
 | `data/doc.js` | Document view controls: Edit/Preview toggle, Ctrl+S, Reload, Extract All |
 | `data/trackers.json` | Earlier precompiled tracker list (kept for reference) |
-  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_gotoselection.c`/`test_selection_js.js` (Go to selected address rules), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), `test_media_js.js` (What's playing watcher: cached media scan and state), `test_spaceproxy.c` and `ui_space_proxy_xvfb.sh` (per-space proxy parsing/routing; Work/Home/Direct routes, invalid address refused, unreachable proxy fails closed; display `:246`), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `test_screenshots.c` and `ui_downloads_xvfb.sh` (screenshots list in Downloads: naming rules, newest-first listing, open/show/remove, empty state, live desktop folder update; display `:137`), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_window_geometry_xvfb.sh` (per-window/per-profile geometry save, restore and clamp, display `:203`), `ui_http_client_cert_xvfb.sh` (persistent client certificate picker, keyring remember/enumeration, mTLS restart, display `:202`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
+  | `tests/` | Unit tests for the logic modules, including `test_omnibox.c` (keywords, e-mail typos, Clean Link, IDN, fuzzy, commands), `test_gotoselection.c`/`test_selection_js.js` (Go to selected address rules), `test_http_auth.c`, `test_neterror.c`, `test_desktop.c` (desktop entry text, Exec quoting, launcher path, write path), `test_titles.c`, `test_i18n.c`, `test_settings_index.c`, `test_settings_transfer.c`, `test_migration.c` and `tests/fixtures/` (browser bookmark/history/password fixture files), `test_reading.c`, `test_markdown.c`, `test_textfile.c`, `test_archive.c`, `test_docview.c`, `test_pip.c`/`test_pip_js.js` (PiP commands, frame/crop/blank helpers, page script), `test_media_js.js` (What's playing watcher: cached media scan and state), `test_spaceproxy.c` and `ui_space_proxy_xvfb.sh` (per-space proxy parsing/routing; Work/Home/Direct routes, invalid address refused, unreachable proxy fails closed; display `:246`), a local mock HTTP suggest endpoint (`test_suggest.c`), mock HTTP update checks/downloads (`test_updater.c`), mock endpoint and Xvfb UI tests for translation and omnibox (`ui_omnibox_xvfb.sh`, display `:69`), `test_autofill.c`/`test_autofill_js.js`, `ui_pip_xvfb.sh` (float video/audio, MPRIS, video fullscreen, display `:61`), `ui_updater_xvfb.sh` (updates, display `:57`), `ui_sidebar_xvfb.sh` (sidebar/tabs layouts, icons-only, media panel, display `:66`), `ui_themes_xvfb.sh` (new-tab backgrounds and page darkening, display `:65`), `ui_settings_xvfb.sh` (multipage settings, live search, reset, display `:64`), `ui_reader_xvfb.sh` (reader options, outline, find markers, wheel zoom, AutoScroll, scroll memory, display `:63`), `ui_documents_xvfb.sh` (Markdown/text/archive/remote/PDF, display `:62`), `ui_import_export_xvfb.sh` (Welcome + Import dialog, display `:58`), `ui_polish_xvfb.sh` (fullscreen, screenshot, pointer lock, motion/scrollbar/glass settings; display `:56`, xfwm4 compositor), `test_screenshots.c` and `ui_downloads_xvfb.sh` (screenshots list in Downloads: naming rules, newest-first listing, open/show/remove, empty state, live desktop folder update; display `:137`), `ui_http_auth_xvfb.sh` (HTTP/proxy auth, keyring, captive portal, DNS retry, display `:55`), `ui_window_geometry_xvfb.sh` (per-window/per-profile geometry save, restore and clamp, display `:203`), `ui_http_client_cert_xvfb.sh` (persistent client certificate picker, keyring remember/enumeration, mTLS restart, display `:202`), `ui_integration_xvfb.sh` (Settings › Integration, .desktop, single instance, download notification, display `:53`), `ui_accessibility_xvfb.sh` (Settings › Accessibility, TidyTitles and keyboard focus, display `:52`), `ui_a11y_tidy_xvfb.sh` (tidied tab label, tab offers search on the own title, private tab untidied; display `:207`), plus `ui_passwords_test.sh`, `ui_autofill_xvfb.sh` and `ui_windows_profiles_xvfb.sh` (Xvfb, display `:67`), `test_extensions.c` and `ui_extensions_xvfb.sh` (unpacked MV3 extension, popup, content script, chrome shim, display `:59`) |
 
 ## Memory and CPU
 

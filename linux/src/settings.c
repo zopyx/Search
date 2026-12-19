@@ -419,6 +419,10 @@ void settings_reset_defaults(Settings *s) {
     settings_defaults(s);
 }
 
+gboolean settings_reduced_motion(const Settings *s) {
+    return s != NULL && (s->reduce_motion || s->reduced_motion);
+}
+
 static const char *update_channel_text(UpdateChannel channel) {
     return channel == UPDATE_CHANNEL_BETA ? "beta" : "stable";
 }
