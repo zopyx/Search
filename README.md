@@ -25,12 +25,12 @@ The original **Search for macOS** by Office Commun is available at [searchbrowse
 [![Test parity CI](https://github.com/zopyx/Search/actions/workflows/test-parity.yml/badge.svg?branch=main)](https://github.com/zopyx/Search/actions/workflows/test-parity.yml)
 [![macOS original tests: 986 files](https://img.shields.io/badge/macOS_original_tests-986_files-007ec6)](linux/tests/TEST_OVERVIEW.md)
 [![XCTest functions: 3157](https://img.shields.io/badge/XCTest_functions-3157-007ec6)](linux/tests/TEST_OVERVIEW.md)
-[![Linux tests: 111 files](https://img.shields.io/badge/Linux_tests-111_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Linux tests: 112 files](https://img.shields.io/badge/Linux_tests-112_files-44cc11)](linux/tests/TEST_OVERVIEW.md)
 [![Linux-specific tests: 70](https://img.shields.io/badge/Linux--specific_tests-70-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Ported from macOS: 38 test files](https://img.shields.io/badge/Ported_from_macOS-38_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
-[![Tests passing: 111/111](https://img.shields.io/badge/Tests_passing-111%2F111-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![UI tests passing: 43/43](https://img.shields.io/badge/UI_tests_passing-43%2F43-44cc11)](linux/tests/TEST_OVERVIEW.md)
-[![Parity tracked: 152/986](https://img.shields.io/badge/Parity_tracked-152%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
+[![Ported from macOS: 39 test files](https://img.shields.io/badge/Ported_from_macOS-39_test_files-1f9d55)](linux/tests/TEST_OVERVIEW.md)
+[![Tests passing: 112/112](https://img.shields.io/badge/Tests_passing-112%2F112-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![UI tests passing: 44/44](https://img.shields.io/badge/UI_tests_passing-44%2F44-44cc11)](linux/tests/TEST_OVERVIEW.md)
+[![Parity tracked: 153/986](https://img.shields.io/badge/Parity_tracked-153%2F986-dfb317)](linux/tests/TEST_OVERVIEW.md)
 [![C unit coverage: 85.4%](https://img.shields.io/badge/C_unit_coverage-85.4%25-44cc11)](linux/tests/TEST_OVERVIEW.md)
 <!-- test-badges:end -->
 
