@@ -24099,7 +24099,9 @@ static void doc_open_local_archive(Tab *tab, const char *path, const char *uri) 
         return;
     }
     char *base = g_path_get_basename(path);
-    char *html = docview_archive_page(base, archive, "", tab->app->doc_js);
+    char *html = docview_archive_page(base, archive,
+                                      archive_is_encrypted(archive) ? "Encrypted — password required to extract" : "",
+                                      tab->app->doc_js);
     tab->doc_mode = DOC_ARCHIVE;
     g_free(tab->doc_path);
     tab->doc_path = g_strdup(path);
@@ -24288,7 +24290,82 @@ static char *archive_stem(const char *base) {
     return g_strdup(base);
 }
 
-static void doc_extract_archive(Tab *tab) {
+typedef struct {
+    Tab *tab;
+    GtkWidget *window;
+    GtkWidget *entry;
+} ArchivePasswordCtx;
+
+static void doc_extract_archive_run(Tab *tab, const char *password);
+
+static void archive_password_ctx_free(gpointer data) {
+    g_free(data);
+}
+
+static void on_archive_password_submit(GtkWidget *widget, gpointer data) {
+    (void)widget;
+    ArchivePasswordCtx *ctx = data;
+    Tab *tab = ctx->tab;
+    char *password = g_strdup(gtk_editable_get_text(GTK_EDITABLE(ctx->entry)));
+    gtk_window_destroy(GTK_WINDOW(ctx->window));
+    doc_extract_archive_run(tab, password);
+    g_free(password);
+}
+
+static void on_archive_password_cancel(GtkButton *button, gpointer data) {
+    (void)button;
+    ArchivePasswordCtx *ctx = data;
+    Tab *tab = ctx->tab;
+    gtk_window_destroy(GTK_WINDOW(ctx->window));
+    doc_eval_js(tab, "(function(){var b=document.getElementById('extract-btn');if(b)b.disabled=false;})()");
+}
+
+static void doc_archive_password_prompt(Tab *tab) {
+    if (tab == NULL || tab->app == NULL) return;
+    GtkWidget *dlg = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(dlg), "Enter Archive Password");
+    gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(tab->app->window));
+    gtk_window_set_modal(GTK_WINDOW(dlg), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 420, -1);
+    gtk_window_set_resizable(GTK_WINDOW(dlg), FALSE);
+    ArchivePasswordCtx *ctx = g_new0(ArchivePasswordCtx, 1);
+    ctx->tab = tab;
+    ctx->window = dlg;
+    g_object_set_data_full(G_OBJECT(dlg), "archive-password-ctx", ctx, archive_password_ctx_free);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(box, "settings-box");
+    GtkWidget *heading = gtk_label_new("Password required");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+    gtk_widget_add_css_class(heading, "heading");
+    gtk_box_append(GTK_BOX(box), heading);
+    GtkWidget *details = gtk_label_new("This archive is encrypted. Enter its password to extract the entries.");
+    gtk_label_set_xalign(GTK_LABEL(details), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(details), TRUE);
+    gtk_box_append(GTK_BOX(box), details);
+    GtkWidget *entry = gtk_entry_new();
+    gtk_entry_set_visibility(GTK_ENTRY(entry), FALSE);
+    g_signal_connect(entry, "activate", G_CALLBACK(on_archive_password_submit), ctx);
+    ctx->entry = entry;
+    gtk_box_append(GTK_BOX(box), entry);
+
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    GtkWidget *confirm = gtk_button_new_with_label("Extract");
+    gtk_widget_add_css_class(confirm, "suggested-action");
+    g_signal_connect(cancel, "clicked", G_CALLBACK(on_archive_password_cancel), ctx);
+    g_signal_connect(confirm, "clicked", G_CALLBACK(on_archive_password_submit), ctx);
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), confirm);
+    gtk_box_append(GTK_BOX(box), buttons);
+
+    gtk_window_set_child(GTK_WINDOW(dlg), box);
+    gtk_window_present(GTK_WINDOW(dlg));
+    gtk_widget_grab_focus(entry);
+}
+
+static void doc_extract_archive_run(Tab *tab, const char *password) {
     if (tab == NULL || tab->doc_mode != DOC_ARCHIVE || tab->doc_path == NULL) return;
     GError *error = NULL;
     Archive *archive = archive_open(tab->doc_path, &error);
@@ -24300,6 +24377,12 @@ static void doc_extract_archive(Tab *tab) {
         doc_eval_js(tab, "(function(){var b=document.getElementById('extract-btn');if(b)b.disabled=false;})()");
         return;
     }
+    if (archive_is_encrypted(archive) && (password == NULL || password[0] == '\0')) {
+        archive_free(archive);
+        doc_archive_password_prompt(tab);
+        return;
+    }
+    if (password != NULL) archive_set_password(archive, password);
     char *parent = g_path_get_dirname(tab->doc_path);
     char *base = g_path_get_basename(tab->doc_path);
     char *stem = archive_stem(base);
@@ -24323,6 +24406,10 @@ static void doc_extract_archive(Tab *tab) {
     g_free(stem);
     g_free(base);
     g_free(parent);
+}
+
+static void doc_extract_archive(Tab *tab) {
+    doc_extract_archive_run(tab, NULL);
 }
 
 static void doc_save_markdown(Tab *tab, const char *content) {

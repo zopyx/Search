@@ -167,8 +167,9 @@ char *docview_archive_page(const char *title, const Archive *archive, const char
             const ArchiveEntry *e = archive_entry(archive, i);
             char *name = esc(e->name);
             char *size = e->is_dir ? g_strdup("\xe2\x80\x94") : format_size(e->size);
-            g_string_append_printf(out, "<tr><td>%s%s%s", name,
+            g_string_append_printf(out, "<tr><td>%s%s%s%s", name,
                                    e->is_symlink ? "<span class=\"unsafe\">symlink (skipped)</span>" : "",
+                                   e->encrypted ? "<span class=\"unsafe\">encrypted (password required)</span>" : "",
                                    "");
             if (!archive_path_is_safe(e->name)) g_string_append(out, "<span class=\"unsafe\">unsafe path (refused)</span>");
             g_string_append_printf(out, "</td><td class=\"size\">%s</td></tr>", size);

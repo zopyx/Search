@@ -88,6 +88,41 @@ with tarfile.open(sys.argv[2], "w") as t:
         info.size = len(data)
         t.addfile(info, __import__("io").BytesIO(data))
 PY
+python3 - "$WORK/files/secret.zip" <<'PY'
+import struct, sys, zlib
+# Stored ZipCrypto entry, password "geheim" (check byte = high CRC byte).
+T = []
+for i in range(256):
+    c = i
+    for _ in range(8):
+        c = (c >> 1) ^ 0xEDB88320 if c & 1 else c >> 1
+    T.append(c)
+def upd(keys, b):
+    k0, k1, k2 = keys
+    k0 = (k0 >> 8) ^ T[(k0 ^ b) & 0xff]
+    k1 = ((k1 + (k0 & 0xff)) * 134775813 + 1) & 0xffffffff
+    k2 = (k2 >> 8) ^ T[(k2 ^ (k1 >> 24)) & 0xff]
+    return k0, k1, k2
+def encrypt(data, password):
+    keys = (0x12345678, 0x23456789, 0x34567890)
+    for b in password:
+        keys = upd(keys, b)
+    out = bytearray()
+    for b in data:
+        t = (keys[2] | 2) & 0xffff
+        out.append(b ^ (((t * (t ^ 1)) >> 8) & 0xff))
+        keys = upd(keys, b)
+    return bytes(out)
+name = b"locked.txt"
+data = b"decrypted secret"
+crc = zlib.crc32(data) & 0xffffffff
+enc = encrypt(bytes(range(0x30, 0x3b)) + bytes([crc >> 24]) + data, b"geheim")
+flags = 0x0800 | 1
+local = b"PK\x03\x04" + struct.pack("<HHHHHIIIHH", 20, flags, 0, 0, 0, crc, len(enc), len(data), len(name), 0) + name + enc
+central = b"PK\x01\x02" + struct.pack("<HHHHHHIIIHHHHHII", 0x031e, 20, flags, 0, 0, 0, crc, len(enc), len(data), len(name), 0, 0, 0, 0, 0, 0) + name
+eocd = b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, 1, 1, len(central), len(local), 0)
+open(sys.argv[1], "wb").write(local + central + eocd)
+PY
 cat > "$WORK/files/remote.md" <<'EOF'
 # Remote Title
 
@@ -262,6 +297,25 @@ for _ in $(seq 1 40); do
 done
 [ "$(cat "$WORK/files/tarbundle-extracted/tdir/tfile.txt" 2>/dev/null)" = "tar content" ] || fail "TAR extract missing tdir/tfile.txt"
 wait_bar_ocr "Extracted" tar-done
+
+# 4b. Encrypted ZIP: Extract All asks for the password and decrypts.
+launch "file://$WORK/files/secret.zip" '^secret.zip$'
+wait_ocr "locked.txt" enczip
+xdo mousemove $((X + 220)) $((Y + 57)) click 1
+PWD_WID=""
+for _ in $(seq 1 40); do
+    PWD_WID="$(xdo search --onlyvisible --name '^Enter Archive Password$' 2>/dev/null | head -1 || true)"
+    [ -n "$PWD_WID" ] && break
+    sleep 0.2
+done
+[ -n "$PWD_WID" ] || fail "archive password dialog did not appear"
+xdo type --delay 20 "geheim"
+xdo key Return
+for _ in $(seq 1 40); do
+    [ -f "$WORK/files/secret-extracted/locked.txt" ] && break
+    sleep 0.2
+done
+[ "$(cat "$WORK/files/secret-extracted/locked.txt" 2>/dev/null)" = "decrypted secret" ] || fail "encrypted ZIP extract missing locked.txt"
 
 # 5. Remote Markdown over libsoup with Reload.
 launch "http://127.0.0.1:$PORT/remote.md" '^remote.md$'

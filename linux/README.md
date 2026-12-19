@@ -480,13 +480,24 @@ so the frame is rebuilt in GTK.
   are refused). ZIP, TAR and gzip-compressed TAR (`.tar.gz`/`.tgz`) archives
   open as an entry list with **Extract All**, which extracts to a sibling
   `<name>-extracted` folder (unique on collision). The archive reader and
-  extractor are built in (`src/archive.c`, zlib for deflate/gzip, no shelling
-  out): absolute paths, `..`, `.`, empty/backslash components, drive letters,
-  symlinks and pre-existing symlinked parents are refused or skipped, ZIP CRC
-  is verified and archives are pre-scanned so an unsafe entry extracts
-  nothing. PDFs are left to WebKitGTK's built-in PDF viewer. The downloads
-  panel's **Open** button opens these kinds of files in a tab instead of an
-  external application.
+  extractor are built in (`src/archive.c`, zlib for deflate/gzip, nettle for
+  WinZip AES, no shelling out and no libarchive dependency): absolute paths,
+  `..`, `.`, empty/backslash components, drive letters, symlinks and
+  pre-existing symlinked parents are refused or skipped, ZIP CRC is verified
+  and archives are pre-scanned so an unsafe entry extracts nothing. ZIP64
+  archives (64-bit sizes/offsets/counts via the ZIP64 end record and extra
+  field, including more than 65535 entries) are supported. Encrypted ZIPs are
+  listed without a password (marked `encrypted (password required)`); **Extract
+  All** then asks for the password in a dialog. Traditional ZipCrypto and
+  WinZip AES-128/192/256 (AE-1 and AE-2, PBKDF2-HMAC-SHA1 + AES-CTR + HMAC-SHA1)
+  are decrypted; a wrong password is reported as an extract error. Limitations:
+  stored and deflate methods only (bzip2/LZMA/Zstd entries report an
+  unsupported-method error), no multi-disk/spanned archives, no PKWARE strong
+  encryption, and archives are read into memory up to 256 MB (so entries over
+  that size, including >4 GB ZIP64 members, are refused at extraction). 7z,
+  RAR, xz or other container formats are not supported. PDFs are left to
+  WebKitGTK's built-in PDF viewer. The downloads panel's **Open** button opens
+  these kinds of files in a tab instead of an external application.
 - **Downloads**: attachments go to the XDG download folder and show progress,
   percentage and transfer speed in the downloads panel (`Ctrl+J`). Each row can
   be cancelled while running (and **Resume** / **Retry** starts it again where
@@ -1733,7 +1744,7 @@ WebKit libraries to the helpers.
 | `data/ai-page.js` | Visible page text/link extraction for the AI panel (isolated script world) |
 | `search-mcp` | Local stdio MCP server exposing AI tools (`ai_status`, `ai_ask`, `ai_summarize`, `ai_draft`) |
 | `src/markdown.c` | Safe Markdown subset → HTML renderer and URL scheme filter |
-| `src/archive.c` | ZIP/TAR(.gz) listing and safe extraction (path safety, CRC, symlink refusal) |
+| `src/archive.c` | ZIP/TAR(.gz) listing and safe extraction (ZIP64, ZipCrypto/WinZip AES passwords, path safety, CRC, symlink refusal) |
 | `src/textfile.c` | Local text decoding and encoding detection / binary sniff |
 | `src/docview.c` | HTML pages for Markdown preview/editor, text viewer, archive list, errors |
 | `src/pip.c` | Picture-in-Picture helpers: media command JS (locale-safe numbers), RGBA frame decoding, snapshot crop/blank checks, host rules, MPRIS helpers |

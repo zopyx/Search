@@ -234,10 +234,10 @@ $(BUILD)/test_textfile: tests/test_textfile.c src/textfile.c src/textfile.h | $(
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_textfile.c src/textfile.c -lglib-2.0
 
 $(BUILD)/test_archive: tests/test_archive.c src/archive.c src/archive.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_archive.c src/archive.c -lglib-2.0 -lz
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_archive.c src/archive.c -lglib-2.0 -lz -lnettle
 
 $(BUILD)/test_docview: tests/test_docview.c src/docview.c src/docview.h src/markdown.c src/markdown.h src/textfile.c src/textfile.h src/internal.c src/internal.h src/archive.c src/archive.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_docview.c src/docview.c src/markdown.c src/textfile.c src/internal.c src/archive.c -lglib-2.0 -lz
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_docview.c src/docview.c src/markdown.c src/textfile.c src/internal.c src/archive.c -lglib-2.0 -lz -lnettle
 
 $(BUILD)/test_extensions: tests/test_extensions.c src/extensions.c src/extensions.h $(BUILD)/resources.o | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_extensions.c src/extensions.c $(BUILD)/resources.o -lglib-2.0 -lgio-2.0 -lgobject-2.0 -lnettle -lhogweed -lgmp

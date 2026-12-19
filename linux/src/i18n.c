@@ -1825,6 +1825,14 @@ static const I18nEntry catalogue[] = {
      "Programmieragenten d\u00fcrfen den offenen Browser \u00fcber linux/search-mcp nutzen, nachdem sie im Fenster gefragt haben; auf Linux nur Lesen und Navigation."},
     {"Read-only Unix-socket API for scripts: windows, tabs, profiles and switching the profile in front.",
      "Nur-Lese-API \u00fcber einen Unix-Socket f\u00fcr Skripte: Fenster, Tabs, Profile und das Wechseln des vorderen Profils."},
+    {"Enter Archive Password",
+     "Archiv-Passwort eingeben"},
+    {"Password required",
+     "Passwort erforderlich"},
+    {"This archive is encrypted. Enter its password to extract the entries.",
+     "Dieses Archiv ist verschl\u00fcsselt. Gib das Passwort ein, um die Eintr\u00e4ge zu entpacken."},
+    {"Extract",
+     "Entpacken"},
 };
 
 static const char *active_language = "en";
