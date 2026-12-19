@@ -1,11 +1,28 @@
 #include "updater.h"
 
+#include "archive.h"
+
+#include <errno.h>
 #include <gio/gio.h>
 #include <glib/gstdio.h>
 #include <libsoup/soup.h>
+#include <nettle/eddsa.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 const char *updater_version(void) { return SEARCH_LINUX_VERSION; }
+
+const char *updater_signing_pubkey_hex(void) { return UPDATER_SIGNING_PUBKEY_HEX; }
+
+const char *updater_channel_name(UpdateChannel channel) {
+    return channel == UPDATE_CHANNEL_BETA ? "beta" : "stable";
+}
+
+UpdateChannel updater_channel_from_name(const char *name) {
+    if (name != NULL && g_ascii_strcasecmp(name, "beta") == 0) return UPDATE_CHANNEL_BETA;
+    return UPDATE_CHANNEL_STABLE;
+}
 
 void updater_release_free(UpdateRelease *release) {
     if (release == NULL) return;
@@ -18,6 +35,8 @@ void updater_release_free(UpdateRelease *release) {
     g_free(release->asset_url);
     g_free(release->checksum_name);
     g_free(release->checksum_url);
+    g_free(release->signature_name);
+    g_free(release->signature_url);
     g_free(release);
 }
 
@@ -171,6 +190,38 @@ char *updater_version_from_tag(const char *tag) {
     long core[3];
     if (!semver_parse(version, core, NULL)) return NULL;
     return g_strdup(version);
+}
+
+gboolean updater_version_is_valid(const char *version) {
+    long core[3];
+    return semver_parse(version, core, NULL);
+}
+
+gboolean updater_version_is_prerelease(const char *version) {
+    long core[3];
+    char *pre = NULL;
+    if (!semver_parse(version, core, &pre)) return FALSE;
+    gboolean has_pre = pre != NULL;
+    g_free(pre);
+    return has_pre;
+}
+
+char *updater_version_from_asset(const char *asset_name) {
+    if (asset_name == NULL) return NULL;
+    const char *base = strrchr(asset_name, '/');
+    base = base != NULL ? base + 1 : asset_name;
+    const char *prefix = "search-linux-";
+    const char *suffix = "-x86_64.tar.gz";
+    if (!g_str_has_prefix(base, prefix) || !g_str_has_suffix(base, suffix)) return NULL;
+    const char *start = base + strlen(prefix);
+    gsize len = strlen(base) - strlen(prefix) - strlen(suffix);
+    if (len == 0 || start + len > base + strlen(base) - strlen(suffix)) return NULL;
+    char *version = g_strndup(start, len);
+    if (!updater_version_is_valid(version)) {
+        g_free(version);
+        return NULL;
+    }
+    return version;
 }
 
 // ── minimal JSON reader ────────────────────────────────────────────────────
@@ -489,22 +540,22 @@ static const char *jstr(const JNode *obj, const char *key) {
     return NULL;
 }
 
-UpdateRelease *updater_release_parse(const char *json, gsize len) {
-    JNode *root = json_parse(json, len);
-    if (root == NULL) return NULL;
-    if (root->type != J_OBJECT) {
-        jnode_free(root);
-        return NULL;
-    }
+static gboolean jbool(const JNode *obj, const char *key, gboolean fallback) {
+    JNode *value = jobj_get(obj, key);
+    if (value != NULL && value->type == J_BOOL) return value->boolean;
+    return fallback;
+}
+
+static UpdateRelease *release_parse_node(const JNode *root) {
+    if (root == NULL || root->type != J_OBJECT) return NULL;
     const char *tag = jstr(root, "tag_name");
     char *version = updater_version_from_tag(tag);
-    if (version == NULL) {
-        jnode_free(root);
-        return NULL;
-    }
+    if (version == NULL) return NULL;
     UpdateRelease *rel = g_new0(UpdateRelease, 1);
     rel->tag_name = g_strdup(tag);
     rel->version = version;
+    rel->prerelease = jbool(root, "prerelease", FALSE);
+    rel->draft = jbool(root, "draft", FALSE);
     const char *name = jstr(root, "name");
     rel->name = g_strdup(name && name[0] ? name : version);
     const char *html_url = jstr(root, "html_url");
@@ -559,9 +610,120 @@ UpdateRelease *updater_release_parse(const char *json, gsize len) {
                 }
             }
         }
+        // Detached Ed25519 signature of the checksum asset:
+        // "<checksum>.sig" first, then any search-linux/x86_64 .sha256.sig.
+        if (rel->checksum_name != NULL) {
+            char *exact = g_strconcat(rel->checksum_name, ".sig", NULL);
+            for (guint i = 0; i < assets->items->len; i++) {
+                JNode *item = g_ptr_array_index(assets->items, i);
+                if (item->type != J_OBJECT) continue;
+                const char *aname = jstr(item, "name");
+                const char *url = jstr(item, "browser_download_url");
+                if (aname == NULL || url == NULL) continue;
+                if (strcmp(aname, exact) == 0) {
+                    rel->signature_name = g_strdup(aname);
+                    rel->signature_url = g_strdup(url);
+                    break;
+                }
+            }
+            g_free(exact);
+        }
+        if (rel->signature_url == NULL) {
+            for (guint i = 0; i < assets->items->len; i++) {
+                JNode *item = g_ptr_array_index(assets->items, i);
+                if (item->type != J_OBJECT) continue;
+                const char *aname = jstr(item, "name");
+                const char *url = jstr(item, "browser_download_url");
+                if (aname == NULL || url == NULL) continue;
+                if (g_str_has_suffix(aname, ".sha256.sig") &&
+                    (strstr(aname, "x86_64") != NULL || g_str_has_prefix(aname, "search-linux-"))) {
+                    rel->signature_name = g_strdup(aname);
+                    rel->signature_url = g_strdup(url);
+                    break;
+                }
+            }
+        }
     }
+    return rel;
+}
+
+UpdateRelease *updater_release_parse(const char *json, gsize len) {
+    JNode *root = json_parse(json, len);
+    if (root == NULL) return NULL;
+    UpdateRelease *rel = release_parse_node(root);
     jnode_free(root);
     return rel;
+}
+
+GPtrArray *updater_release_list_parse(const char *json, gsize len) {
+    JNode *root = json_parse(json, len);
+    if (root == NULL) return NULL;
+    GPtrArray *list = g_ptr_array_new_with_free_func((GDestroyNotify)updater_release_free);
+    if (root->type == J_ARRAY) {
+        for (guint i = 0; i < root->items->len; i++) {
+            JNode *item = g_ptr_array_index(root->items, i);
+            UpdateRelease *rel = release_parse_node(item);
+            if (rel != NULL) g_ptr_array_add(list, rel);
+        }
+    } else if (root->type == J_OBJECT) {
+        UpdateRelease *rel = release_parse_node(root);
+        if (rel != NULL) g_ptr_array_add(list, rel);
+    } else {
+        g_ptr_array_unref(list);
+        list = NULL;
+    }
+    jnode_free(root);
+    return list;
+}
+
+void updater_release_list_free(GPtrArray *list) {
+    if (list != NULL) g_ptr_array_unref(list);
+}
+
+UpdateRelease *updater_select_release(const char *json, gsize len,
+                                      const UpdatePolicy *policy,
+                                      const char *current_version, char **error) {
+    if (error != NULL) *error = NULL;
+    const char *target = policy != NULL ? policy->target_version : NULL;
+    if (target != NULL && target[0] != '\0' && !updater_version_is_valid(target)) {
+        if (error != NULL) *error = g_strdup("Invalid target version in the update policy.");
+        return NULL;
+    }
+    UpdateChannel channel = policy != NULL ? policy->channel : UPDATE_CHANNEL_STABLE;
+    GPtrArray *list = updater_release_list_parse(json, len);
+    if (list == NULL) {
+        if (error != NULL) *error = g_strdup("Invalid GitHub Releases response.");
+        return NULL;
+    }
+    UpdateRelease *best = NULL;
+    for (guint i = 0; i < list->len; i++) {
+        UpdateRelease *rel = g_ptr_array_index(list, i);
+        if (rel->draft) continue;
+        if (channel == UPDATE_CHANNEL_STABLE &&
+            (rel->prerelease || updater_version_is_prerelease(rel->version)))
+            continue;
+        if (target != NULL && target[0] != '\0' &&
+            updater_version_compare(rel->version, target) != 0)
+            continue;
+        if (current_version != NULL && current_version[0] != '\0' &&
+            !updater_version_is_newer(rel->version, current_version))
+            continue;
+        if (best == NULL || updater_version_compare(rel->version, best->version) > 0)
+            best = rel;
+    }
+    UpdateRelease *result = NULL;
+    if (best != NULL) {
+        // The list owns the release; hand out a private copy.
+        for (guint i = 0; i < list->len; i++) {
+            if (g_ptr_array_index(list, i) == best) {
+                g_ptr_array_steal_index(list, i);
+                break;
+            }
+        }
+        result = best;
+    }
+    g_ptr_array_unref(list);
+    return result;
 }
 
 // ── SHA-256 helpers ────────────────────────────────────────────────────────
@@ -604,9 +766,301 @@ gboolean updater_sha256_matches(const void *data, gsize len, const char *expecte
     return same;
 }
 
+// ── Ed25519 signatures (RFC 8032) ───────────────────────────────────────────
+
+static gboolean hex_to_bytes(const char *hex, guint8 *out, gsize n) {
+    if (hex == NULL || strlen(hex) != n * 2) return FALSE;
+    for (gsize i = 0; i < n; i++) {
+        int hi = g_ascii_xdigit_value(hex[i * 2]);
+        int lo = g_ascii_xdigit_value(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return FALSE;
+        out[i] = (guint8)((hi << 4) | lo);
+    }
+    return TRUE;
+}
+
+gboolean updater_signature_verify(const char *pubkey_hex, const void *message,
+                                  gsize message_len, const char *signature_text) {
+    if (pubkey_hex == NULL || signature_text == NULL) return FALSE;
+    char *key_text = g_strstrip(g_strdup(pubkey_hex));
+    guint8 pub[ED25519_KEY_SIZE];
+    gboolean key_ok = hex_to_bytes(key_text, pub, ED25519_KEY_SIZE);
+    g_free(key_text);
+    if (!key_ok) return FALSE;
+
+    char *text = g_strstrip(g_strdup(signature_text));
+    gsize text_len = strlen(text);
+    gboolean shape_ok = text_len > 0 && text_len <= 512;
+    for (gsize i = 0; shape_ok && i < text_len; i++) {
+        char c = text[i];
+        if (!(g_ascii_isalnum(c) || c == '+' || c == '/' || c == '=')) shape_ok = FALSE;
+    }
+    if (!shape_ok) {
+        g_free(text);
+        return FALSE;
+    }
+    gsize sig_len = 0;
+    guint8 *sig = g_base64_decode(text, &sig_len);
+    g_free(text);
+    if (sig == NULL || sig_len != ED25519_SIGNATURE_SIZE) {
+        g_free(sig);
+        return FALSE;
+    }
+    const uint8_t *msg = message != NULL ? (const uint8_t *)message : (const uint8_t *)"";
+    int verified = ed25519_sha512_verify(pub, message_len, msg, sig);
+    g_free(sig);
+    return verified == 1;
+}
+
+gboolean updater_signature_file_verify(const char *pubkey_hex, const void *message,
+                                       gsize message_len, const char *signature_path) {
+    if (signature_path == NULL) return FALSE;
+    char *contents = NULL;
+    gsize len = 0;
+    if (!g_file_get_contents(signature_path, &contents, &len, NULL)) return FALSE;
+    if (len > 4096) {
+        g_free(contents);
+        return FALSE;
+    }
+    char *text = g_strndup(contents, len);
+    g_free(contents);
+    gboolean ok = updater_signature_verify(pubkey_hex, message, message_len, text);
+    g_free(text);
+    return ok;
+}
+
+// ── user-local installation of a verified release tarball ──────────────────
+
+char *updater_default_install_root(void) {
+    const char *data = g_get_user_data_dir();
+    if (data == NULL || data[0] == '\0') data = g_get_home_dir();
+    return g_build_filename(data, "search-linux", "installed", NULL);
+}
+
+static gboolean remove_tree(const char *path) {
+    if (path == NULL) return TRUE;
+    GStatBuf st;
+    if (g_lstat(path, &st) != 0) return TRUE;
+    if (G_IS_DIR_SEPARATOR(path[0]) && g_str_has_suffix(path, "/")) return TRUE;
+    if (!S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) return g_unlink(path) == 0;
+    GDir *dir = g_dir_open(path, 0, NULL);
+    if (dir != NULL) {
+        const char *name;
+        while ((name = g_dir_read_name(dir)) != NULL) {
+            char *child = g_build_filename(path, name, NULL);
+            remove_tree(child);
+            g_free(child);
+        }
+        g_dir_close(dir);
+    }
+    return g_rmdir(path) == 0;
+}
+
+static gboolean replace_symlink(const char *target, const char *link_path, GError **error) {
+    char *parent = g_path_get_dirname(link_path);
+    char *base = g_path_get_basename(link_path);
+    char *tmp = g_strdup_printf("%s/.%s.tmp-%ld", parent, base, (long)getpid());
+    g_free(parent);
+    g_free(base);
+    if (g_unlink(tmp) != 0 && errno != ENOENT) {
+        // ignored: tmp is normally absent
+    }
+    if (symlink(target, tmp) != 0) {
+        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
+                    "Could not create %s: %s", tmp, g_strerror(errno));
+        g_free(tmp);
+        return FALSE;
+    }
+    if (g_rename(tmp, link_path) != 0) {
+        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
+                    "Could not switch %s: %s", link_path, g_strerror(errno));
+        g_unlink(tmp);
+        g_free(tmp);
+        return FALSE;
+    }
+    g_free(tmp);
+    return TRUE;
+}
+
+gboolean updater_install_tarball(const char *tarball_path, const char *version,
+                                 const char *install_root, char **installed_launcher,
+                                 GError **error) {
+    if (installed_launcher != NULL) *installed_launcher = NULL;
+    if (version == NULL || version[0] == '\0' || strchr(version, '/') != NULL ||
+        strchr(version, '\\') != NULL || strstr(version, "..") != NULL ||
+        !updater_version_is_valid(version)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "Invalid version for installation.");
+        return FALSE;
+    }
+    if (tarball_path == NULL || !g_file_test(tarball_path, G_FILE_TEST_IS_REGULAR)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                            "The update tarball does not exist.");
+        return FALSE;
+    }
+    char *default_root = NULL;
+    if (install_root == NULL || install_root[0] == '\0') {
+        default_root = updater_default_install_root();
+        install_root = default_root;
+    }
+
+    gboolean ok = FALSE;
+    char *versions_dir = g_build_filename(install_root, "versions", NULL);
+    char *bin_dir = g_build_filename(install_root, "bin", NULL);
+    char *staging = NULL;
+    char *top = NULL;
+    char *current_link = g_build_filename(install_root, "current", NULL);
+    GError *local = NULL;
+
+    if (g_mkdir_with_parents(versions_dir, 0755) != 0) {
+        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
+                    "Could not create %s: %s", versions_dir, g_strerror(errno));
+        goto out;
+    }
+    if (g_mkdir_with_parents(bin_dir, 0755) != 0) {
+        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
+                    "Could not create %s: %s", bin_dir, g_strerror(errno));
+        goto out;
+    }
+    char *staging_template = g_build_filename(install_root, ".staging-XXXXXX", NULL);
+    staging = g_mkdtemp(staging_template);
+    if (staging == NULL) {
+        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
+                    "Could not create a staging folder in %s: %s", install_root,
+                    g_strerror(errno));
+        g_free(staging_template);
+        goto out;
+    }
+    Archive *archive = archive_open(tarball_path, &local);
+    if (archive == NULL) {
+        g_propagate_error(error, local);
+        goto out;
+    }
+    gboolean extracted = archive_extract(archive, staging, &local);
+    archive_free(archive);
+    if (!extracted) {
+        g_propagate_error(error, local);
+        goto out;
+    }
+    GDir *sdir = g_dir_open(staging, 0, &local);
+    if (sdir == NULL) {
+        g_propagate_error(error, local);
+        goto out;
+    }
+    const char *entry;
+    char *folder = NULL;
+    guint folders = 0, stray = 0;
+    while ((entry = g_dir_read_name(sdir)) != NULL) {
+        char *path = g_build_filename(staging, entry, NULL);
+        if (g_file_test(path, G_FILE_TEST_IS_DIR)) {
+            folders++;
+            g_free(folder);
+            folder = g_strdup(entry);
+        } else {
+            stray++;
+        }
+        g_free(path);
+    }
+    g_dir_close(sdir);
+    if (folders != 1 || stray != 0 || folder == NULL) {
+        g_free(folder);
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "The update tarball must contain a single top-level folder.");
+        goto out;
+    }
+    top = g_build_filename(staging, folder, NULL);
+    g_free(folder);
+    char *bin_file = g_build_filename(top, "search.bin", NULL);
+    char *search_file = g_build_filename(top, "search", NULL);
+    if (!g_file_test(bin_file, G_FILE_TEST_IS_REGULAR) ||
+        !g_file_test(search_file, G_FILE_TEST_IS_REGULAR)) {
+        g_free(bin_file);
+        g_free(search_file);
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "The update tarball has no search.bin/search launcher.");
+        goto out;
+    }
+    g_chmod(bin_file, 0755);
+    g_chmod(search_file, 0755);
+    g_free(bin_file);
+    g_free(search_file);
+    char *desktop_script = g_build_filename(top, "install-desktop.sh", NULL);
+    if (g_file_test(desktop_script, G_FILE_TEST_IS_REGULAR)) g_chmod(desktop_script, 0755);
+    g_free(desktop_script);
+    char *update_script = g_build_filename(top, "install-update.sh", NULL);
+    if (g_file_test(update_script, G_FILE_TEST_IS_REGULAR)) g_chmod(update_script, 0755);
+    g_free(update_script);
+
+    char *dest = g_build_filename(versions_dir, version, NULL);
+    char *previous = NULL;
+    if (g_file_test(current_link, G_FILE_TEST_IS_SYMLINK)) previous = g_file_read_link(current_link, NULL);
+    GStatBuf dest_stat;
+    if (g_lstat(dest, &dest_stat) == 0) remove_tree(dest);
+    if (g_rename(top, dest) != 0) {
+        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
+                    "Could not install into %s: %s", dest, g_strerror(errno));
+        g_free(dest);
+        g_free(previous);
+        goto out;
+    }
+    g_clear_pointer(&top, g_free);
+    g_free(dest);
+
+    char *version_target = g_build_filename("versions", version, NULL);
+    if (!replace_symlink(version_target, current_link, &local)) {
+        g_free(version_target);
+        g_free(previous);
+        g_propagate_error(error, local);
+        goto out;
+    }
+    g_free(version_target);
+    char *bin_link = g_build_filename(bin_dir, "search", NULL);
+    if (!replace_symlink("../current/search", bin_link, &local)) {
+        g_free(bin_link);
+        g_free(previous);
+        g_propagate_error(error, local);
+        goto out;
+    }
+    g_free(bin_link);
+
+    // Keep the new version and the one it replaced; drop older leftovers.
+    char *previous_base = NULL;
+    if (previous != NULL && g_str_has_prefix(previous, "versions/")) {
+        previous_base = g_strdup(previous + strlen("versions/"));
+    }
+    GDir *vdir = g_dir_open(versions_dir, 0, NULL);
+    if (vdir != NULL) {
+        const char *old;
+        while ((old = g_dir_read_name(vdir)) != NULL) {
+            if (strcmp(old, version) == 0) continue;
+            if (previous_base != NULL && strcmp(old, previous_base) == 0) continue;
+            char *old_path = g_build_filename(versions_dir, old, NULL);
+            remove_tree(old_path);
+            g_free(old_path);
+        }
+        g_dir_close(vdir);
+    }
+    g_free(previous_base);
+    g_free(previous);
+    if (installed_launcher != NULL) *installed_launcher = g_build_filename(current_link, "search", NULL);
+    ok = TRUE;
+
+out:
+    g_clear_pointer(&top, g_free);
+    if (staging != NULL) {
+        remove_tree(staging);
+        g_free(staging);
+    }
+    g_free(versions_dir);
+    g_free(bin_dir);
+    g_free(current_link);
+    g_free(default_root);
+    return ok;
+}
+
 // ── async HTTP client ──────────────────────────────────────────────────────
 
-typedef enum { REQ_CHECK, REQ_CHECKSUM, REQ_TARBALL } ReqKind;
+typedef enum { REQ_CHECK, REQ_CHECKSUM, REQ_SIGNATURE, REQ_TARBALL } ReqKind;
 
 typedef struct UpdateRequest {
     UpdateClient *client;
@@ -617,8 +1071,14 @@ typedef struct UpdateRequest {
     char *asset_url;
     char *asset_name;
     char *checksum_url;
+    char *signature_url;
     char *dest_dir;
     char *expected_sha;
+    char *checksum_text;
+    gsize checksum_len;
+    UpdatePolicy policy;
+    char *target_version;
+    char *current_version;
     UpdateCheckCallback check_cb;
     UpdateDownloadCallback download_cb;
     gpointer data;
@@ -628,6 +1088,8 @@ struct UpdateClient {
     SoupSession *session;
     GProxyResolver *resolver;
     gboolean allow_http_loopback;
+    gboolean require_signature;
+    char *signing_key_hex;
     guint generation;
     UpdateRequest *current;
 };
@@ -649,8 +1111,12 @@ static void request_free(UpdateRequest *req) {
     g_free(req->asset_url);
     g_free(req->asset_name);
     g_free(req->checksum_url);
+    g_free(req->signature_url);
     g_free(req->dest_dir);
     g_free(req->expected_sha);
+    g_free(req->checksum_text);
+    g_free(req->target_version);
+    g_free(req->current_version);
     g_free(req);
 }
 
@@ -665,7 +1131,7 @@ static void send_request(UpdateClient *client, UpdateRequest *req, const char *u
         const char *err = "invalid URL";
         if (failed->kind == REQ_CHECK && failed->check_cb)
             failed->check_cb(NULL, err, failed->data);
-        else if ((failed->kind == REQ_CHECKSUM || failed->kind == REQ_TARBALL) && failed->download_cb)
+        else if (failed->download_cb)
             failed->download_cb(NULL, err, failed->data);
         request_free(failed);
         return;
@@ -749,10 +1215,17 @@ static void on_response(GObject *source, GAsyncResult *res, gpointer data) {
         }
         gsize len = 0;
         const char *body = g_bytes_get_data(bytes, &len);
-        UpdateRelease *rel = updater_release_parse(body, len);
+        char *select_error = NULL;
+        UpdateRelease *rel = updater_select_release(body, len, &req->policy,
+                                                    req->current_version, &select_error);
         g_bytes_unref(bytes);
-        if (rel == NULL) finish_check(req, NULL, "No Linux release found in the GitHub response.");
-        else finish_check(req, rel, NULL);
+        if (select_error != NULL) {
+            finish_check(req, NULL, select_error);
+            g_free(select_error);
+        } else {
+            // NULL with no error means nothing newer matches the policy.
+            finish_check(req, rel, NULL);
+        }
         return;
     }
 
@@ -766,10 +1239,22 @@ static void on_response(GObject *source, GAsyncResult *res, gpointer data) {
         }
         gsize len = 0;
         const char *body = g_bytes_get_data(bytes, &len);
-        char *text = g_strndup(body ? body : "", len);
+        // Keep the exact bytes: the Ed25519 signature covers this file as-is.
+        g_free(req->checksum_text);
+        req->checksum_text = g_strndup(body ? body : "", len);
+        req->checksum_len = len;
         g_bytes_unref(bytes);
-        char *sha = updater_checksum_parse(text);
-        g_free(text);
+        if (client->require_signature) {
+            if (req->signature_url == NULL) {
+                finish_download(req, NULL,
+                                "This release has no signed checksum (the signature policy requires one).");
+                return;
+            }
+            req->kind = REQ_SIGNATURE;
+            send_request(client, req, req->signature_url, "text/plain, */*;q=0.1");
+            return;
+        }
+        char *sha = updater_checksum_parse(req->checksum_text);
         if (sha == NULL) {
             finish_download(req, NULL, "The SHA-256 checksum file could not be read.");
             return;
@@ -777,6 +1262,38 @@ static void on_response(GObject *source, GAsyncResult *res, gpointer data) {
         req->expected_sha = sha;
         req->kind = REQ_TARBALL;
         // Keep the same generation and request object; start the tarball fetch.
+        send_request(client, req, req->asset_url, "application/octet-stream");
+        return;
+    }
+
+    if (req->kind == REQ_SIGNATURE) {
+        if (status < 200 || status >= 300) {
+            char *err = g_strdup_printf("Signature download answered HTTP %u", status);
+            g_bytes_unref(bytes);
+            finish_download(req, NULL, err);
+            g_free(err);
+            return;
+        }
+        gsize len = 0;
+        const char *body = g_bytes_get_data(bytes, &len);
+        char *sig_text = g_strndup(body ? body : "", len);
+        g_bytes_unref(bytes);
+        gboolean verified = updater_signature_verify(client->signing_key_hex,
+                                                     req->checksum_text ? req->checksum_text : "",
+                                                     req->checksum_len, sig_text);
+        g_free(sig_text);
+        if (!verified) {
+            finish_download(req, NULL,
+                            "The checksum signature is invalid (not signed by the Search release key).");
+            return;
+        }
+        char *sha = updater_checksum_parse(req->checksum_text);
+        if (sha == NULL) {
+            finish_download(req, NULL, "The SHA-256 checksum file could not be read.");
+            return;
+        }
+        req->expected_sha = sha;
+        req->kind = REQ_TARBALL;
         send_request(client, req, req->asset_url, "application/octet-stream");
         return;
     }
@@ -837,6 +1354,8 @@ UpdateClient *update_client_new(void) {
     client->session = soup_session_new();
     soup_session_set_timeout(client->session, 15);
     soup_session_set_idle_timeout(client->session, 15);
+    client->require_signature = TRUE;
+    client->signing_key_hex = g_strdup(updater_signing_pubkey_hex());
     return client;
 }
 
@@ -861,11 +1380,26 @@ void update_client_free(UpdateClient *client) {
     }
     if (client->resolver) g_object_unref(client->resolver);
     if (client->session) g_object_unref(client->session);
+    g_free(client->signing_key_hex);
     g_free(client);
 }
 
 void update_client_set_allow_http_loopback(UpdateClient *client, gboolean allow) {
     if (client != NULL) client->allow_http_loopback = allow;
+}
+
+void update_client_set_require_signature(UpdateClient *client, gboolean require) {
+    if (client != NULL) client->require_signature = require;
+}
+
+gboolean update_client_get_require_signature(const UpdateClient *client) {
+    return client != NULL && client->require_signature;
+}
+
+void update_client_set_signing_key_hex(UpdateClient *client, const char *pubkey_hex) {
+    if (client == NULL) return;
+    g_free(client->signing_key_hex);
+    client->signing_key_hex = g_strdup(pubkey_hex);
 }
 
 void update_client_set_proxy(UpdateClient *client, const char *proxy) {
@@ -891,6 +1425,13 @@ void update_client_set_proxy(UpdateClient *client, const char *proxy) {
 
 void update_client_check(UpdateClient *client, const char *api_url,
                          UpdateCheckCallback callback, gpointer data) {
+    UpdatePolicy policy = {UPDATE_CHANNEL_STABLE, NULL};
+    update_client_check_policy(client, api_url, &policy, updater_version(), callback, data);
+}
+
+void update_client_check_policy(UpdateClient *client, const char *api_url,
+                                const UpdatePolicy *policy, const char *current_version,
+                                UpdateCheckCallback callback, gpointer data) {
     if (client == NULL) return;
     update_client_cancel(client);
     if (!updater_url_allowed(api_url, client->allow_http_loopback)) {
@@ -901,6 +1442,10 @@ void update_client_check(UpdateClient *client, const char *api_url,
     req->client = client;
     req->cancellable = g_cancellable_new();
     req->kind = REQ_CHECK;
+    req->policy.channel = policy != NULL ? policy->channel : UPDATE_CHANNEL_STABLE;
+    req->target_version = g_strdup(policy != NULL ? policy->target_version : NULL);
+    req->policy.target_version = req->target_version;
+    req->current_version = g_strdup(current_version != NULL ? current_version : updater_version());
     req->check_cb = callback;
     req->data = data;
     send_request(client, req, api_url, "application/vnd.github+json");
@@ -914,12 +1459,20 @@ void update_client_download(UpdateClient *client, const UpdateRelease *release,
         if (callback != NULL) callback(NULL, "This release has no x86_64 tarball and SHA-256 checksum.", data);
         return;
     }
+    if (client->require_signature && release->signature_url == NULL) {
+        if (callback != NULL)
+            callback(NULL,
+                     "This release has no signed checksum (the signature policy requires one).", data);
+        return;
+    }
     if (dest_dir == NULL || dest_dir[0] == '\0') {
         if (callback != NULL) callback(NULL, "No downloads folder is available.", data);
         return;
     }
     if (!updater_url_allowed(release->asset_url, client->allow_http_loopback) ||
-        !updater_url_allowed(release->checksum_url, client->allow_http_loopback)) {
+        !updater_url_allowed(release->checksum_url, client->allow_http_loopback) ||
+        (release->signature_url != NULL &&
+         !updater_url_allowed(release->signature_url, client->allow_http_loopback))) {
         if (callback != NULL) callback(NULL, "Unsafe download URL.", data);
         return;
     }
@@ -930,6 +1483,7 @@ void update_client_download(UpdateClient *client, const UpdateRelease *release,
     req->asset_url = g_strdup(release->asset_url);
     req->asset_name = g_strdup(release->asset_name ? release->asset_name : "search-linux-update.tar.gz");
     req->checksum_url = g_strdup(release->checksum_url);
+    req->signature_url = g_strdup(release->signature_url);
     req->dest_dir = g_strdup(dest_dir);
     req->download_cb = callback;
     req->data = data;

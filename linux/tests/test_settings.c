@@ -92,6 +92,9 @@ int main(void) {
     EXPECT(g_strcmp0(s->ai_model, AI_DEFAULT_MODEL) == 0, "default AI model");
     EXPECT(s->check_for_updates == TRUE, "update checks on by default");
     EXPECT(s->update_interval_hours == 24, "default update interval 24 hours");
+    EXPECT(s->update_channel == UPDATE_CHANNEL_STABLE, "stable update channel by default");
+    EXPECT(g_strcmp0(s->update_target_version, "") == 0, "no update target by default");
+    EXPECT(s->update_require_signature == TRUE, "signed update checksums required by default");
     EXPECT(s->fullscreen_hide_sidebar == TRUE, "hide sidebar in fullscreen by default");
     EXPECT(s->reduce_motion == FALSE, "motion enabled by default");
     EXPECT(s->scrollbars == SCROLLBARS_SYSTEM, "system scrollbars by default");
@@ -168,6 +171,10 @@ int main(void) {
     s->ai_model = g_strdup("example-model");
     s->check_for_updates = FALSE;
     s->update_interval_hours = 6;
+    s->update_channel = UPDATE_CHANNEL_BETA;
+    g_free(s->update_target_version);
+    s->update_target_version = g_strdup("1.2.3");
+    s->update_require_signature = FALSE;
     s->fullscreen_hide_sidebar = FALSE;
     s->reduce_motion = TRUE;
     s->scrollbars = SCROLLBARS_OVERLAY;
@@ -240,6 +247,9 @@ int main(void) {
     EXPECT(g_strcmp0(again->ai_model, "example-model") == 0, "AI model saved");
     EXPECT(again->check_for_updates == FALSE, "update check setting saved");
     EXPECT(again->update_interval_hours == 6, "update interval saved");
+    EXPECT(again->update_channel == UPDATE_CHANNEL_BETA, "update channel saved");
+    EXPECT(g_strcmp0(again->update_target_version, "1.2.3") == 0, "update target version saved");
+    EXPECT(again->update_require_signature == FALSE, "signature policy toggle saved");
     EXPECT(again->fullscreen_hide_sidebar == FALSE, "fullscreen sidebar option saved");
     EXPECT(again->reduce_motion == TRUE, "reduce motion saved");
     EXPECT(again->scrollbars == SCROLLBARS_OVERLAY, "scrollbar style saved");
@@ -280,6 +290,19 @@ int main(void) {
     EXPECT(unknown->layout == LAYOUT_SIDEBAR, "unknown layout falls back to sidebar");
     EXPECT(unknown->sidebar_icons_only == FALSE, "malformed boolean keeps default");
     settings_free(unknown);
+
+    // Update policy keys: an unknown channel falls back to stable, an invalid
+    // target version to empty (newest in channel).
+    g_file_set_contents(path,
+                        "[general]\nupdate-channel=nightly\nupdate-target-version=garbage\n"
+                        "update-require-signature=false\n",
+                        -1, NULL);
+    Settings *bad_policy = settings_open(path);
+    EXPECT(bad_policy->update_channel == UPDATE_CHANNEL_STABLE, "unknown channel falls back to stable");
+    EXPECT(g_strcmp0(bad_policy->update_target_version, "") == 0,
+           "invalid target version falls back to empty");
+    EXPECT(bad_policy->update_require_signature == FALSE, "signature policy read from file");
+    settings_free(bad_policy);
     EXPECT(strcmp(settings_layout_name(LAYOUT_TOP_TABS), "top") == 0, "layout name top");
     EXPECT(settings_layout_from_name("top") == LAYOUT_TOP_TABS, "layout from name top");
 

@@ -35,7 +35,10 @@ jobs:
 
       - name: Package
         id: package
+        env:
+          SEARCH_LINUX_SIGNING_KEY: ${{ secrets.SEARCH_LINUX_SIGNING_KEY }}
         run: |
+          set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             VERSION="${{ inputs.version }}"
           else
@@ -47,15 +50,44 @@ jobs:
           cp linux/search "dist/${NAME}/search"
           cp linux/search.desktop "dist/${NAME}/search.desktop"
           cp linux/install-desktop.sh "dist/${NAME}/install-desktop.sh"
+          cp linux/install-update.sh "dist/${NAME}/install-update.sh"
           cp linux/README.md "dist/${NAME}/README.md"
           [ -f LICENSE ] && cp LICENSE "dist/${NAME}/LICENSE" || true
           strip "dist/${NAME}/search.bin"
-          chmod +x "dist/${NAME}/search" "dist/${NAME}/search.bin" "dist/${NAME}/install-desktop.sh"
+          chmod +x "dist/${NAME}/search" "dist/${NAME}/search.bin" \
+                   "dist/${NAME}/install-desktop.sh" "dist/${NAME}/install-update.sh"
           tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
           (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
+
+          # Signature policy: the release is refused without an Ed25519
+          # signature over the .sha256 file that matches the key embedded in
+          # linux/src/updater.h (UPDATER_SIGNING_PUBKEY_HEX).
+          if [ -z "${SEARCH_LINUX_SIGNING_KEY:-}" ]; then
+            echo "::error::SEARCH_LINUX_SIGNING_KEY secret is missing; refusing to publish an unsigned release" >&2
+            exit 1
+          fi
+          KEY="$RUNNER_TEMP/search-release-signing.pem"
+          (umask 077 && printf '%s\n' "$SEARCH_LINUX_SIGNING_KEY" > "$KEY")
+          openssl pkey -in "$KEY" -pubout -out "$RUNNER_TEMP/search-signing.pub" 2>/dev/null
+          PUBHEX="$(openssl pkey -pubin -in "$RUNNER_TEMP/search-signing.pub" -outform DER \
+                     | tail -c 32 | od -An -tx1 -v | tr -d ' \n')"
+          EMBEDDED="$(grep -o '"[0-9a-f]\{64\}"' linux/src/updater.h | head -1 | tr -d '"')"
+          if [ "$PUBHEX" != "$EMBEDDED" ]; then
+            echo "::error::SEARCH_LINUX_SIGNING_KEY does not match UPDATER_SIGNING_PUBKEY_HEX in linux/src/updater.h" >&2
+            exit 1
+          fi
+          openssl pkeyutl -sign -rawin -inkey "$KEY" \
+            -in "dist/${NAME}.tar.gz.sha256" -out "$RUNNER_TEMP/search.sig"
+          base64 -w0 "$RUNNER_TEMP/search.sig" > "dist/${NAME}.tar.gz.sha256.sig"
+          printf '\n' >> "dist/${NAME}.tar.gz.sha256.sig"
+          openssl pkeyutl -verify -rawin -pubin -inkey "$RUNNER_TEMP/search-signing.pub" \
+            -in "dist/${NAME}.tar.gz.sha256" -sigfile "$RUNNER_TEMP/search.sig"
+          rm -f "$KEY" "$RUNNER_TEMP/search-signing.pub" "$RUNNER_TEMP/search.sig"
+
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tarball=dist/${NAME}.tar.gz" >> "$GITHUB_OUTPUT"
           echo "checksum=dist/${NAME}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
+          echo "signature=dist/${NAME}.tar.gz.sha256.sig" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
@@ -66,3 +98,4 @@ jobs:
           files: |
             ${{ steps.package.outputs.tarball }}
             ${{ steps.package.outputs.checksum }}
+            ${{ steps.package.outputs.signature }}

@@ -585,12 +585,16 @@ struct App {
     GtkLabel *update_label;
     GtkWidget *update_release_button;
     GtkWidget *update_download_button;
+    GtkWidget *update_install_button;
     GtkWidget *update_relaunch_button;
     GtkWidget *update_status_label; // Settings › Updates while the dialog is open
     char *update_status_text;
+    char *update_installed_launcher; // verified install ready for Relaunch (owned)
     guint update_timer_source;
     gboolean update_checking;
     gboolean update_downloading;
+    gboolean update_install_after_download;
+    char *update_temp_dir; // staging folder of an install download (owned)
 
     guint tab_seq;
     guint save_source;
@@ -723,6 +727,7 @@ static void secure_input_window_init(App *app);
 static void secure_input_sync(App *app);
 static void secure_input_tab_detached(App *app, Tab *tab);
 static void on_window_secure_state(GObject *window, gpointer data);
+static void on_window_secure_notify(GObject *window, GParamSpec *spec, gpointer data);
 static gboolean on_secure_sync_idle(gpointer data);
 static void security_ui_refresh_secure(App *app);
 static gboolean app_apply_atrest(App *app, gboolean want);
@@ -939,7 +944,7 @@ static void update_schedule_cancel(App *app);
 static void update_schedule_next(App *app, guint delay_seconds);
 static void update_set_status(App *app, const char *text);
 static void update_hide_banner(App *app);
-static void start_update_download(App *app);
+static void start_update_download(App *app, gboolean install);
 static Shared *app_shared(App *app);
 static gboolean shared_atrest_key_ensure(Runtime *rt, Shared *shared, const char *profile_id);
 static gboolean shared_atrest_key_load_existing(Runtime *rt, Shared *shared, const char *profile_id);
@@ -12879,7 +12884,7 @@ static GtkWidget *build_downloads_page(App *app) {
 static const char *update_api_url(void) {
     const char *override = g_getenv("SEARCH_UPDATE_API");
     if (override != NULL && override[0] != '\0') return override;
-    return UPDATER_LATEST_API_URL;
+    return UPDATER_RELEASES_API_URL;
 }
 
 static char *update_download_dir(void) {
@@ -12901,15 +12906,28 @@ static void update_hide_banner(App *app) {
         gtk_revealer_set_reveal_child(GTK_REVEALER(app->update_revealer), FALSE);
 }
 
+static gboolean update_release_downloadable(App *app, const UpdateRelease *release) {
+    if (release == NULL || release->asset_url == NULL || release->checksum_url == NULL) return FALSE;
+    if (app != NULL && app->settings != NULL && app->settings->update_require_signature &&
+        release->signature_url == NULL)
+        return FALSE;
+    return TRUE;
+}
+
 static void update_show_banner(App *app, UpdateRelease *release) {
     if (app == NULL || app->update_revealer == NULL || release == NULL) return;
-    char *text = g_strdup_printf("Search %s is available", release->version);
+    gboolean beta = release->prerelease || updater_version_is_prerelease(release->version);
+    char *text = g_strdup_printf("Search %s%s is available", release->version, beta ? " (beta)" : "");
     gtk_label_set_text(app->update_label, text);
     g_free(text);
+    gboolean available = update_release_downloadable(app, release);
     if (app->update_download_button != NULL) {
-        gtk_widget_set_visible(app->update_download_button,
-                               release->asset_url != NULL && release->checksum_url != NULL);
+        gtk_widget_set_visible(app->update_download_button, available);
         gtk_widget_set_sensitive(app->update_download_button, TRUE);
+    }
+    if (app->update_install_button != NULL) {
+        gtk_widget_set_visible(app->update_install_button, available);
+        gtk_widget_set_sensitive(app->update_install_button, TRUE);
     }
     gtk_revealer_set_reveal_child(GTK_REVEALER(app->update_revealer), TRUE);
 }
@@ -12929,14 +12947,21 @@ static void on_update_check_result(UpdateRelease *release, const char *error, gp
         return;
     }
     if (release == NULL) {
-        update_set_status(app, "Update check did not return a release.");
+        // Nothing newer matches the channel/target policy.
+        updater_release_free(app->update_release);
+        app->update_release = NULL;
+        char *msg = g_strdup_printf("Search is up to date (version %s).", SEARCH_LINUX_VERSION);
+        update_set_status(app, msg);
+        g_free(msg);
+        update_hide_banner(app);
         return;
     }
     if (updater_version_is_newer(release->version, SEARCH_LINUX_VERSION)) {
         if (app->update_release != NULL) updater_release_free(app->update_release);
         app->update_release = release;
-        char *msg = g_strdup_printf("Search %s is available (you have %s).", release->version,
-                                    SEARCH_LINUX_VERSION);
+        char *msg = g_strdup_printf("Search %s is available (you have %s, channel %s).",
+                                    release->version, SEARCH_LINUX_VERSION,
+                                    updater_channel_name(app->settings->update_channel));
         update_set_status(app, msg);
         g_free(msg);
         update_show_banner(app, release);
@@ -12958,7 +12983,14 @@ static void update_check_start(App *app) {
     app->update_checking = TRUE;
     update_set_status(app, "Checking for updates…");
     update_client_set_proxy(app->update_client, app->settings->proxy);
-    update_client_check(app->update_client, update_api_url(), on_update_check_result, app);
+    update_client_set_require_signature(app->update_client,
+                                        app->settings->update_require_signature);
+    UpdatePolicy policy = {
+        app->settings->update_channel,
+        app->settings->update_target_version,
+    };
+    update_client_check_policy(app->update_client, update_api_url(), &policy,
+                               SEARCH_LINUX_VERSION, on_update_check_result, app);
 }
 
 static void update_schedule_cancel(App *app) {
@@ -12989,13 +13021,57 @@ static void update_schedule_next(App *app, guint delay_seconds) {
     app->update_timer_source = g_timeout_add_seconds(delay_seconds, on_update_timer, app);
 }
 
+static void update_clear_temp_dir(App *app) {
+    if (app == NULL || app->update_temp_dir == NULL) return;
+    GDir *dir = g_dir_open(app->update_temp_dir, 0, NULL);
+    if (dir != NULL) {
+        const char *name;
+        while ((name = g_dir_read_name(dir)) != NULL) {
+            char *child = g_build_filename(app->update_temp_dir, name, NULL);
+            g_remove(child);
+            g_free(child);
+        }
+        g_dir_close(dir);
+    }
+    g_rmdir(app->update_temp_dir);
+    g_clear_pointer(&app->update_temp_dir, g_free);
+}
+
 static void on_update_download_result(const char *path, const char *error, gpointer data) {
     App *app = data;
     if (app == NULL) return;
     app->update_downloading = FALSE;
+    gboolean install_mode = app->update_install_after_download;
+    app->update_install_after_download = FALSE;
     if (app->update_download_button != NULL) gtk_widget_set_sensitive(app->update_download_button, TRUE);
+    if (app->update_install_button != NULL) gtk_widget_set_sensitive(app->update_install_button, TRUE);
     if (error != NULL) {
         char *msg = g_strdup_printf("Update download failed: %s", error);
+        update_set_status(app, msg);
+        g_free(msg);
+        update_clear_temp_dir(app);
+        return;
+    }
+    if (install_mode) {
+        const char *version = app->update_release ? app->update_release->version : NULL;
+        char *launcher = NULL;
+        GError *ierr = NULL;
+        if (version == NULL || !updater_install_tarball(path, version, NULL, &launcher, &ierr)) {
+            char *msg = g_strdup_printf("Update installation failed: %s",
+                                        ierr ? ierr->message : "unknown error");
+            update_set_status(app, msg);
+            g_free(msg);
+            if (ierr != NULL) g_error_free(ierr);
+            update_clear_temp_dir(app);
+            return;
+        }
+        if (path != NULL) g_remove(path);
+        update_clear_temp_dir(app);
+        g_free(app->update_installed_launcher);
+        app->update_installed_launcher = launcher;
+        char *msg = g_strdup_printf(
+            "Installed Search %s (Ed25519 signature and SHA-256 verified). Relaunch to start it.",
+            version);
         update_set_status(app, msg);
         g_free(msg);
         return;
@@ -13003,12 +13079,15 @@ static void on_update_download_result(const char *path, const char *error, gpoin
     const char *name = app->update_release && app->update_release->asset_name
                            ? app->update_release->asset_name
                            : "tarball";
-    char *msg = g_strdup_printf("Downloaded %s to %s (SHA-256 verified).", name, path ? path : "");
+    gboolean require_signature = app->settings == NULL || app->settings->update_require_signature;
+    char *msg = g_strdup_printf("Downloaded %s to %s (%s).", name, path ? path : "",
+                                require_signature ? "Ed25519 signature and SHA-256 verified"
+                                                  : "SHA-256 verified");
     update_set_status(app, msg);
     g_free(msg);
 }
 
-static void start_update_download(App *app) {
+static void start_update_download(App *app, gboolean install) {
     if (app == NULL || app->update_client == NULL) return;
     if (app->update_downloading) {
         update_set_status(app, "Already downloading the update tarball…");
@@ -13023,11 +13102,31 @@ static void start_update_download(App *app) {
         update_set_status(app, "This release has no x86_64 tarball and SHA-256 checksum.");
         return;
     }
+    if (app->settings->update_require_signature && release->signature_url == NULL) {
+        update_set_status(app, "This release has no signed checksum (the signature policy requires one).");
+        return;
+    }
+    char *dir = NULL;
+    if (install) {
+        dir = g_dir_make_tmp("search-update-XXXXXX", NULL);
+        if (dir == NULL) {
+            update_set_status(app, "Could not create a temporary folder for the update.");
+            return;
+        }
+    } else {
+        dir = update_download_dir();
+    }
     app->update_downloading = TRUE;
+    app->update_install_after_download = install;
+    g_free(app->update_temp_dir);
+    app->update_temp_dir = install ? g_strdup(dir) : NULL;
     if (app->update_download_button != NULL) gtk_widget_set_sensitive(app->update_download_button, FALSE);
-    update_set_status(app, "Downloading the update tarball and verifying SHA-256…");
+    if (app->update_install_button != NULL) gtk_widget_set_sensitive(app->update_install_button, FALSE);
+    update_set_status(app, install
+                                 ? "Downloading and verifying the update (Ed25519 signature and SHA-256)…"
+                                 : "Downloading the update tarball and verifying its signed checksum…");
     update_client_set_proxy(app->update_client, app->settings->proxy);
-    char *dir = update_download_dir();
+    update_client_set_require_signature(app->update_client, app->settings->update_require_signature);
     update_client_download(app->update_client, release, dir, on_update_download_result, app);
     g_free(dir);
 }
@@ -13043,7 +13142,12 @@ static void on_update_release_clicked(GtkButton *button, gpointer data) {
 
 static void on_update_download_clicked(GtkButton *button, gpointer data) {
     (void)button;
-    start_update_download(data);
+    start_update_download(data, FALSE);
+}
+
+static void on_update_install_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    start_update_download(data, TRUE);
 }
 
 static void on_update_relaunch_clicked(GtkButton *button, gpointer data) {
@@ -13075,6 +13179,65 @@ static void on_update_interval_changed(GtkSpinButton *spin, gpointer data) {
     if (app->settings->check_for_updates) update_schedule_next(app, (guint)hours * 3600u);
 }
 
+static void on_update_channel_changed(GObject *drop, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(drop));
+    app->settings->update_channel = selected == 1 ? UPDATE_CHANNEL_BETA : UPDATE_CHANNEL_STABLE;
+    settings_save(app->settings);
+    char *msg = g_strdup_printf("Update channel set to %s. Check Now applies it.",
+                                updater_channel_name(app->settings->update_channel));
+    update_set_status(app, msg);
+    g_free(msg);
+}
+
+static gboolean update_apply_target_text(App *app, const char *text, gboolean report_invalid) {
+    if (app == NULL) return FALSE;
+    char *trimmed = g_strstrip(g_strdup(text ? text : ""));
+    if (trimmed[0] == '\0' || updater_version_is_valid(trimmed)) {
+        g_free(app->settings->update_target_version);
+        app->settings->update_target_version = trimmed;
+        trimmed = NULL;
+        settings_save(app->settings);
+        if (app->settings->update_target_version[0] == '\0') {
+            update_set_status(app, "Update target cleared: newest release in the channel.");
+        } else {
+            char *msg = g_strdup_printf("Update target version set to %s.",
+                                        app->settings->update_target_version);
+            update_set_status(app, msg);
+            g_free(msg);
+        }
+        g_free(trimmed);
+        return TRUE;
+    }
+    g_free(trimmed);
+    if (report_invalid) {
+        update_set_status(app, "Enter an exact version such as 1.0.0, or leave the field empty "
+                               "for the newest release.");
+    }
+    return FALSE;
+}
+
+static void on_update_target_changed(GtkEditable *editable, gpointer data) {
+    update_apply_target_text(data, gtk_editable_get_text(editable), FALSE);
+}
+
+static void on_update_target_activate(GtkEntry *entry, gpointer data) {
+    update_apply_target_text(data, gtk_editable_get_text(GTK_EDITABLE(entry)), TRUE);
+}
+
+static void on_update_require_signature_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->update_require_signature = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    update_client_set_require_signature(app->update_client, app->settings->update_require_signature);
+    if (app->update_release != NULL) update_show_banner(app, app->update_release);
+    update_set_status(app, app->settings->update_require_signature
+                               ? "Signed checksums are required (Ed25519)."
+                               : "Signature checks are off: updates are verified by SHA-256 only.");
+}
+
 static void on_check_now_clicked(GtkButton *button, gpointer data) {
     (void)button;
     update_check_start(data);
@@ -13091,14 +13254,21 @@ static void relaunch_app(App *app) {
     if (app->owns_session) save_session_now(app);
     settings_save(app->settings);
     GError *error = NULL;
-    char *exe = g_file_read_link("/proc/self/exe", &error);
-    if (exe == NULL) {
-        if (error != NULL) {
-            g_error_free(error);
-            error = NULL;
+    char *exe = NULL;
+    // A verified update installed into the user directory starts from there.
+    if (app->update_installed_launcher != NULL && app->update_installed_launcher[0] != '\0' &&
+        g_file_test(app->update_installed_launcher, G_FILE_TEST_EXISTS)) {
+        exe = g_strdup(app->update_installed_launcher);
+    } else {
+        exe = g_file_read_link("/proc/self/exe", &error);
+        if (exe == NULL) {
+            if (error != NULL) {
+                g_error_free(error);
+                error = NULL;
+            }
+            const char *prg = g_get_prgname();
+            if (prg != NULL && prg[0] != '\0') exe = g_strdup(prg);
         }
-        const char *prg = g_get_prgname();
-        if (prg != NULL && prg[0] != '\0') exe = g_strdup(prg);
     }
     if (exe == NULL || exe[0] == '\0') {
         update_set_status(app, "Could not find the Search binary to relaunch.");
@@ -13153,6 +13323,39 @@ static GtkWidget *build_updates_page(App *app) {
                                       "Hours between automatic update checks (1 to 168).",
                                       interval));
 
+    static const char *channel_names[] = {"Stable", "Beta (prereleases)", NULL};
+    GtkWidget *channel_drop = gtk_drop_down_new_from_strings(channel_names);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(channel_drop),
+                               app->settings->update_channel == UPDATE_CHANNEL_BETA ? 1 : 0);
+    g_signal_connect(channel_drop, "notify::selected", G_CALLBACK(on_update_channel_changed), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Update channel",
+                                      "Stable offers final releases only; Beta also offers prereleases.",
+                                      channel_drop));
+
+    GtkWidget *target = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(target), "newest release");
+    gtk_editable_set_text(GTK_EDITABLE(target),
+                          app->settings->update_target_version ? app->settings->update_target_version : "");
+    g_signal_connect(target, "changed", G_CALLBACK(on_update_target_changed), app);
+    g_signal_connect(target, "activate", G_CALLBACK(on_update_target_activate), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Target version",
+                                      "Empty offers the newest release in the channel; an exact version "
+                                      "such as 1.0.5 pins the offer to that version.",
+                                      target));
+
+    GtkWidget *signature_switch = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(signature_switch), app->settings->update_require_signature);
+    g_signal_connect(signature_switch, "notify::active",
+                     G_CALLBACK(on_update_require_signature_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Require signed checksums",
+                                      "Verify the Ed25519 signature of the release's SHA-256 checksum "
+                                      "against the built-in release key before a tarball is saved or "
+                                      "installed. Off falls back to SHA-256 only.",
+                                      signature_switch));
+
     GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     GtkWidget *check_now = gtk_button_new_with_label("Check Now");
     g_signal_connect(check_now, "clicked", G_CALLBACK(on_check_now_clicked), app);
@@ -13162,21 +13365,27 @@ static GtkWidget *build_updates_page(App *app) {
     gtk_box_append(GTK_BOX(actions), releases);
     gtk_box_append(GTK_BOX(box),
                    settings_label_row("Check now",
-                                      "Manual check of the latest GitHub release; the release notes open "
-                                      "in a tab.",
+                                      "Manual check of the GitHub release list for the selected channel "
+                                      "and target version; the release notes open in a tab.",
                                       actions));
 
     GtkWidget *download_actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     GtkWidget *download = gtk_button_new_with_label("Download Tarball");
     g_signal_connect(download, "clicked", G_CALLBACK(on_update_download_clicked), app);
+    GtkWidget *install = gtk_button_new_with_label("Install Update");
+    g_signal_connect(install, "clicked", G_CALLBACK(on_update_install_clicked), app);
     GtkWidget *relaunch = gtk_button_new_with_label("Relaunch");
     g_signal_connect(relaunch, "clicked", G_CALLBACK(on_update_relaunch_clicked), app);
     gtk_box_append(GTK_BOX(download_actions), download);
+    gtk_box_append(GTK_BOX(download_actions), install);
     gtk_box_append(GTK_BOX(download_actions), relaunch);
     gtk_box_append(GTK_BOX(box),
-                   settings_label_row("Download and relaunch",
-                                      "Optionally save the x86_64 tarball to Downloads and verify its "
-                                      "SHA-256. Relaunch starts Search again with the same binary.",
+                   settings_label_row("Download, install and relaunch",
+                                      "Download Tarball saves the x86_64 tarball to Downloads after "
+                                      "verifying its signed SHA-256 checksum; Install Update unpacks the "
+                                      "verified tarball into the user install folder "
+                                      "(~/.local/share/search-linux/installed) and Relaunch starts it. "
+                                      "Nothing is installed without your click.",
                                       download_actions));
 
     GtkWidget *status = gtk_label_new(app->update_status_text && app->update_status_text[0]
@@ -18645,7 +18854,7 @@ static void open_settings_on(App *app, const char *page_id) {
     g_signal_connect(dlg, "destroy", G_CALLBACK(on_settings_closed), app);
     // A dialog taking focus (e.g. Settings over a page with a focused password
     // field) must release secure input: watch its focus state too.
-    g_signal_connect(dlg, "notify::is-active", G_CALLBACK(on_window_secure_state), app);
+    g_signal_connect(dlg, "notify::is-active", G_CALLBACK(on_window_secure_notify), app);
     g_signal_connect(dlg, "map", G_CALLBACK(on_window_secure_state), app);
 
     SettingsUi *ui = g_new0(SettingsUi, 1);
@@ -27302,6 +27511,14 @@ static void on_window_secure_state(GObject *window, gpointer data) {
     secure_input_sync((App *)data);
 }
 
+// "notify::is-active" passes the GParamSpec as the second argument; a
+// two-argument handler would mistake it for the App pointer.
+static void on_window_secure_notify(GObject *window, GParamSpec *spec, gpointer data) {
+    (void)window;
+    (void)spec;
+    secure_input_sync((App *)data);
+}
+
 static gboolean on_secure_sync_idle(gpointer data) {
     secure_input_sync((App *)data);
     return G_SOURCE_REMOVE;
@@ -28431,8 +28648,13 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
         suggest_client_set_allow_http_loopback(app->suggest, TRUE);
     }
     app->update_client = update_client_new();
-    if (testing != NULL && testing[0] != '\0')
+    update_client_set_require_signature(app->update_client, app->settings->update_require_signature);
+    if (testing != NULL && testing[0] != '\0') {
         update_client_set_allow_http_loopback(app->update_client, TRUE);
+        const char *test_key = g_getenv("SEARCH_UPDATE_PUBKEY");
+        if (test_key != NULL && test_key[0] != '\0')
+            update_client_set_signing_key_hex(app->update_client, test_key);
+    }
     const char *test_cert_file = g_getenv("SEARCH_TEST_TLS_CERT");
     if (testing != NULL && testing[0] != '\0' && test_cert_file != NULL && test_cert_file[0] != '\0') {
         // UI tests run a local https server with a throw-away certificate.
@@ -29250,6 +29472,10 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_widget_add_css_class(app->update_download_button, "fillbar-choice");
     gtk_widget_set_focusable(app->update_download_button, FALSE);
     g_signal_connect(app->update_download_button, "clicked", G_CALLBACK(on_update_download_clicked), app);
+    app->update_install_button = gtk_button_new_with_label("Install Update");
+    gtk_widget_add_css_class(app->update_install_button, "fillbar-choice");
+    gtk_widget_set_focusable(app->update_install_button, FALSE);
+    g_signal_connect(app->update_install_button, "clicked", G_CALLBACK(on_update_install_clicked), app);
     app->update_relaunch_button = gtk_button_new_with_label("Relaunch");
     gtk_widget_add_css_class(app->update_relaunch_button, "fillbar-choice");
     gtk_widget_set_focusable(app->update_relaunch_button, FALSE);
@@ -29261,6 +29487,7 @@ static void app_build_window(App *app, gboolean restore) {
     gtk_box_append(GTK_BOX(ubar), GTK_WIDGET(app->update_label));
     gtk_box_append(GTK_BOX(ubar), app->update_release_button);
     gtk_box_append(GTK_BOX(ubar), app->update_download_button);
+    gtk_box_append(GTK_BOX(ubar), app->update_install_button);
     gtk_box_append(GTK_BOX(ubar), app->update_relaunch_button);
     gtk_box_append(GTK_BOX(ubar), update_close);
     app->update_revealer = gtk_revealer_new();
@@ -29416,7 +29643,94 @@ static void on_app_shutdown(GApplication *application, gpointer data) {
     }
 }
 
+static int update_cli_main(int argc, char **argv) {
+    gboolean verify_only = FALSE, install = FALSE;
+    const char *positional[3] = {NULL, NULL, NULL};
+    int npos = 0;
+    const char *root = NULL;
+    const char *version_opt = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--verify-update") == 0) verify_only = TRUE;
+        else if (strcmp(argv[i], "--install-update") == 0) install = TRUE;
+        else if (strcmp(argv[i], "--root") == 0 && i + 1 < argc) root = argv[++i];
+        else if (strcmp(argv[i], "--version") == 0 && i + 1 < argc) version_opt = argv[++i];
+        else if (argv[i][0] != '-' && npos < 3) positional[npos++] = argv[i];
+    }
+    if (!verify_only && !install) return -1;
+    if (npos < 3) {
+        fprintf(stderr,
+                "usage: search --verify-update <tarball> <sha256-file> <signature-file>\n"
+                "       search --install-update <tarball> <sha256-file> <signature-file> "
+                "[--root DIR] [--version V]\n");
+        return 2;
+    }
+    const char *tarball = positional[0];
+    const char *sha_file = positional[1];
+    const char *sig_file = positional[2];
+
+    // Verification chain: Ed25519 signature over the checksum file with the
+    // built-in release key, then SHA-256 of the tarball against that checksum.
+    char *error = NULL;
+    char *sha_text = NULL;
+    gsize sha_len = 0;
+    if (!g_file_get_contents(sha_file, &sha_text, &sha_len, NULL)) {
+        error = g_strdup_printf("cannot read the checksum file %s", sha_file);
+    } else if (!updater_signature_file_verify(updater_signing_pubkey_hex(), sha_text, sha_len,
+                                              sig_file)) {
+        error = g_strdup("the checksum signature does not verify with the Search release key");
+    } else {
+        char *copy = g_strndup(sha_text, sha_len);
+        char *expected = updater_checksum_parse(copy);
+        g_free(copy);
+        if (expected == NULL) {
+            error = g_strdup("cannot parse the SHA-256 checksum file");
+        } else {
+            char *data = NULL;
+            gsize len = 0;
+            if (!g_file_get_contents(tarball, &data, &len, NULL))
+                error = g_strdup_printf("cannot read %s", tarball);
+            else if (!updater_sha256_matches(data, len, expected))
+                error = g_strdup("the tarball's SHA-256 does not match the signed checksum");
+            g_free(data);
+            g_free(expected);
+        }
+    }
+    g_free(sha_text);
+    if (error != NULL) {
+        fprintf(stderr, "search: update verification failed: %s\n", error);
+        g_free(error);
+        return 1;
+    }
+    char *version = version_opt != NULL ? g_strdup(version_opt) : updater_version_from_asset(tarball);
+    if (verify_only) {
+        printf("Verified %s (%s, Ed25519 signature and SHA-256)\n", tarball,
+               version != NULL ? version : "unknown version");
+        g_free(version);
+        return 0;
+    }
+    if (version == NULL) {
+        fprintf(stderr, "search: cannot determine the version from the tarball name; pass --version\n");
+        return 2;
+    }
+    char *launcher = NULL;
+    GError *ierr = NULL;
+    if (!updater_install_tarball(tarball, version, root, &launcher, &ierr)) {
+        fprintf(stderr, "search: update installation failed: %s\n",
+                ierr ? ierr->message : "unknown error");
+        if (ierr != NULL) g_error_free(ierr);
+        g_free(version);
+        return 1;
+    }
+    printf("Installed Search %s (Ed25519 signature and SHA-256 verified) at %s\n", version,
+           launcher);
+    g_free(launcher);
+    g_free(version);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    int update_status = update_cli_main(argc, argv);
+    if (update_status >= 0) return update_status;
     int desktop_status = desktop_cli_main(argc, argv);
     if (desktop_status >= 0) return desktop_status;
     i18n_init_from_environment();

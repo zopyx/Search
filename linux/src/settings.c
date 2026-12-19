@@ -408,11 +408,50 @@ static void settings_defaults(Settings *s) {
     s->first_run = FALSE;
     s->check_for_updates = TRUE;
     s->update_interval_hours = 24;
+    s->update_channel = UPDATE_CHANNEL_STABLE;
+    g_free(s->update_target_version);
+    s->update_target_version = g_strdup("");
+    s->update_require_signature = TRUE;
 }
 
 void settings_reset_defaults(Settings *s) {
     if (s == NULL) return;
     settings_defaults(s);
+}
+
+static const char *update_channel_text(UpdateChannel channel) {
+    return channel == UPDATE_CHANNEL_BETA ? "beta" : "stable";
+}
+
+static UpdateChannel update_channel_from_text(const char *text) {
+    if (text != NULL && g_ascii_strcasecmp(text, "beta") == 0) return UPDATE_CHANNEL_BETA;
+    return UPDATE_CHANNEL_STABLE;
+}
+
+// Loosely semver-shaped: leading numeric component, optional .x/.y, then
+// prerelease/build characters. The updater validates the exact syntax again.
+static gboolean update_version_text_valid(const char *text) {
+    if (text == NULL || text[0] == '\0') return FALSE;
+    const char *p = text;
+    if (*p == 'v' || *p == 'V') p++;
+    int parts = 0;
+    while (parts < 3) {
+        const char *digits = p;
+        while (g_ascii_isdigit(*p)) p++;
+        if (p == digits) break;
+        parts++;
+        if (parts < 3 && *p == '.') {
+            p++;
+            if (!g_ascii_isdigit(*p)) return FALSE;
+        } else {
+            break;
+        }
+    }
+    if (parts == 0) return FALSE;
+    for (; *p != '\0'; p++) {
+        if (!(g_ascii_isalnum(*p) || *p == '.' || *p == '-' || *p == '+')) return FALSE;
+    }
+    return TRUE;
 }
 
 static gboolean read_bool(GKeyFile *file, const char *key, gboolean fallback) {
@@ -607,6 +646,20 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
         if (update_hours > 168) update_hours = 168;
         s->update_interval_hours = (int)update_hours;
     }
+    char *update_channel = g_key_file_get_string(file, "general", "update-channel", NULL);
+    if (update_channel != NULL) {
+        s->update_channel = update_channel_from_text(update_channel);
+        g_free(update_channel);
+    }
+    char *update_target = g_key_file_get_string(file, "general", "update-target-version", NULL);
+    if (update_target != NULL) {
+        char *trimmed = g_strstrip(update_target);
+        g_free(s->update_target_version);
+        s->update_target_version = update_version_text_valid(trimmed) ? g_strdup(trimmed) : g_strdup("");
+        g_free(update_target);
+    }
+    s->update_require_signature = read_bool(file, "update-require-signature",
+                                            s->update_require_signature);
 }
 
 Settings *settings_open(const char *path) {
@@ -745,6 +798,12 @@ static void settings_fill_file(const Settings *s, GKeyFile *file) {
     g_key_file_set_boolean(file, "general", "welcomed", s->welcomed);
     g_key_file_set_boolean(file, "general", "check-for-updates", s->check_for_updates);
     g_key_file_set_integer(file, "general", "update-interval-hours", s->update_interval_hours);
+    g_key_file_set_string(file, "general", "update-channel",
+                          update_channel_text(s->update_channel));
+    g_key_file_set_string(file, "general", "update-target-version",
+                          s->update_target_version ? s->update_target_version : "");
+    g_key_file_set_boolean(file, "general", "update-require-signature",
+                           s->update_require_signature);
 }
 
 char *settings_export_data(const Settings *s, gsize *length) {
@@ -834,5 +893,6 @@ void settings_free(Settings *s) {
     g_free(s->translate_endpoint);
     g_free(s->ai_endpoint);
     g_free(s->ai_model);
+    g_free(s->update_target_version);
     g_free(s);
 }

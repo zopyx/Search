@@ -452,18 +452,32 @@ so the frame is rebuilt in GTK.
   `search://downloads` and `search://about` as pages of their own (typed in
   the field), light and dark. About shows the Linux port's version (`0.0.1`)
   and links to the GitHub releases.
-- **Updates** (`src/updater.c`, `src/updater.h`): the Linux port checks GitHub
-  Releases for `zopyx/Search` (`linux-v*` tags) with libsoup async at startup
-  and every N hours (Settings › Updates: **Check for updates automatically**,
-  interval 1–168 hours, default 24; **Check Now** manual button). A newer
-  semver version shows a quiet bottom-centre banner: **Release Notes** opens
-  the release page, **Download Tarball** optionally saves the `x86_64` tar.gz
-  to the XDG Downloads folder after fetching and verifying its `.sha256`
-  asset (SHA-256; a mismatch saves nothing), and **Relaunch** starts the same
-  binary again after saving the session. Nothing is installed silently — there
-  is no automatic package or tarball installation. Help › Relaunch Search does
-  the same relaunch. Checks can be pointed at a local mock API for tests with
-  `SEARCH_UPDATE_API` (loopback HTTP allowed when `SEARCH_TESTING` is set).
+- **Updates** (`src/updater.c`, `src/updater.h`): the Linux port reads the
+  GitHub Releases list for `zopyx/Search` (`linux-v*` tags) with libsoup async
+  at startup and every N hours (Settings › Updates: **Check for updates
+  automatically**, interval 1–168 hours, default 24; **Update channel**
+  Stable/Beta; **Target version** empty or exact pin; **Require signed
+  checksums** on by default; **Check Now** manual button). Drafts, Mac tags and
+  releases not newer than this build are skipped; a stable check ignores
+  prereleases, beta includes them. A newer matching version shows a quiet
+  bottom-centre banner: **Release Notes** opens the release page, **Download
+  Tarball** optionally saves the `x86_64` tar.gz to the XDG Downloads folder
+  after verifying the release's `.sha256` asset (itself signed with Ed25519
+  and checked against `UPDATER_SIGNING_PUBKEY_HEX` in `updater.h`) and the
+  tarball's SHA-256 (a mismatch saves nothing), **Install Update** unpacks the
+  verified tarball into `$XDG_DATA_HOME/search-linux/installed` (`versions/`,
+  atomic `current` symlink, `bin/search`, previous version kept for rollback)
+  and **Relaunch** starts the installed launcher (or the same binary when no
+  update is installed). Nothing is installed silently. Without the signature
+  policy a download falls back to SHA-256 only. Checks can be pointed at a
+  local mock API for tests with `SEARCH_UPDATE_API` (loopback HTTP allowed
+  when `SEARCH_TESTING` is set) and at a throw-away release key with
+  `SEARCH_UPDATE_PUBKEY` (testing only). The release workflow signs the
+  checksum with the `SEARCH_LINUX_SIGNING_KEY` secret and refuses to publish an
+  unsigned release; see [`../docs/linux-updates.md`](../docs/linux-updates.md).
+  CLI: `./search --verify-update <tarball> <sha256> <sig>` and
+  `./search --install-update <tarball> <sha256> <sig> [--root DIR] [--version V]`
+  (wrapped by `install-update.sh` in the tarball).
 - **Documents** (`src/markdown.c`, `src/archive.c`, `src/textfile.c`,
   `src/docview.c`, `data/doc.js`): opening a local `.md`/`.markdown` file in a
   tab shows a rendered preview from a small built-in Markdown subset renderer
@@ -1472,10 +1486,10 @@ Finished downloads send a `GNotification` through the `GtkApplication`
 icon). Settings › Integration has a **Download notifications** switch
 (`download-notifications=true|false` in `settings.ini`, on by default). A
 missing session bus or notification daemon is ignored. There is no
-“update available” notification: Search for Linux has no auto-updater or
-update check (the Mac App Store/Sparkle updater is macOS-only, see below).
-Web pages requesting notification permission still go through the per-site
-permission prompt in `src/sites.c`; that is separate from our own
+“update available” notification: update availability does not send a desktop
+notification (only finished downloads do); Settings › Updates and the in-app
+banner show it. Web pages requesting notification permission still go through
+the per-site permission prompt in `src/sites.c`; that is separate from our own
 `GNotification` messages.
 
 ### Single instance
@@ -1522,7 +1536,7 @@ These are shown as unavailable in Settings › Integration and on
 | Handoff (`Handoff.swift`) | Not available; no freedesktop equivalent. Use bookmark/URL copy or send via another app. |
 | Messages verification codes | Not available (Messages is Apple-only). Linux equivalents: clipboard one-time-code suggestions (`src/password_tools.c`/`data/login.js`) and optional local TOTP authenticator codes in the system keyring (`src/otp.c`, `src/otp_secrets.c`); see [`docs/otp-sources.md`](../docs/otp-sources.md). |
 | Apple Passwords / Keychain shared groups | Not available. Local logins and autofill addresses/cards use the desktop keyring through libsecret (Secret Service); shared groups have no counterpart. Passkeys (WebAuthn) are blocked on WebKitGTK: stable 2.54.5 is built with `ENABLE_WEB_AUTHN=OFF`, 2.55.x has no public GTK/GLib WebAuthn API yet (`docs/webauthn-status.md`); sign in with password, clipboard one-time code or local TOTP code. |
-| App Store, Sparkle/Office Commun auto-updater, notarization | Not available. Updates are manual downloads of the Linux tarball; no update check or update notification. |
+| App Store, Sparkle/Office Commun auto-updater, notarization | Not available as on macOS. The Linux port has its own GitHub Releases update policy (stable/beta channel, exact target version), Ed25519-signed SHA-256 checksum verification against a built-in release key, verified user-local installation and Relaunch — see [`../docs/linux-updates.md`](../docs/linux-updates.md). |
 | Safari extensions / Share extension | WebKitGTK has no Safari extension model; there is no share sheet. Use the system file manager and page actions. |
 | System Settings Automation / AppleScript (`Scripting.swift`) | AppleScript is not available; the same read-only model (windows, non-private tabs, profiles, switching the profile in front) is a JSON Unix-socket API (`Script/script.sock`, opt-in Settings › Developer › Scripting API) with the `linux/search-script` CLI — see [`../docs/ai-agent-scripting.md`](../docs/ai-agent-scripting.md). Settings are edited in Settings › General…Advanced (`settings.ini`); CLI helper options cover desktop install/status. |
 | HotKey / status-bar menu extra | GTK window menu, shortcuts (`src/shortcuts.c`) and Settings replace global hotkeys/status item. |
@@ -1540,7 +1554,7 @@ make               # ./search.bin, started by ./search
   ./tests/ui_secureinput_xvfb.sh # optional Xvfb UI test (display :97): X11 keyboard grab on password focus, release on blur/tab switch/Settings
   make install-desktop # install the .desktop entry and set Search as default browser
   ./tests/ui_omnibox_xvfb.sh      # optional Xvfb UI test (display :69): keywords, commands, e-mail typo, Clean Link, IDN
-  ./tests/ui_updater_xvfb.sh      # optional Xvfb UI test (mock Releases API, banner, download/verify, Settings › Updates, relaunch, display :57)
+  ./tests/ui_updater_xvfb.sh      # optional Xvfb UI test (mock Releases API, update policy, signed download/verify, Install Update, Settings › Updates, relaunch, display :57)
   ./tests/ui_documents_xvfb.sh   # optional Xvfb UI test (Markdown/text/archive/remote/PDF, display :62)
 ./tests/ui_translate_xvfb.sh   # optional Xvfb UI test (mock endpoint, display :75)
 ./tests/ui_ai_xvfb.sh          # optional Xvfb UI test (AI panel + Settings › AI, mock endpoint, display :60)
@@ -1660,13 +1674,18 @@ and checks that the same site again closes the panel. Set `EVIDENCE_DIR=…` to
 keep the screenshots and app log.
 
 `tests/ui_updater_xvfb.sh` runs under `Xvfb :57` (`SEARCH_UPDATER_UI_DISPLAY`
-overrides) against a local mock GitHub Releases API: the About page shows
-Version 0.0.1, the startup check shows the update banner, **Download Tarball**
-saves and verifies the x86_64 tarball in Downloads, **Release Notes** opens the
-release page in a tab, Settings › Updates shows the toggle/interval/Check Now
-and the verified status, Check Now requests `/latest` again, turning the
+overrides) against a local mock GitHub Releases API with a throw-away Ed25519
+signing key (`SEARCH_UPDATE_PUBKEY`, only with `SEARCH_TESTING=1`): the About
+page shows Version 0.01.1, the startup check reads the release list (stable
+channel skips the beta entry) and shows the update banner, **Download Tarball**
+saves and verifies the signed x86_64 tarball in Downloads, **Install Update**
+unpacks it into the user install folder (`current`/`bin` symlinks),
+**Release Notes** opens the release page in a tab, Settings › Updates shows
+channel, target version, signature policy, toggle/interval/Check Now and the
+verification status, Check Now requests the release list again, turning the
 toggle off persists `check-for-updates=false`, and **Relaunch** replaces the
-process. Set `EVIDENCE_DIR=…` to keep the screenshots, app log and tarball.
+process through the installed launcher. Set `EVIDENCE_DIR=…` to keep the
+screenshots, app log and tarball.
 
 `tests/ui_sidebar_xvfb.sh` runs under `Xvfb :66` (`UI_DISPLAY` overrides) with
 local test pages (one with an `<audio>` element) and checks the sidebar
@@ -1736,7 +1755,8 @@ WebKit libraries to the helpers.
 
 | | |
 |---|---|
-| `src/updater.c` | Update checks against GitHub Releases (`zopyx/Search`, `linux-v*`): JSON/asset selection, semver compare, SHA-256 checksum, async libsoup check and verified tarball download |
+| `src/updater.c` | Update policy and checks against the GitHub release list (`zopyx/Search`, `linux-v*`): channel stable/beta + target version selection, asset/signature selection, semver compare, Ed25519 (nettle) verification of the signed SHA-256 checksum, async libsoup check and verified tarball download, verified user-local installation (safe TAR extraction, atomic `current` switch) |
+| `install-update.sh` | CLI wrapper for `./search --verify-update` / `--install-update` on a release tarball, checksum and signature |
 | `src/main.c` | Window, column, spaces, pins, tabs, field, find, panels, switcher, downloads, ad blocking, settings, session, update banner/scheduler/relaunch, menu wiring |
 | `src/translate.c` | Page translation logic: languages, chunking, Google gtx response parser, JSON quoting, cache |
 | `src/ai.c` | AI page preparation, fenced prompt construction, OpenAI request/response/SSE JSON, key redaction, libsoup3 streaming client |
@@ -2479,10 +2499,12 @@ not exist in `Sources/Search`).
   groups: no Linux counterpart. The port's own lightweight loader is described
   under "Extensions" above; default-browser registration uses the .desktop
   entry, xdg-mime/xdg-settings and single-instance command-line forwarding.
-- Updater limits: the Mac auto-updater's automatic installation/signature
-  policy and install on next launch have no Linux counterpart. Linux checks
-  GitHub Releases, shows a banner, optionally downloads and SHA-256-verifies
-  the x86_64 tarball, and offers Relaunch; it never installs automatically.
+- Updater limits: there is no macOS-style automatic background installation or
+  ML-DSA appcast feed. Linux reads the GitHub Releases list (channel + optional
+  target version), shows a banner, verifies an Ed25519-signed SHA-256 checksum
+  against the embedded release key, installs the verified tarball into the user
+  folder on request (rollback kept) and offers Relaunch; it never installs or
+  restarts silently. See [`../docs/linux-updates.md`](../docs/linux-updates.md).
 - Import extras not ported: automatic discovery of installed browsers' live
   profile folders (files are chosen explicitly in File › Import…), password
   keychain extraction from Chrome/Firefox/Safari (use the CSV export), Safari

@@ -78,9 +78,11 @@ char *internal_page(const char *name, const PageLink *links, guint count) {
                         "<p class=\"url\">The Search Linux version has been accomplished with human "
                         "assistance by AI.</p>");
         g_string_append(html,
-                        "<p class=\"url\">Updates are checked from GitHub Releases and only downloaded "
-                        "when you ask; nothing is installed silently. The tarball download is verified "
-                        "with its SHA-256 checksum.</p>"
+                        "<p class=\"url\">Updates are checked from GitHub Releases (stable or beta "
+                        "channel, optional target version) and only downloaded or installed when you "
+                        "ask; nothing is installed silently. The tarball is verified against its "
+                        "Ed25519-signed SHA-256 checksum with the built-in release key; Install Update "
+                        "unpacks the verified tarball into ~/.local/share/search-linux/installed.</p>"
                         "<p class=\"url\">Tabs on the left, spaces and groups, split view, reader, "
                         "ad blocking, saved passwords in the system keyring. Passkeys (WebAuthn) "
                         "are not available on Linux: WebKitGTK 2.54.5 (stable) is built without "

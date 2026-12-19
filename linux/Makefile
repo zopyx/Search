@@ -218,8 +218,8 @@ $(BUILD)/test_filters: tests/test_filters.c src/filters.c src/filters.h | $(BUIL
 $(BUILD)/test_adblock: tests/test_adblock.c src/adblock.c src/adblock.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(GLIB_CFLAGS) -o $@ tests/test_adblock.c src/adblock.c -lglib-2.0
 
-$(BUILD)/test_updater: tests/test_updater.c src/updater.c src/updater.h | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) -Isrc $(SUGGEST_TEST_INCLUDES) $(GLIB_CFLAGS) -o $@ tests/test_updater.c src/updater.c $(SUGGEST_TEST_LIBS) -lm
+$(BUILD)/test_updater: tests/test_updater.c src/updater.c src/updater.h src/archive.c src/archive.h | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) -Isrc $(SUGGEST_TEST_INCLUDES) $(GLIB_CFLAGS) -o $@ tests/test_updater.c src/updater.c src/archive.c $(SUGGEST_TEST_LIBS) -lnettle -lhogweed -lgmp -lz -lm
 
 $(BUILD)/test_suggest: tests/test_suggest.c src/suggest.c src/suggest.h src/address.c src/address.h src/omnibox.c src/omnibox.h src/settings.h | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) -Isrc $(SUGGEST_TEST_INCLUDES) $(GLIB_CFLAGS) -o $@ tests/test_suggest.c src/suggest.c src/address.c src/omnibox.c $(SUGGEST_TEST_LIBS)

@@ -460,9 +460,9 @@ Tests/SearchTests/UnpackedIDTests.swift	swift	6	linux/tests/test_extensions.c	po
 Tests/SearchTests/UnreadTests.swift	swift	3		pending	Linux unread badge counts title changes (test_tabsleep.c); parsing bracketed counts from page title for pin badges not implemented/tested
 Tests/SearchTests/UpdateNoticeTests.swift	swift	4		pending	update banner/toggle covered by ui_updater_xvfb.sh/test_updater.c; column/strip notice rendering test missing
 Tests/SearchTests/UpdateQuitTabsTests.swift	swift	4		pending	session persistence covered by test_session.c; multi-space quit/parked-row restore untested
-Tests/SearchTests/UpdaterPostQuantumTests.swift	swift	10		pending	ML-DSA update feed signature not implemented in Linux port (SHA-256 only)
+Tests/SearchTests/UpdaterPostQuantumTests.swift	swift	10		pending	ML-DSA appcast feed signature not ported; Linux signs the .sha256 asset with Ed25519 and enforces the signature policy (test_updater.c)
 Tests/SearchTests/UserScriptsTests.swift	swift	11		pending	User Scripts feature not implemented in Linux port
-Tests/SearchTests/VaultAndUpdaterTests.swift	swift	19		pending	test_password_tools.c/test_updater.c cover parts; CSV export, min-OS and unsigned-feed checks not ported
+Tests/SearchTests/VaultAndUpdaterTests.swift	swift	19		pending	test_password_tools.c/test_updater.c cover parts; CSV export, min-OS and ML-DSA feed checks not ported; signed-checksum policy covered
 Tests/SearchTests/VaultMatchingTests.swift	swift	1		macos-only	macOS Keychain Vault account matching
 Tests/SearchTests/VeilingTabSwitchTests.swift	swift	2		pending	Tab picker/veil dismissal behaviour not ported/tested in Linux
 Tests/SearchTests/WakeLatencyTests.swift	swift	3		pending	tab wake latency/draw handoff untested on Linux

@@ -173,23 +173,61 @@ print(s.getsockname()[1])
 s.close()
 PY
 )"
-printf 'mock update tarball content\n' >"$ROOT/web/search-linux-9.9.9-x86_64.tar.gz"
-(cd "$ROOT/web" && sha256sum "search-linux-9.9.9-x86_64.tar.gz" >"search-linux-9.9.9-x86_64.tar.gz.sha256")
-cat >"$ROOT/web/latest" <<EOF
+
+# Test signing key (Ed25519): the app trusts this key via SEARCH_UPDATE_PUBKEY
+# (only honoured together with SEARCH_TESTING=1).
+SIGN_KEY="$ROOT/signing.pem"
+openssl genpkey -algorithm ED25519 -out "$SIGN_KEY" 2>/dev/null
+TEST_PUBKEY="$(openssl pkey -in "$SIGN_KEY" -pubout -outform DER 2>/dev/null | tail -c 32 | od -An -tx1 -v | tr -d ' \n')"
+[ -n "$TEST_PUBKEY" ] || fail "could not derive the test signing key"
+export SEARCH_UPDATE_PUBKEY="$TEST_PUBKEY"
+
+# A real tar.gz release fixture: search.bin marker plus a launcher that starts
+# the real dev binary, so Relaunch from the installed update opens a window.
+mkdir -p "$ROOT/web/stage/search-linux-9.9.9-x86_64"
+printf '#!/bin/sh\necho mock update binary\n' >"$ROOT/web/stage/search-linux-9.9.9-x86_64/search.bin"
 {
-  "tag_name": "linux-v9.9.9",
-  "name": "Search for Linux 9.9.9",
-  "html_url": "http://127.0.0.1:$PORT/release.html",
-  "body": "Test release notes",
-  "assets": [
-    {"name": "search-linux-9.9.9-x86_64.tar.gz.sha256",
-     "browser_download_url": "http://127.0.0.1:$PORT/search-linux-9.9.9-x86_64.tar.gz.sha256",
-     "size": 90},
-    {"name": "search-linux-9.9.9-x86_64.tar.gz",
-     "browser_download_url": "http://127.0.0.1:$PORT/search-linux-9.9.9-x86_64.tar.gz",
-     "size": 27}
-  ]
-}
+  printf '#!/bin/sh\nexport SEARCH_TEST_INSTALLED=1\nexec "%s/search.bin" "$@"\n' "$LINUX_DIR"
+} >"$ROOT/web/stage/search-linux-9.9.9-x86_64/search"
+printf '#!/bin/sh\necho desktop\n' >"$ROOT/web/stage/search-linux-9.9.9-x86_64/install-desktop.sh"
+cp "$LINUX_DIR/search.desktop" "$ROOT/web/stage/search-linux-9.9.9-x86_64/search.desktop"
+tar -C "$ROOT/web/stage" -czf "$ROOT/web/search-linux-9.9.9-x86_64.tar.gz" search-linux-9.9.9-x86_64
+(cd "$ROOT/web" && sha256sum "search-linux-9.9.9-x86_64.tar.gz" >"search-linux-9.9.9-x86_64.tar.gz.sha256")
+openssl pkeyutl -sign -rawin -inkey "$SIGN_KEY" \
+  -in "$ROOT/web/search-linux-9.9.9-x86_64.tar.gz.sha256" -out "$ROOT/raw.sig" 2>/dev/null
+base64 -w0 "$ROOT/raw.sig" >"$ROOT/web/search-linux-9.9.9-x86_64.tar.gz.sha256.sig"
+printf '\n' >>"$ROOT/web/search-linux-9.9.9-x86_64.tar.gz.sha256.sig"
+cat >"$ROOT/web/releases" <<EOF
+[
+  {
+    "tag_name": "linux-v9.9.10-beta.1",
+    "name": "Search for Linux 9.9.10 beta",
+    "prerelease": true,
+    "draft": false,
+    "html_url": "http://127.0.0.1:$PORT/beta.html",
+    "body": "Beta notes",
+    "assets": []
+  },
+  {
+    "tag_name": "linux-v9.9.9",
+    "name": "Search for Linux 9.9.9",
+    "prerelease": false,
+    "draft": false,
+    "html_url": "http://127.0.0.1:$PORT/release.html",
+    "body": "Test release notes",
+    "assets": [
+      {"name": "search-linux-9.9.9-x86_64.tar.gz.sha256",
+       "browser_download_url": "http://127.0.0.1:$PORT/search-linux-9.9.9-x86_64.tar.gz.sha256",
+       "size": 90},
+      {"name": "search-linux-9.9.9-x86_64.tar.gz.sha256.sig",
+       "browser_download_url": "http://127.0.0.1:$PORT/search-linux-9.9.9-x86_64.tar.gz.sha256.sig",
+       "size": 89},
+      {"name": "search-linux-9.9.9-x86_64.tar.gz",
+       "browser_download_url": "http://127.0.0.1:$PORT/search-linux-9.9.9-x86_64.tar.gz",
+       "size": 27}
+    ]
+  }
+]
 EOF
 cat >"$ROOT/web/release.html" <<'EOF'
 <!DOCTYPE html><html><head><title>Release Notes Mock</title></head>
@@ -202,7 +240,7 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 
-export SEARCH_UPDATE_API="http://127.0.0.1:$PORT/latest"
+export SEARCH_UPDATE_API="http://127.0.0.1:$PORT/releases?per_page=30"
 
 APP_PID=""
 cleanup() {
@@ -241,8 +279,22 @@ cmp -s "$ROOT/Downloads/search-linux-9.9.9-x86_64.tar.gz" \
 sleep 0.4
 shot 03_downloaded
 
+# Verified installation from the banner into the user install folder.
+click_ocr 03_downloaded "Install Update"
+INSTALL_ROOT="$ROOT/home/.local/share/search-linux/installed"
+for _ in $(seq 1 100); do
+  [ -e "$INSTALL_ROOT/current/search" ] && break
+  sleep 0.1
+done
+[ -e "$INSTALL_ROOT/current/search" ] || fail "Install Update did not install the launcher"
+[ -x "$INSTALL_ROOT/versions/9.9.9/search.bin" ] || fail "installed search.bin missing"
+[ "$(readlink "$INSTALL_ROOT/current")" = "versions/9.9.9" ] || fail "current symlink not switched"
+[ -L "$INSTALL_ROOT/bin/search" ] || fail "installed bin/search symlink missing"
+sleep 0.4
+shot 03b_installed
+
 # Release Notes link in the banner opens the release page in a tab.
-click_ocr 03_downloaded "Release Notes"
+click_ocr 03b_installed "Release Notes"
 wait_text 04_release_notes "Release Notes Mock" || fail "release notes did not open"
 text 04_release_notes | grep -q "9.9.9 test notes" || fail "release page text missing"
 "$XDO" key ctrl+w
@@ -261,17 +313,29 @@ shot 05_search
 click 500 100 0.5
 sleep 0.5
 shot 06_updates
-for needle in "Check for updates automatically" "Check interval" "Check Now" "Open Releases Page" "Download Tarball" "Relaunch" "$APP_VERSION"; do
+for needle in "Check for updates automatically" "Check interval" "Update channel" "Target version" \
+              "Require signed checksums" "Check Now" "Open Releases Page" "Download Tarball" \
+              "Install Update" "Relaunch" "$APP_VERSION"; do
   text 06_updates | grep -qi -- "$needle" || fail "Updates page missing: $needle"
 done
-text 06_updates | grep -qi "SHA-256 verified" || fail "download status not shown on Updates page"
 
-# Manual Check Now hits the mock API again.
-BEFORE="$(grep -c 'GET /latest ' "$ROOT/http.log" || true)"
-click_ocr 06_updates "Check Now"
+# Scroll to the end of the Updates page: the signature policy description and
+# the verification status line sit below the fold.
+for _ in 1 2 3 4 5 6 7 8; do "$XDO" mousemove 700 400 click 5; sleep 0.1; done
+sleep 0.4
+shot 06b_bottom
+text 06b_bottom | grep -qi "Ed25519" || fail "signature verification not shown on Updates page"
+text 06b_bottom | grep -qi "SHA-256 verified" || fail "verification status not shown on Updates page"
+for _ in 1 2 3 4 5 6 7 8 9 10; do "$XDO" mousemove 700 400 click 4; sleep 0.1; done
+sleep 0.4
+shot 06c_top
+
+# Manual Check Now hits the mock Releases API again.
+BEFORE="$(grep -c 'GET /releases' "$ROOT/http.log" || true)"
+click_ocr 06c_top "Check Now"
 sleep 1.0
-AFTER="$(grep -c 'GET /latest ' "$ROOT/http.log" || true)"
-[ "$AFTER" -gt "$BEFORE" ] || fail "Check Now did not request /latest"
+AFTER="$(grep -c 'GET /releases' "$ROOT/http.log" || true)"
+[ "$AFTER" -gt "$BEFORE" ] || fail "Check Now did not request /releases"
 shot 07_checked
 text 07_checked | grep -qi "9.9.9 is available" || fail "manual check status missing"
 
@@ -282,9 +346,13 @@ grep -q '^check-for-updates=false$' "$ROOT/config/search-linux/settings.ini" ||
   fail "update toggle was not saved"
 shot 08_toggle_off
 
-# Relaunch replaces the process with a fresh one.
+# Relaunch replaces the process with a fresh one, from the installed update.
+# The page's Relaunch button sits at the end of the Updates page.
+for _ in 1 2 3 4 5 6 7 8; do "$XDO" mousemove 700 400 click 5; sleep 0.1; done
+sleep 0.4
+shot 08b_bottom
 OLD_PID="$(printf '%s' "$APP_PID")"
-click_ocr 08_toggle_off "Relaunch"
+click_ocr 08b_bottom "Relaunch"
 NEW_WIN=""
 for _ in $(seq 1 100); do
   NEW_WIN="$("$XDO" search --onlyvisible --name '^Search$' 2>/dev/null | head -1 || true)"
@@ -297,6 +365,9 @@ done
 [ -n "$NEW_WIN" ] || fail "relaunch did not open a new window"
 NEW_PID="$("$XDO" getwindowpid "$NEW_WIN" 2>/dev/null || true)"
 [ -n "$NEW_PID" ] && [ "$NEW_PID" != "$OLD_PID" ] || fail "relaunch did not replace the process"
+# The relaunched process must have come from the installed launcher.
+tr '\0' '\n' <"/proc/$NEW_PID/environ" 2>/dev/null | grep -q '^SEARCH_TEST_INSTALLED=1$' ||
+  fail "relaunch did not start the installed launcher"
 kill "$APP_PID" 2>/dev/null || true
 APP_PID="$NEW_PID"
 sleep 0.3

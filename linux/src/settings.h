@@ -5,6 +5,8 @@
 
 #include <glib.h>
 
+#include "updater.h"
+
 typedef enum {
     ENGINE_GOOGLE,
     ENGINE_DUCKDUCKGO,
@@ -142,6 +144,9 @@ typedef struct {
     // Updates (Settings › Updates): GitHub Releases checks, never auto-install.
     gboolean check_for_updates; // on by default
     int update_interval_hours;  // 1..168, default 24
+    UpdateChannel update_channel; // stable (default) or beta (prereleases)
+    char *update_target_version;   // "" = newest in the channel, or an exact version
+    gboolean update_require_signature; // require the Ed25519-signed checksum (on)
     // At-rest sealing of settings.ini itself: the key is held in memory only
     // and never written to the file.
     guint8 atrest_key[32];
