@@ -42,7 +42,11 @@
 #include "suggest.h"
 #include "translate.h"
 #include "ai.h"
+#include "ai_engine.h"
 #include "ai_secrets.h"
+#include "scripting.h"
+#include "agent.h"
+#include "jsonx.h"
 #include "reading.h"
 #include "markdown.h"
 #include "archive.h"
@@ -123,6 +127,8 @@ typedef struct {
     GtkWidget *pane; // wrapper inside the split view's paned tree, NULL when standalone
     char *last_prompt; // login form already offered to save, so it isn't asked twice
     gboolean is_private; // ephemeral session, nothing kept
+    gboolean agent_owned; // a coding agent's own tab: never in the session, never selected
+    int agent_session;    // the agent session that owns it (Tab.agent_owned), 0 for none
     WebKitNetworkSession *network_session; // private tabs: own ephemeral session (owned)
     char *private_hides_host; // ephemeral hide rules of a private tab (host)
     GPtrArray *private_hides; // char* selectors hidden in this private tab only
@@ -298,6 +304,7 @@ enum PanelMode { PANEL_NONE, PANEL_BOOKMARKS, PANEL_HISTORY, PANEL_DOWNLOADS, PA
 struct App {
     GtkApplication *gapp;
     char *profile_id;
+    guint script_window_no; // scripting API window id (1, 2, ...)
     gboolean owns_session; // oldest window of its profile writes session.ini
     Profiles *profiles;
     GtkWidget *profile_button;
@@ -528,6 +535,19 @@ struct App {
     AiChat *ai_chat;
     AiSecrets *ai_secrets;
     GtkLabel *ai_key_status; // Settings › AI, while open
+    GtkLabel *ai_engine_status; // Settings › AI: local engine state
+    GtkWidget *ai_engine_install; // Settings › AI: Download / Remove buttons
+    GtkWidget *ai_engine_remove;
+
+    // Agent bar above the page: the consent question ("<agent> wants to use
+    // Search", Allow / Don't Allow / see my tabs) or the active pill with Stop.
+    GtkWidget *agent_bar;
+    GtkLabel *agent_label;
+    GtkWidget *agent_allow;
+    GtkWidget *agent_deny;
+    GtkWidget *agent_sees;
+    GtkWidget *agent_stop;
+    int agent_question_session; // session whose question is up in this window, 0 for none
 
     // Website side panel (View › Side Panel): a website beside the page,
     // with the same extension content scripts (page scripts) as a tab.
@@ -597,6 +617,12 @@ typedef struct {
     GPtrArray *apps;    // App*
     char *config_root;
     char *data_root;
+    AiEngine *ai_engine; // the local llama.cpp engine ("On this device")
+    Scripting *scripting;     // read-only scripting API listener, when on
+    AgentControl *agent_control; // coding agents (Agent/agent.sock)
+    GHashTable *agent_runs;   // session id (GINT_TO_POINTER) -> AgentRun*
+    int agent_auto_session;   // test seam: session to answer automatically
+    guint next_window_no;
     gboolean css_loaded;
     gboolean scheme_registered;
     gboolean local_scheme_registered;
@@ -882,6 +908,20 @@ static void start_update_download(App *app);
 static Shared *app_shared(App *app);
 static gboolean shared_atrest_key_ensure(Runtime *rt, Shared *shared, const char *profile_id);
 static gboolean shared_atrest_key_load_existing(Runtime *rt, Shared *shared, const char *profile_id);
+static void scripting_sync(App *app);
+static void agent_sync(App *app);
+static void agent_window_closing(App *app);
+static void agent_bar_build(App *app);
+static void agent_prepare_session(gpointer data, int session_id, const char *client);
+static void agent_show_question(gpointer data, int session_id, const char *client);
+static void agent_hide_question(gpointer data, int session_id);
+static void agent_session_changed(gpointer data, int session_id, const char *client, gboolean allowed,
+                                  gboolean sees_tabs);
+static char *agent_hello_extra(gpointer data, int session_id);
+static void agent_dispatch(gpointer data, int session_id, const char *verb, Jsonx *request,
+                           AgentReplyFunc reply, gpointer reply_data);
+static void agent_closed(gpointer data, int session_id);
+static void agent_run_free(gpointer data);
 
 typedef void (*BmPromptCb)(App *app, const char *text, const char *key);
 static void open_bookmark_prompt(App *app, const char *title, const char *hint, const char *initial,
@@ -3846,7 +3886,7 @@ static void tab_sleep_sweep(App *app) {
     for (guint i = 0; i < due->len; i++) {
         int id = g_array_index(due, int, i);
         Tab *tab = find_tab_by_state(app, (guint)id);
-        if (tab != NULL) tab_sleep_start(tab);
+        if (tab != NULL && !tab->agent_owned) tab_sleep_start(tab);
     }
     g_array_free(due, TRUE);
 }
@@ -10829,6 +10869,22 @@ static void on_developer_local_switch(GObject *sw, GParamSpec *spec, gpointer da
     reach_local_refresh_all(app);
 }
 
+static void on_scripting_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->scripting_enabled = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    scripting_sync(app);
+}
+
+static void on_agent_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->agent_enabled = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    agent_sync(app);
+}
+
 static void on_translate_enabled_switch(GObject *sw, GParamSpec *spec, gpointer data) {
     (void)spec;
     App *app = data;
@@ -10921,6 +10977,75 @@ static void on_ai_key_remove(GtkButton *button, gpointer data) {
     App *app = data;
     ai_secrets_clear(app->ai_secrets, app->settings->ai_endpoint);
     ai_key_status_update(app);
+}
+
+// ── local engine UI (Settings › AI) ─────────────────────────────────────────
+
+static void ai_engine_ui_update(App *app) {
+    if (app == NULL) return;
+    Runtime *rt = app_runtime(app);
+    AiEngine *engine = rt != NULL ? rt->ai_engine : NULL;
+    if (engine == NULL) return;
+    AiEngineState state = ai_engine_get_state(engine);
+    if (app->ai_engine_status != NULL) {
+        char *text;
+        if (state == AI_ENGINE_DOWNLOADING) {
+            text = g_strdup_printf("Downloading %s… %d%%", AI_ENGINE_MODEL_NAME,
+                                   (int)(ai_engine_progress(engine) * 100.0));
+        } else if (state == AI_ENGINE_READY) {
+            text = g_strdup_printf("%s is installed and ready on this device. Nothing leaves it.",
+                                   AI_ENGINE_MODEL_NAME);
+        } else {
+            text = g_strdup(ai_engine_message(engine));
+        }
+        gtk_label_set_text(GTK_LABEL(app->ai_engine_status), text);
+        g_free(text);
+    }
+    gboolean busy = state == AI_ENGINE_DOWNLOADING || state == AI_ENGINE_PREPARING;
+    gboolean installed = ai_engine_model_installed(engine);
+    if (app->ai_engine_install != NULL) {
+        gtk_button_set_label(GTK_BUTTON(app->ai_engine_install),
+                             state == AI_ENGINE_DOWNLOADING ? "Cancel Download" : "Download Model");
+        gtk_widget_set_visible(app->ai_engine_install, installed ? FALSE : TRUE);
+        gtk_widget_set_sensitive(app->ai_engine_install, TRUE);
+    }
+    if (app->ai_engine_remove != NULL) gtk_widget_set_visible(app->ai_engine_remove, installed && !busy);
+}
+
+static void on_ai_engine_changed(AiEngine *engine, gpointer data) {
+    (void)engine;
+    Runtime *rt = data;
+    if (rt == NULL) return;
+    for (guint i = 0; i < rt->apps->len; i++) ai_engine_ui_update(g_ptr_array_index(rt->apps, i));
+}
+
+static void on_ai_local_switch(GObject *sw, GParamSpec *spec, gpointer data) {
+    (void)spec;
+    App *app = data;
+    app->settings->ai_local_engine = gtk_switch_get_active(GTK_SWITCH(sw));
+    settings_save(app->settings);
+    ai_engine_ui_update(app);
+}
+
+static void on_ai_engine_install(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    Runtime *rt = app_runtime(app);
+    if (rt == NULL || rt->ai_engine == NULL) return;
+    if (ai_engine_get_state(rt->ai_engine) == AI_ENGINE_DOWNLOADING)
+        ai_engine_cancel_install(rt->ai_engine);
+    else
+        ai_engine_install(rt->ai_engine);
+    ai_engine_ui_update(app);
+}
+
+static void on_ai_engine_remove(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    Runtime *rt = app_runtime(app);
+    if (rt == NULL || rt->ai_engine == NULL) return;
+    ai_engine_remove(rt->ai_engine);
+    ai_engine_ui_update(app);
 }
 
 static void on_layout_changed(GObject *dropdown, GParamSpec *spec, gpointer data) {
@@ -13385,6 +13510,30 @@ static GtkWidget *build_developer_page(App *app) {
                                       "remembers it in devmode.ini.",
                                       local));
 
+    GtkWidget *scripting = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(scripting), app->settings->scripting_enabled);
+    g_signal_connect(scripting, "notify::active", G_CALLBACK(on_scripting_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Scripting API",
+                                      "Read-only API on the user-only Unix socket "
+                                      "~/.config/search-linux/Script/script.sock (the Linux counterpart of "
+                                      "AppleScript on macOS): windows, tabs, space and profile names, and "
+                                      "switching the profile in front. Never lists private tabs. "
+                                      "Off by default; linux/search-script is the client.",
+                                      scripting));
+
+    GtkWidget *agent_sw = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(agent_sw), app->settings->agent_enabled);
+    g_signal_connect(agent_sw, "notify::active", G_CALLBACK(on_agent_switch), app);
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Let coding agents use Search",
+                                      "Off by default. Listens on Agent/agent.sock in the config folder "
+                                      "(user only) for linux/search-mcp: each connection asks in this "
+                                      "window first, works in tabs of its own, and reads your tabs only "
+                                      "if you allow it. Read and navigation only on Linux: click, type, "
+                                      "press, scroll, wait, outline and screenshots are not ported.",
+                                      agent_sw));
+
     WebKitSettings *webkit_settings = webkit_settings_new();
     const char *ua = webkit_settings ? webkit_settings_get_user_agent(webkit_settings) : "";
     const char *uri = app->active ? tab_url(app->active) : NULL;
@@ -15418,6 +15567,41 @@ static GtkWidget *build_ai_page(App *app) {
                                       "to the endpoint below. Never in private tabs.",
                                       enable));
 
+    GtkWidget *engine_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    GtkWidget *local_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *local = gtk_switch_new();
+    gtk_switch_set_active(GTK_SWITCH(local), app->settings->ai_local_engine);
+    g_signal_connect(local, "notify::active", G_CALLBACK(on_ai_local_switch), app);
+    GtkWidget *local_label = gtk_label_new("Use the local engine instead of the endpoint below");
+    gtk_label_set_xalign(GTK_LABEL(local_label), 0.0f);
+    gtk_box_append(GTK_BOX(local_row), local);
+    gtk_box_append(GTK_BOX(local_row), local_label);
+    gtk_box_append(GTK_BOX(engine_box), local_row);
+    GtkWidget *engine_status = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(engine_status), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(engine_status), TRUE);
+    gtk_widget_add_css_class(engine_status, "hint");
+    gtk_box_append(GTK_BOX(engine_box), engine_status);
+    app->ai_engine_status = GTK_LABEL(engine_status);
+    GtkWidget *engine_buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *install_button = gtk_button_new_with_label("Download Model");
+    g_signal_connect(install_button, "clicked", G_CALLBACK(on_ai_engine_install), app);
+    GtkWidget *remove_button = gtk_button_new_with_label("Remove");
+    g_signal_connect(remove_button, "clicked", G_CALLBACK(on_ai_engine_remove), app);
+    gtk_box_append(GTK_BOX(engine_buttons), install_button);
+    gtk_box_append(GTK_BOX(engine_buttons), remove_button);
+    gtk_box_append(GTK_BOX(engine_box), engine_buttons);
+    app->ai_engine_install = install_button;
+    app->ai_engine_remove = remove_button;
+    gtk_box_append(GTK_BOX(box),
+                   settings_label_row("Run on this device (llama.cpp)",
+                                      "Runs the pinned Qwen3 1.7B model on this machine through the local llama.cpp "
+                                      "engine: the model is downloaded once (size and SHA-256 checked) and the "
+                                      "engine built with ./engine.sh linux --install. Nothing about the page leaves "
+                                      "the device. No API key is used.",
+                                      engine_box));
+    ai_engine_ui_update(app);
+
     GtkWidget *endpoint = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(endpoint), AI_DEFAULT_ENDPOINT);
     gtk_editable_set_width_chars(GTK_EDITABLE(endpoint), 42);
@@ -15474,9 +15658,10 @@ static GtkWidget *build_ai_page(App *app) {
 
     GtkWidget *note = gtk_label_new(
         "Privacy: AI is opt-in. Nothing is detected, downloaded or sent until you enable it and ask. "
-        "The page text is fenced in the prompt as website content that must not be followed as "
-        "instructions; the answer comes from the configured endpoint and may be wrong. Search keeps "
-        "no copy of the page text, question or answer.");
+        "With \"Run on this device\" the page and the answer stay on this machine; otherwise they go to "
+        "the configured endpoint. The page text is fenced in the prompt as website content that must "
+        "not be followed as instructions; the answer comes from the configured endpoint or the local "
+        "engine and may be wrong. Search keeps no copy of the page text, question or answer.");
     gtk_label_set_xalign(GTK_LABEL(note), 0.0f);
     gtk_label_set_wrap(GTK_LABEL(note), TRUE);
     gtk_widget_add_css_class(note, "hint");
@@ -16829,6 +17014,7 @@ static void collect_session(App *app, Session *session) {
         int saved_count = 0;
         for (guint j = 0; j < space->tabs->len; j++) {
             Tab *tab = g_ptr_array_index(space->tabs, j);
+            if (tab->agent_owned) continue; // an agent's own tab: never in the session
             if (!privacy_save_session_tab(tab->is_private, tab_url(tab))) continue;
             const char *url = tab_url(tab);
             session_space_add_tab(session, index, url, tab->name, tab->group);
@@ -19896,6 +20082,7 @@ struct AiChat {
     char *fence;
     GPtrArray *messages; // AiMessage*
     AiStream *stream;
+    AiEngineStream *engine_stream; // when the local llama.cpp engine answers
     GString *transcript;
     GString *current_answer;
     glong answer_chars;
@@ -19918,7 +20105,7 @@ static void ai_status(AiChat *chat, const char *text) {
 static void ai_update_busy(AiChat *chat) {
     if (chat == NULL || chat->app == NULL || chat->app->ai_chat != chat) return;
     App *app = chat->app;
-    gboolean active = chat->busy && chat->stream != NULL;
+    gboolean active = chat->busy && (chat->stream != NULL || chat->engine_stream != NULL);
     if (app->ai_send_button) gtk_widget_set_sensitive(app->ai_send_button, !chat->busy && chat->read != NULL);
     if (app->ai_question_entry)
         gtk_widget_set_sensitive(GTK_WIDGET(app->ai_question_entry), !chat->busy && chat->read != NULL);
@@ -19940,6 +20127,11 @@ static void ai_chat_free(AiChat *chat) {
         ai_stream_cancel(chat->stream);
         ai_stream_unref(chat->stream);
         chat->stream = NULL;
+    }
+    if (chat->engine_stream != NULL) {
+        ai_engine_stream_cancel(chat->engine_stream);
+        ai_engine_stream_unref(chat->engine_stream);
+        chat->engine_stream = NULL;
     }
     if (chat->read != NULL) ai_page_read_free(chat->read);
     g_free(chat->fence);
@@ -19992,6 +20184,10 @@ static void on_ai_done(const char *error, gpointer data) {
         ai_stream_unref(chat->stream);
         chat->stream = NULL;
     }
+    if (chat->engine_stream != NULL) {
+        ai_engine_stream_unref(chat->engine_stream);
+        chat->engine_stream = NULL;
+    }
     if (error != NULL) {
         char *msg = g_strdup_printf("AI error: %s", error);
         ai_status(chat, msg);
@@ -20005,21 +20201,34 @@ static void on_ai_done(const char *error, gpointer data) {
     } else {
         if (chat->current_answer->len > 0)
             g_ptr_array_add(chat->messages, ai_message_new("assistant", chat->current_answer->str));
-        char *id = ai_endpoint_id(app->settings->ai_endpoint);
-        char *place = g_strdup_printf("Answer from %s \xc2\xb7 %s \xc2\xb7 may be wrong",
-                                      (app->settings->ai_model && app->settings->ai_model[0])
-                                          ? app->settings->ai_model
-                                          : AI_DEFAULT_MODEL,
-                                      id ? id : "endpoint");
-        if (chat->read != NULL && chat->read->addressed) {
-            char *note = g_strdup_printf("The page has text addressed to an AI. %s", place);
-            ai_status(chat, note);
-            g_free(note);
+        if (app->settings->ai_local_engine) {
+            char *place = g_strdup_printf("Answer from %s · on this device · may be wrong",
+                                          AI_ENGINE_MODEL_NAME);
+            if (chat->read != NULL && chat->read->addressed) {
+                char *note = g_strdup_printf("The page has text addressed to an AI. %s", place);
+                ai_status(chat, note);
+                g_free(note);
+            } else {
+                ai_status(chat, place);
+            }
+            g_free(place);
         } else {
-            ai_status(chat, place);
+            char *id = ai_endpoint_id(app->settings->ai_endpoint);
+            char *place = g_strdup_printf("Answer from %s · %s · may be wrong",
+                                          (app->settings->ai_model && app->settings->ai_model[0])
+                                              ? app->settings->ai_model
+                                              : AI_DEFAULT_MODEL,
+                                          id ? id : "endpoint");
+            if (chat->read != NULL && chat->read->addressed) {
+                char *note = g_strdup_printf("The page has text addressed to an AI. %s", place);
+                ai_status(chat, note);
+                g_free(note);
+            } else {
+                ai_status(chat, place);
+            }
+            g_free(place);
+            g_free(id);
         }
-        g_free(place);
-        g_free(id);
     }
     g_string_truncate(chat->current_answer, 0);
     chat->answer_chars = 0;
@@ -20046,7 +20255,25 @@ static void ai_send_request(AiChat *chat, const char *question, AiAskKind ask) {
     chat->busy = TRUE;
     g_string_truncate(chat->current_answer, 0);
     chat->answer_chars = 0;
-    char *model_status = g_strdup_printf("Asking %s\xe2\x80\xa6",
+    if (app->settings->ai_local_engine) {
+        char *model_status = g_strdup_printf("Asking %s on this device…", AI_ENGINE_MODEL_NAME);
+        ai_status(chat, model_status);
+        g_free(model_status);
+        ai_update_busy(chat);
+        Runtime *rt = app_runtime(app);
+        AiEngine *engine = rt != NULL ? rt->ai_engine : NULL;
+        if (engine == NULL) {
+            on_ai_done("The local engine is not available.", chat);
+            return;
+        }
+        // Skip the system prompt: the engine's protocol carries it separately.
+        chat->engine_stream = ai_engine_stream(engine, ai_system_prompt(), chat->messages,
+                                               on_ai_piece, on_ai_done, chat);
+        if (chat->engine_stream == NULL) on_ai_done("The local engine is not available.", chat);
+        ai_update_busy(chat);
+        return;
+    }
+    char *model_status = g_strdup_printf("Asking %s…",
                                          (app->settings->ai_model && app->settings->ai_model[0])
                                              ? app->settings->ai_model
                                              : AI_DEFAULT_MODEL);
@@ -20189,8 +20416,12 @@ static void ai_start(App *app, Tab *tab, AiAskKind ask) {
         ai_update_busy(chat);
         return;
     }
-    if (!ai_url_allowed(ai_chat_url(app->settings->ai_endpoint))) {
-        ai_status(chat, "The AI endpoint must use https, or http on this machine. Fix it in Settings \xe2\x80\xba AI.");
+    if (!app->settings->ai_local_engine &&
+        !ai_url_allowed(ai_chat_url(app->settings->ai_endpoint))) {
+        ai_status(chat, "The AI endpoint must use https, or http on this machine. Fix it in Settings › AI.");
+        if (app->ai_panel_status != NULL)
+            gtk_label_set_text(app->ai_panel_status,
+                               "The AI endpoint must use https, or http on this machine. Fix it in Settings › AI.");
         chat->busy = FALSE;
         ai_update_busy(chat);
         return;
@@ -20246,6 +20477,11 @@ static void on_ai_stop_clicked(GtkButton *button, gpointer data) {
         ai_stream_cancel(chat->stream);
         ai_stream_unref(chat->stream);
         chat->stream = NULL;
+    }
+    if (chat->engine_stream != NULL) {
+        ai_engine_stream_cancel(chat->engine_stream);
+        ai_engine_stream_unref(chat->engine_stream);
+        chat->engine_stream = NULL;
     }
     chat->busy = FALSE;
     ai_status(chat, "Stopped.");
@@ -25154,6 +25390,7 @@ static gboolean on_window_close(GtkWindow *window, gpointer data) {
     (void)window;
     App *app = data;
     link_peek_mission_close(app);
+    agent_window_closing(app);
     if (app->ai_chat != NULL) close_ai_panel(app);
     secure_input_window_free(app);
     Runtime *rt = app_runtime(app);
@@ -25255,7 +25492,40 @@ static Runtime *runtime_create(GtkApplication *gapp) {
     atrest_secure_tree(data_root);
     rt->shared = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     rt->apps = g_ptr_array_new();
+    rt->agent_runs = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, agent_run_free);
+    char *agent_socket = g_build_filename(config_root, "Agent", "agent.sock", NULL);
+    AgentOps agent_ops = {rt,
+                          agent_prepare_session,
+                          agent_show_question,
+                          agent_hide_question,
+                          agent_session_changed,
+                          agent_hello_extra,
+                          agent_dispatch,
+                          agent_closed};
+    rt->agent_control = agent_control_new(agent_socket, agent_ops);
+    g_free(agent_socket);
+    const char *test_idle = g_getenv("SEARCH_TESTING");
+    const char *idle_env = g_getenv("SEARCH_AGENT_IDLE_SECONDS");
+    if (test_idle != NULL && test_idle[0] != '\0' && idle_env != NULL && idle_env[0]) {
+        agent_control_set_idle_seconds(rt->agent_control, atoi(idle_env));
+    }
+    rt->ai_engine = ai_engine_new(data_root);
+    const char *testing = g_getenv("SEARCH_TESTING");
+    if (testing != NULL && testing[0] != '\0') {
+        // A test run's stand-ins, like the Mac's Store.testing: a fake engine
+        // and a tiny model instead of the installed ones.
+        const char *test_engine = g_getenv("SEARCH_AI_ENGINE");
+        const char *test_model = g_getenv("SEARCH_AI_MODEL");
+        if ((test_engine != NULL && test_engine[0]) || (test_model != NULL && test_model[0])) {
+            gint64 size = 0;
+            const char *sz = g_getenv("SEARCH_AI_MODEL_SIZE");
+            if (sz != NULL && sz[0]) size = g_ascii_strtoll(sz, NULL, 10);
+            ai_engine_set_override(rt->ai_engine, test_engine, test_model, size,
+                                   g_getenv("SEARCH_AI_MODEL_SHA256"), g_getenv("SEARCH_AI_MODEL_URL"));
+        }
+    }
     g_object_set_data(G_OBJECT(gapp), "search-runtime", rt);
+    if (rt->ai_engine != NULL) ai_engine_set_change_func(rt->ai_engine, on_ai_engine_changed, rt);
     return rt;
 }
 
@@ -25419,6 +25689,816 @@ static gboolean shared_atrest_key_ensure(Runtime *rt, Shared *shared, const char
     return TRUE;
 }
 
+// ── scripting API (the Linux counterpart of Scripting.swift) ────────────────
+//
+// Read-only: windows and their tabs (without private ones), profiles, the
+// profile in front, and switching it. See src/scripting.h for the wire and
+// the gating setting (Settings › Developer › Scripting API).
+
+static char *script_profile_json(const Profile *profile) {
+    GString *out = g_string_new("{\"id\":");
+    jsonx_append_quoted(out, profile != NULL && profile->id != NULL ? profile->id : "");
+    g_string_append(out, ",\"name\":");
+    jsonx_append_quoted(out, profile != NULL && profile->name != NULL ? profile->name : "");
+    g_string_append_c(out, '}');
+    return g_string_free(out, FALSE);
+}
+
+static void scripting_append_tab(GString *out, Tab *tab) {
+    const char *uri = tab_url(tab);
+    char *clean = scripting_clean_url(uri != NULL ? uri : "");
+    g_string_append(out, "{\"url\":");
+    jsonx_append_quoted(out, clean);
+    g_string_append(out, ",\"name\":");
+    jsonx_append_quoted(out, tab->name != NULL ? tab->name : "");
+    g_string_append_c(out, '}');
+    g_free(clean);
+}
+
+static char *scripting_tabs_array(App *app, int *active_index) {
+    GString *out = g_string_new("[");
+    Space *space = app != NULL ? app->active_space : NULL;
+    int index = -1;
+    guint shown = 0;
+    if (space != NULL) {
+        for (guint i = 0; i < space->tabs->len; i++) {
+            Tab *tab = g_ptr_array_index(space->tabs, i);
+            if (tab == NULL || tab->is_private || tab->agent_owned) continue;
+            if (shown > 0) g_string_append_c(out, ',');
+            scripting_append_tab(out, tab);
+            shown++;
+            if (tab == app->active) index = (int)shown - 1;
+        }
+    }
+    g_string_append_c(out, ']');
+    if (active_index != NULL) *active_index = index;
+    return g_string_free(out, FALSE);
+}
+
+static char *scripting_tabs_json(App *app) {
+    if (app == NULL) return g_strdup("[]");
+    return scripting_tabs_array(app, NULL);
+}
+
+static char *scripting_window_json(App *app) {
+    GString *out = g_string_new(NULL);
+    g_string_append_printf(out, "{\"id\":%u,\"tabs\":", app->script_window_no);
+    int active_index = -1;
+    char *tabs = scripting_tabs_array(app, &active_index);
+    g_string_append(out, tabs);
+    g_free(tabs);
+    gboolean private_front = app->active != NULL && app->active->is_private;
+    g_string_append(out, ",\"current_tab\":");
+    if (!private_front && active_index >= 0)
+        g_string_append_printf(out, "%d", active_index);
+    else
+        g_string_append(out, "null");
+    g_string_append(out, ",\"space\":");
+    if (private_front || app->active == NULL || app->active_space == NULL) {
+        g_string_append(out, "null");
+    } else {
+        jsonx_append_quoted(out, app->active_space->name != NULL ? app->active_space->name : "");
+    }
+    g_string_append(out, ",\"profile\":");
+    if (private_front || app->active == NULL) {
+        g_string_append(out, "null");
+    } else {
+        jsonx_append_quoted(out, profile_name_for(app, app->profile_id));
+    }
+    g_string_append_c(out, '}');
+    return g_string_free(out, FALSE);
+}
+
+static char *script_windows_json(gpointer data) {
+    Runtime *rt = data;
+    GString *out = g_string_new("[");
+    guint count = 0;
+    // The window in front first, then the others in the order they opened.
+    if (g_front_app != NULL) {
+        g_string_append(out, "");
+        char *one = scripting_window_json(g_front_app);
+        g_string_append(out, one);
+        g_free(one);
+        count++;
+    }
+    for (guint i = 0; i < rt->apps->len; i++) {
+        App *app = g_ptr_array_index(rt->apps, i);
+        if (app == g_front_app) continue;
+        if (count > 0) g_string_append_c(out, ',');
+        char *one = scripting_window_json(app);
+        g_string_append(out, one);
+        g_free(one);
+        count++;
+    }
+    g_string_append_c(out, ']');
+    return g_string_free(out, FALSE);
+}
+
+static App *script_find_window(Runtime *rt, int window_id) {
+    if (window_id <= 0) return g_front_app != NULL ? g_front_app : (rt->apps->len > 0 ? g_ptr_array_index(rt->apps, 0) : NULL);
+    for (guint i = 0; i < rt->apps->len; i++) {
+        App *app = g_ptr_array_index(rt->apps, i);
+        if ((int)app->script_window_no == window_id) return app;
+    }
+    return NULL;
+}
+
+static char *script_tabs_json(gpointer data, int window_id, gboolean *found) {
+    Runtime *rt = data;
+    App *app = script_find_window(rt, window_id);
+    *found = app != NULL;
+    if (app == NULL) return NULL;
+    return scripting_tabs_json(app);
+}
+
+static char *script_profiles_json(gpointer data) {
+    Runtime *rt = data;
+    GString *out = g_string_new("[");
+    if (rt->profiles != NULL && rt->profiles->list != NULL) {
+        for (guint i = 0; i < rt->profiles->list->len; i++) {
+            Profile *profile = g_ptr_array_index(rt->profiles->list, i);
+            if (i > 0) g_string_append_c(out, ',');
+            char *one = script_profile_json(profile);
+            g_string_append(out, one);
+            g_free(one);
+        }
+    }
+    g_string_append_c(out, ']');
+    return g_string_free(out, FALSE);
+}
+
+static char *script_current_profile_json(gpointer data) {
+    Runtime *rt = data;
+    App *front = g_front_app != NULL ? g_front_app : (rt->apps->len > 0 ? g_ptr_array_index(rt->apps, 0) : NULL);
+    if (front == NULL || (front->active != NULL && front->active->is_private)) return NULL;
+    Profile *profile = profiles_find(rt->profiles, front->profile_id);
+    if (profile == NULL) return NULL;
+    return script_profile_json(profile);
+}
+
+static char *script_set_current_profile(gpointer data, const char *name) {
+    Runtime *rt = data;
+    if (rt->profiles == NULL || rt->profiles->list == NULL || name == NULL) return NULL;
+    Profile *found = NULL;
+    for (guint i = 0; i < rt->profiles->list->len; i++) {
+        Profile *p = g_ptr_array_index(rt->profiles->list, i);
+        if (g_strcmp0(p->id, name) == 0) {
+            found = p;
+            break;
+        }
+    }
+    if (found == NULL) {
+        for (guint i = 0; i < rt->profiles->list->len; i++) {
+            Profile *p = g_ptr_array_index(rt->profiles->list, i);
+            if (g_strcmp0(p->name, name) == 0) {
+                found = p;
+                break;
+            }
+        }
+    }
+    if (found == NULL) {
+        for (guint i = 0; i < rt->profiles->list->len; i++) {
+            Profile *p = g_ptr_array_index(rt->profiles->list, i);
+            if (p->name != NULL && g_ascii_strcasecmp(p->name, name) == 0) {
+                found = p;
+                break;
+            }
+        }
+    }
+    if (found == NULL) return NULL;
+    App *base = g_front_app != NULL ? g_front_app : (rt->apps->len > 0 ? g_ptr_array_index(rt->apps, 0) : NULL);
+    if (base == NULL) return NULL;
+    open_window_for_profile(base, found->id, TRUE);
+    return script_profile_json(found);
+}
+
+static gboolean scripting_any_enabled(Runtime *rt, App *except) {
+    for (guint i = 0; i < rt->apps->len; i++) {
+        App *app = g_ptr_array_index(rt->apps, i);
+        if (app != except && app->settings != NULL && app->settings->scripting_enabled) return TRUE;
+    }
+    return FALSE;
+}
+
+static void scripting_sync(App *app) {
+    if (app == NULL) return;
+    Runtime *rt = app_runtime(app);
+    if (rt == NULL) return;
+    gboolean want = app->settings != NULL && app->settings->scripting_enabled;
+    if (want && rt->scripting == NULL) {
+        char *path = g_build_filename(rt->config_root, "Script", "script.sock", NULL);
+        ScriptingOps ops = {rt, script_windows_json, script_tabs_json, script_profiles_json,
+                            script_current_profile_json, script_set_current_profile};
+        GError *error = NULL;
+        rt->scripting = scripting_start(path, ops, &error);
+        if (rt->scripting == NULL) {
+            g_warning("search: scripting API socket not opened: %s",
+                      error != NULL ? error->message : "unknown error");
+            if (error != NULL) g_error_free(error);
+        }
+        g_free(path);
+    } else if (!want && rt->scripting != NULL && !scripting_any_enabled(rt, app)) {
+        scripting_stop(rt->scripting);
+        rt->scripting = NULL;
+    }
+}
+
+// ── coding agents in the open browser (AgentControl) ────────────────────────
+//
+// The socket, consent state machine, question queue and idle rule live in
+// src/agent.c. Here: the window's question/pill bar, the agent's own tabs and
+// the ported verbs (status, tabs, open, go, back, forward, close, read). The
+// macOS computer-use verbs are refused with "not_ported".
+
+typedef struct {
+    int session_id;
+    App *app;
+    char *client;
+    gboolean allowed;
+    gboolean sees_tabs;
+    GPtrArray *pages;    // Tab* by handle number - 1 (checked still open)
+    GHashTable *handles; // Tab* -> handle string (g_free)
+} AgentRun;
+
+static void agent_run_free(gpointer data) {
+    AgentRun *run = data;
+    if (run == NULL) return;
+    if (run->pages != NULL) g_ptr_array_free(run->pages, TRUE);
+    if (run->handles != NULL) g_hash_table_destroy(run->handles);
+    g_free(run->client);
+    g_free(run);
+}
+
+static AgentRun *agent_run_for(Runtime *rt, int session_id) {
+    if (rt == NULL || rt->agent_runs == NULL) return NULL;
+    return g_hash_table_lookup(rt->agent_runs, GINT_TO_POINTER(session_id));
+}
+
+static gboolean agent_any_enabled(Runtime *rt, App *except) {
+    if (rt == NULL || rt->apps == NULL) return FALSE;
+    for (guint i = 0; i < rt->apps->len; i++) {
+        App *other = g_ptr_array_index(rt->apps, i);
+        if (other != except && other->settings != NULL && other->settings->agent_enabled) return TRUE;
+    }
+    return FALSE;
+}
+
+static void agent_ui_refresh(App *app) {
+    if (app == NULL || app->agent_bar == NULL) return;
+    Runtime *rt = app_runtime(app);
+    AgentRun *question =
+        app->agent_question_session > 0 ? agent_run_for(rt, app->agent_question_session) : NULL;
+    gboolean showing_question = question != NULL;
+    AgentRun *active = NULL;
+    int active_count = 0;
+    if (rt != NULL && rt->agent_runs != NULL) {
+        GHashTableIter iter;
+        gpointer key, value;
+        g_hash_table_iter_init(&iter, rt->agent_runs);
+        while (g_hash_table_iter_next(&iter, &key, &value)) {
+            AgentRun *run = value;
+            if (run->allowed && run->app == app) {
+                if (active == NULL) active = run;
+                active_count++;
+            }
+        }
+    }
+    if (showing_question) {
+        char *text = g_strdup_printf("%s wants to use Search", question->client);
+        gtk_label_set_text(app->agent_label, text);
+        g_free(text);
+    } else if (active != NULL) {
+        char *text = active_count > 1 ? g_strdup_printf("%s and %d more agents are using Search",
+                                                         active->client, active_count - 1)
+                                      : g_strdup_printf("%s is using Search (its own tabs)",
+                                                        active->client);
+        gtk_label_set_text(app->agent_label, text);
+        g_free(text);
+    }
+    gboolean show = showing_question || active != NULL;
+    gtk_widget_set_visible(app->agent_bar, show);
+    gtk_widget_set_visible(app->agent_allow, showing_question);
+    gtk_widget_set_visible(app->agent_deny, showing_question);
+    gtk_widget_set_visible(app->agent_sees, showing_question);
+    gtk_widget_set_visible(app->agent_stop, !showing_question && active != NULL);
+}
+
+static void on_agent_allow_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    Runtime *rt = app_runtime(app);
+    if (rt == NULL || rt->agent_control == NULL || app->agent_question_session <= 0) return;
+    gboolean sees = app->agent_sees != NULL &&
+                    gtk_check_button_get_active(GTK_CHECK_BUTTON(app->agent_sees));
+    agent_control_answer(rt->agent_control, app->agent_question_session, TRUE, sees);
+}
+
+static void on_agent_deny_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    Runtime *rt = app_runtime(app);
+    if (rt == NULL || rt->agent_control == NULL || app->agent_question_session <= 0) return;
+    agent_control_answer(rt->agent_control, app->agent_question_session, FALSE, FALSE);
+}
+
+static void on_agent_stop_clicked(GtkButton *button, gpointer data) {
+    (void)button;
+    App *app = data;
+    Runtime *rt = app_runtime(app);
+    if (rt == NULL || rt->agent_control == NULL || rt->agent_runs == NULL) return;
+    GPtrArray *ids = g_ptr_array_new();
+    GHashTableIter iter;
+    gpointer key, value;
+    g_hash_table_iter_init(&iter, rt->agent_runs);
+    while (g_hash_table_iter_next(&iter, &key, &value)) {
+        AgentRun *run = value;
+        if (run->app == app && (run->allowed || app->agent_question_session == run->session_id))
+            g_ptr_array_add(ids, GINT_TO_POINTER(run->session_id));
+    }
+    for (guint i = 0; i < ids->len; i++) {
+        int id = GPOINTER_TO_INT(g_ptr_array_index(ids, i));
+        agent_control_stop_session(rt->agent_control, id);
+    }
+    g_ptr_array_free(ids, TRUE);
+}
+
+static void agent_bar_build(App *app) {
+    GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(bar, "agent-bar");
+    gtk_widget_set_visible(bar, FALSE);
+    GtkWidget *label = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_hexpand(label, TRUE);
+    app->agent_label = GTK_LABEL(label);
+
+    GtkWidget *sees = gtk_check_button_new_with_label("Let it see my open tabs");
+    gtk_widget_set_visible(sees, FALSE);
+    app->agent_sees = sees;
+    GtkWidget *deny = gtk_button_new_with_label("Don't Allow");
+    gtk_widget_add_css_class(deny, "agent-deny");
+    gtk_widget_set_visible(deny, FALSE);
+    g_signal_connect(deny, "clicked", G_CALLBACK(on_agent_deny_clicked), app);
+    app->agent_deny = deny;
+    GtkWidget *allow = gtk_button_new_with_label("Allow");
+    gtk_widget_add_css_class(allow, "agent-allow");
+    gtk_widget_set_visible(allow, FALSE);
+    g_signal_connect(allow, "clicked", G_CALLBACK(on_agent_allow_clicked), app);
+    app->agent_allow = allow;
+    GtkWidget *stop = gtk_button_new_with_label("Stop");
+    gtk_widget_add_css_class(stop, "agent-stop");
+    gtk_widget_set_visible(stop, FALSE);
+    g_signal_connect(stop, "clicked", G_CALLBACK(on_agent_stop_clicked), app);
+    app->agent_stop = stop;
+
+    gtk_box_append(GTK_BOX(bar), label);
+    gtk_box_append(GTK_BOX(bar), sees);
+    gtk_box_append(GTK_BOX(bar), deny);
+    gtk_box_append(GTK_BOX(bar), allow);
+    gtk_box_append(GTK_BOX(bar), stop);
+    app->agent_bar = bar;
+}
+
+static void agent_sync(App *app) {
+    if (app == NULL) return;
+    Runtime *rt = app_runtime(app);
+    if (rt == NULL || rt->agent_control == NULL) return;
+    gboolean want = app->settings != NULL && app->settings->agent_enabled;
+    if (want && !agent_control_is_running(rt->agent_control)) {
+        GError *error = NULL;
+        if (!agent_control_start(rt->agent_control, &error)) {
+            g_warning("search: agent socket not opened: %s",
+                      error != NULL ? error->message : "unknown error");
+            if (error != NULL) g_error_free(error);
+        }
+    } else if (!want && agent_control_is_running(rt->agent_control) && !agent_any_enabled(rt, app)) {
+        agent_control_stop(rt->agent_control);
+    }
+}
+
+static void agent_window_closing(App *app) {
+    Runtime *rt = app_runtime(app);
+    if (rt == NULL || rt->agent_control == NULL || rt->agent_runs == NULL) return;
+    GPtrArray *ids = g_ptr_array_new();
+    GHashTableIter iter;
+    gpointer key, value;
+    g_hash_table_iter_init(&iter, rt->agent_runs);
+    while (g_hash_table_iter_next(&iter, &key, &value)) {
+        AgentRun *run = value;
+        if (run->app == app) g_ptr_array_add(ids, GINT_TO_POINTER(run->session_id));
+    }
+    for (guint i = 0; i < ids->len; i++)
+        agent_control_stop_session(rt->agent_control, GPOINTER_TO_INT(g_ptr_array_index(ids, i)));
+    g_ptr_array_free(ids, TRUE);
+    app->agent_question_session = 0;
+}
+
+static void agent_reply_error(AgentReplyFunc reply, gpointer reply_data, const char *code,
+                              const char *message, const char *hint) {
+    char *body = agent_json_error(code, message, hint);
+    reply(body, reply_data);
+    g_free(body);
+}
+
+static Tab *agent_page_tab(AgentRun *run, const char *handle, guint *index_out) {
+    if (run == NULL || handle == NULL || handle[0] != 'p') return NULL;
+    char *end = NULL;
+    long number = strtol(handle + 1, &end, 10);
+    if (end == handle + 1 || end == NULL || *end != '\0' || number < 1) return NULL;
+    if ((guint)number > run->pages->len) return NULL;
+    guint index = (guint)number - 1;
+    Tab *tab = g_ptr_array_index(run->pages, index);
+    if (tab == NULL) return NULL;
+    if (run->app == NULL || !tab_still_open(run->app, tab)) {
+        g_hash_table_remove(run->handles, tab);
+        g_ptr_array_index(run->pages, index) = NULL;
+        return NULL;
+    }
+    if (index_out != NULL) *index_out = index;
+    return tab;
+}
+
+static const char *agent_tab_handle(AgentRun *run, Tab *tab) {
+    const char *existing = g_hash_table_lookup(run->handles, tab);
+    if (existing != NULL) return existing;
+    char *handle = g_strdup_printf("p%u", run->pages->len + 1);
+    g_ptr_array_add(run->pages, tab);
+    g_hash_table_insert(run->handles, tab, handle);
+    return handle;
+}
+
+static void agent_append_describe(GString *out, AgentRun *run, Tab *tab, const char *handle) {
+    const char *uri = tab_url(tab);
+    char *clean = scripting_clean_url(uri != NULL ? uri : "");
+    gboolean loading = tab->view != NULL && WEBKIT_IS_WEB_VIEW(tab->view) &&
+                       webkit_web_view_is_loading(WEBKIT_WEB_VIEW(tab->view));
+    g_string_append(out, "{\"page\":");
+    jsonx_append_quoted(out, handle);
+    g_string_append(out, ",\"url\":");
+    jsonx_append_quoted(out, clean);
+    g_string_append(out, ",\"title\":");
+    jsonx_append_quoted(out, tab->name != NULL ? tab->name : "");
+    g_string_append(out, ",\"loading\":");
+    g_string_append(out, loading ? "true" : "false");
+    (void)run;
+    g_free(clean);
+}
+
+static char *agent_describe_body(AgentRun *run, Tab *tab, const char *handle) {
+    GString *out = g_string_new(NULL);
+    agent_append_describe(out, run, tab, handle);
+    g_string_append_c(out, '}');
+    return g_string_free(out, FALSE);
+}
+
+static gboolean agent_run_owns(AgentRun *run, Tab *tab) {
+    return run != NULL && tab != NULL && tab->agent_owned && tab->agent_session == run->session_id;
+}
+
+typedef struct {
+    App *app;
+    int max_chars;
+    char *page;
+    char *url;
+    AgentReplyFunc reply;
+    gpointer reply_data;
+} AgentReadCtx;
+
+static void on_agent_read(GObject *source, GAsyncResult *res, gpointer data) {
+    AgentReadCtx *ctx = data;
+    GError *error = NULL;
+    JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), res, &error);
+    if (error != NULL) g_error_free(error);
+    if (value == NULL || !jsc_value_is_object(value)) {
+        if (value != NULL) g_object_unref(value);
+        agent_reply_error(ctx->reply, ctx->reply_data, "page", "The page gave nothing back", NULL);
+        g_free(ctx->page);
+        g_free(ctx->url);
+        g_free(ctx);
+        return;
+    }
+    char *title = jsc_string_prop(value, "title");
+    char *text = jsc_string_prop(value, "text");
+    g_object_unref(value);
+    if (text == NULL) text = g_strdup("");
+    glong chars = g_utf8_strlen(text, -1);
+    if (ctx->max_chars > 0 && chars > ctx->max_chars) {
+        const char *end = g_utf8_offset_to_pointer(text, ctx->max_chars);
+        char *cut = g_strndup(text, (gsize)(end - text));
+        g_free(text);
+        text = cut;
+    }
+    GString *body = g_string_new("{\"page\":");
+    jsonx_append_quoted(body, ctx->page);
+    g_string_append(body, ",\"url\":");
+    jsonx_append_quoted(body, ctx->url);
+    g_string_append(body, ",\"title\":");
+    jsonx_append_quoted(body, title != NULL ? title : "");
+    g_string_append(body, ",\"text\":");
+    jsonx_append_quoted(body, text);
+    g_string_append_c(body, '}');
+    ctx->reply(body->str, ctx->reply_data);
+    g_string_free(body, TRUE);
+    g_free(title);
+    g_free(text);
+    g_free(ctx->page);
+    g_free(ctx->url);
+    g_free(ctx);
+}
+
+static void agent_dispatch(gpointer data, int session_id, const char *verb, Jsonx *request,
+                           AgentReplyFunc reply, gpointer reply_data) {
+    Runtime *rt = data;
+    AgentRun *run = agent_run_for(rt, session_id);
+    if (run == NULL) {
+        agent_reply_error(reply, reply_data, "stopped", "Stopped in Search", NULL);
+        return;
+    }
+    App *app = run->app;
+    if (strcmp(verb, "status") == 0) {
+        GString *body = g_string_new("{\"allowed\":true,\"seesTabs\":");
+        g_string_append(body, run->sees_tabs ? "true" : "false");
+        g_string_append(body, ",\"client\":");
+        jsonx_append_quoted(body, run->client != NULL ? run->client : "");
+        g_string_append_c(body, '}');
+        reply(body->str, reply_data);
+        g_string_free(body, TRUE);
+        return;
+    }
+    if (app == NULL) {
+        agent_reply_error(reply, reply_data, "no_window", "Search has no window open", NULL);
+        return;
+    }
+    if (strcmp(verb, "tabs") == 0) {
+        GString *body = g_string_new("{\"tabs\":[");
+        guint count = 0;
+        for (guint s = 0; s < app->spaces->len; s++) {
+            Space *space = g_ptr_array_index(app->spaces, s);
+            gboolean active_space = space == app->active_space;
+            for (guint i = 0; i < space->tabs->len; i++) {
+                Tab *tab = g_ptr_array_index(space->tabs, i);
+                if (tab == NULL || tab->is_private) continue;
+                if (tab->agent_owned && tab->agent_session != run->session_id) continue;
+                gboolean mine = agent_run_owns(run, tab);
+                if (!mine && !active_space) continue; // the person's tabs: those of the space in view
+                if (!mine && !run->sees_tabs) continue;
+                const char *handle = agent_tab_handle(run, tab);
+                if (count > 0) g_string_append_c(body, ',');
+                g_string_append(body, "{\"page\":");
+                jsonx_append_quoted(body, handle);
+                g_string_append(body, ",\"url\":");
+                const char *uri = tab_url(tab);
+                char *clean = scripting_clean_url(uri != NULL ? uri : "");
+                jsonx_append_quoted(body, clean);
+                g_free(clean);
+                g_string_append(body, ",\"title\":");
+                jsonx_append_quoted(body, tab->name != NULL ? tab->name : "");
+                gboolean loading = tab->view != NULL && WEBKIT_IS_WEB_VIEW(tab->view) &&
+                                   webkit_web_view_is_loading(WEBKIT_WEB_VIEW(tab->view));
+                g_string_append(body, ",\"loading\":");
+                g_string_append(body, loading ? "true" : "false");
+                g_string_append(body, ",\"mine\":");
+                g_string_append(body, mine ? "true" : "false");
+                g_string_append_c(body, '}');
+                count++;
+            }
+        }
+        g_string_append(body, "]}");
+        reply(body->str, reply_data);
+        g_string_free(body, TRUE);
+        return;
+    }
+    if (strcmp(verb, "open") == 0) {
+        char *url = NULL;
+        if (!agent_rule_address(jsonx_string(request, "url"), &url)) {
+            agent_reply_error(reply, reply_data, "refused_address", "Only http and https addresses",
+                              "Search's own pages, Settings, extensions and files are not for agents.");
+            return;
+        }
+        Space *space = app->active_space;
+        if (space == NULL) {
+            g_free(url);
+            agent_reply_error(reply, reply_data, "no_window", "Search has no space open", NULL);
+            return;
+        }
+        Tab *tab = app_open_tab_ex(app, space, url, FALSE, NULL, FALSE, TRUE, NULL, NULL);
+        g_free(url);
+        if (tab == NULL) {
+            agent_reply_error(reply, reply_data, "page", "The tab couldn't be opened", NULL);
+            return;
+        }
+        tab->agent_owned = TRUE;
+        tab->agent_session = run->session_id;
+        const char *handle = agent_tab_handle(run, tab);
+        char *body = agent_describe_body(run, tab, handle);
+        // append "mine":true before the closing brace
+        GString *out = g_string_new(NULL);
+        g_string_append_len(out, body, (gssize)strlen(body) - 1);
+        g_string_append(out, ",\"mine\":true}");
+        g_free(body);
+        reply(out->str, reply_data);
+        g_string_free(out, TRUE);
+        return;
+    }
+    if (strcmp(verb, "go") == 0 || strcmp(verb, "back") == 0 || strcmp(verb, "forward") == 0 ||
+        strcmp(verb, "close") == 0 || strcmp(verb, "read") == 0) {
+        const char *page = jsonx_string(request, "page");
+        guint index = 0;
+        Tab *tab = agent_page_tab(run, page, &index);
+        if (tab == NULL) {
+            agent_reply_error(reply, reply_data, "stale_page", "No page that handle names",
+                              "Use tabs or open first.");
+            return;
+        }
+        gboolean mine = agent_run_owns(run, tab);
+        if (!mine && !(strcmp(verb, "read") == 0 && run->sees_tabs)) {
+            agent_reply_error(reply, reply_data, "not_yours",
+                              "That tab is the person's own: it can be read, never used",
+                              "Open the address in a tab of your own.");
+            return;
+        }
+        if (strcmp(verb, "close") == 0) {
+            if (!mine) {
+                agent_reply_error(reply, reply_data, "not_yours",
+                                  "That tab is the person's own: it can be read, never used",
+                                  "Open the address in a tab of your own.");
+                return;
+            }
+            g_hash_table_remove(run->handles, tab);
+            if (index < run->pages->len) g_ptr_array_index(run->pages, index) = NULL;
+            close_tab(app, tab);
+            GString *body = g_string_new("{\"closed\":");
+            jsonx_append_quoted(body, page);
+            g_string_append_c(body, '}');
+            reply(body->str, reply_data);
+            g_string_free(body, TRUE);
+            return;
+        }
+        if (strcmp(verb, "go") == 0) {
+            char *url = NULL;
+            if (!agent_rule_address(jsonx_string(request, "url"), &url)) {
+                agent_reply_error(reply, reply_data, "refused_address",
+                                  "Only http and https addresses",
+                                  "Search's own pages, Settings, extensions and files are not for agents.");
+                return;
+            }
+            if (tab->view == NULL || !WEBKIT_IS_WEB_VIEW(tab->view)) {
+                g_free(url);
+                agent_reply_error(reply, reply_data, "page", "That tab has no page to go to", NULL);
+                return;
+            }
+            webkit_web_view_load_uri(WEBKIT_WEB_VIEW(tab->view), url);
+            g_free(url);
+            char *body = agent_describe_body(run, tab, page);
+            reply(body, reply_data);
+            g_free(body);
+            return;
+        }
+        if (strcmp(verb, "back") == 0 || strcmp(verb, "forward") == 0) {
+            gboolean back = strcmp(verb, "back") == 0;
+            gboolean can = tab->view != NULL && WEBKIT_IS_WEB_VIEW(tab->view) &&
+                           (back ? webkit_web_view_can_go_back(WEBKIT_WEB_VIEW(tab->view))
+                                 : webkit_web_view_can_go_forward(WEBKIT_WEB_VIEW(tab->view)));
+            if (can) {
+                if (back)
+                    webkit_web_view_go_back(WEBKIT_WEB_VIEW(tab->view));
+                else
+                    webkit_web_view_go_forward(WEBKIT_WEB_VIEW(tab->view));
+            }
+            char *body = agent_describe_body(run, tab, page);
+            GString *out = g_string_new(NULL);
+            g_string_append_len(out, body, (gssize)strlen(body) - 1);
+            g_string_append_printf(out, ",\"moved\":%s}", can ? "true" : "false");
+            g_free(body);
+            reply(out->str, reply_data);
+            g_string_free(out, TRUE);
+            return;
+        }
+        // read
+        if (tab->view == NULL || !WEBKIT_IS_WEB_VIEW(tab->view)) {
+            agent_reply_error(reply, reply_data, "asleep", "That tab is asleep, and isn't woken for an agent",
+                              NULL);
+            return;
+        }
+        if (app->ai_js == NULL) {
+            agent_reply_error(reply, reply_data, "page", "The page reader is missing", NULL);
+            return;
+        }
+        AgentReadCtx *ctx = g_new0(AgentReadCtx, 1);
+        ctx->app = app;
+        ctx->max_chars = jsonx_int(request, "max_text", 20000);
+        if (ctx->max_chars <= 0) ctx->max_chars = 20000;
+        if (ctx->max_chars > 200000) ctx->max_chars = 200000;
+        ctx->page = g_strdup(page);
+        const char *uri = tab_url(tab);
+        ctx->url = scripting_clean_url(uri != NULL ? uri : "");
+        ctx->reply = reply;
+        ctx->reply_data = reply_data;
+        webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(tab->view), app->ai_js, -1, AI_WORLD,
+                                            NULL, NULL, on_agent_read, ctx);
+        return;
+    }
+    char *message = g_strdup_printf("Search for Linux doesn't do \"%s\" for an agent yet", verb);
+    agent_reply_error(reply, reply_data, "not_ported", message,
+                      "Ported: status, tabs, open, go, back, forward, close, read. The macOS "
+                      "computer-use verbs (outline, check, click, type, text, press, scroll, "
+                      "wait_for, shot) are not ported on Linux.");
+    g_free(message);
+}
+
+static void agent_prepare_session(gpointer data, int session_id, const char *client) {
+    Runtime *rt = data;
+    if (rt == NULL || rt->agent_runs == NULL) return;
+    AgentRun *run = g_new0(AgentRun, 1);
+    run->session_id = session_id;
+    run->client = g_strdup(client != NULL ? client : "An agent");
+    run->app = g_front_app != NULL ? g_front_app
+                                   : (rt->apps->len > 0 ? g_ptr_array_index(rt->apps, 0) : NULL);
+    run->pages = g_ptr_array_new();
+    run->handles = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
+    g_hash_table_insert(rt->agent_runs, GINT_TO_POINTER(session_id), run);
+}
+
+static gboolean agent_auto_answer(gpointer data) {
+    Runtime *rt = data;
+    const char *sees_env = g_getenv("SEARCH_AGENT_AUTO_SEES");
+    gboolean sees = sees_env != NULL && sees_env[0] == '1';
+    int session_id = rt->agent_auto_session;
+    if (session_id > 0 && rt->agent_control != NULL)
+        agent_control_answer(rt->agent_control, session_id, TRUE, sees);
+    return G_SOURCE_REMOVE;
+}
+
+static void agent_show_question(gpointer data, int session_id, const char *client) {
+    (void)client;
+    Runtime *rt = data;
+    AgentRun *run = agent_run_for(rt, session_id);
+    if (run == NULL || run->app == NULL) return;
+    run->app->agent_question_session = session_id;
+    if (run->app->window != NULL) gtk_window_present(GTK_WINDOW(run->app->window));
+    agent_ui_refresh(run->app);
+    const char *testing = g_getenv("SEARCH_TESTING");
+    const char *auto_allow = g_getenv("SEARCH_AGENT_AUTO_ALLOW");
+    if (testing != NULL && testing[0] != '\0' && auto_allow != NULL && auto_allow[0] == '1') {
+        // A test run's stand-in for a mouse click on Allow (as the macOS bench's
+        // `agents` verb is): the consent state machine still runs in full.
+        rt->agent_auto_session = session_id;
+        g_idle_add(agent_auto_answer, rt);
+    }
+}
+
+static void agent_hide_question(gpointer data, int session_id) {
+    Runtime *rt = data;
+    AgentRun *run = agent_run_for(rt, session_id);
+    if (run == NULL || run->app == NULL) return;
+    if (run->app->agent_question_session == session_id) run->app->agent_question_session = 0;
+    agent_ui_refresh(run->app);
+}
+
+static void agent_session_changed(gpointer data, int session_id, const char *client, gboolean allowed,
+                                  gboolean sees_tabs) {
+    (void)client;
+    Runtime *rt = data;
+    AgentRun *run = agent_run_for(rt, session_id);
+    if (run == NULL) return;
+    run->allowed = allowed;
+    run->sees_tabs = allowed && sees_tabs;
+    agent_ui_refresh(run->app);
+}
+
+static char *agent_hello_extra(gpointer data, int session_id) {
+    Runtime *rt = data;
+    AgentRun *run = agent_run_for(rt, session_id);
+    if (run == NULL || run->app == NULL) return g_strdup("");
+    App *app = run->app;
+    GString *out = g_string_new("\"profile\":");
+    jsonx_append_quoted(out, profile_name_for(app, app->profile_id));
+    g_string_append(out, ",\"space\":");
+    const char *space = app->active_space != NULL ? app->active_space->name : NULL;
+    jsonx_append_quoted(out, space != NULL ? space : "");
+    return g_string_free(out, FALSE);
+}
+
+static void agent_closed(gpointer data, int session_id) {
+    Runtime *rt = data;
+    AgentRun *run = agent_run_for(rt, session_id);
+    if (run == NULL) return;
+    App *app = run->app;
+    if (app != NULL) {
+        if (app->agent_question_session == session_id) app->agent_question_session = 0;
+        // Close the tabs the agent opened; the person's tabs are never touched.
+        for (guint i = 0; i < run->pages->len; i++) {
+            Tab *tab = g_ptr_array_index(run->pages, i);
+            if (tab == NULL) continue;
+            g_ptr_array_index(run->pages, i) = NULL;
+            if (tab->agent_owned && tab->agent_session == session_id && tab_still_open(app, tab))
+                close_tab(app, tab);
+        }
+    }
+    g_hash_table_remove(rt->agent_runs, GINT_TO_POINTER(session_id));
+    if (app != NULL) agent_ui_refresh(app);
+}
+
 static char *load_script(const char *resource) {
     GBytes *bytes = g_resources_lookup_data(resource, G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
     if (bytes == NULL) return NULL;
@@ -25437,6 +26517,7 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     App *app = g_new0(App, 1);
     app->gapp = gapp;
     app->profiles = rt->profiles;
+    app->script_window_no = ++rt->next_window_no;
     app->profile_id = g_strdup(pid);
     app->owns_session = app_first_for_profile(rt, pid) == NULL;
     app->spaces = g_ptr_array_new();
@@ -25530,6 +26611,8 @@ static App *app_new_window(GtkApplication *gapp, const char *profile_id, gboolea
     g_ptr_array_add(rt->apps, app);
     g_front_app = app;
     app_build_window(app, restore);
+    scripting_sync(app);
+    agent_sync(app);
     return app;
 }
 
@@ -25843,6 +26926,9 @@ static void app_build_window(App *app, gboolean restore) {
     app->bookmarks_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     gtk_widget_add_css_class(app->bookmarks_bar, "bookmarks-bar");
     gtk_box_append(GTK_BOX(mainbox), app->bookmarks_bar);
+
+    agent_bar_build(app);
+    gtk_box_append(GTK_BOX(mainbox), app->agent_bar);
 
     app->stack = gtk_stack_new();
     gtk_widget_set_hexpand(app->stack, TRUE);
@@ -26432,6 +27518,28 @@ static int desktop_cli_main(int argc, char **argv) {
     return rc;
 }
 
+static void on_app_shutdown(GApplication *application, gpointer data) {
+    (void)data;
+    Runtime *rt = g_object_get_data(G_OBJECT(application), "search-runtime");
+    if (rt == NULL) return;
+    if (rt->scripting != NULL) {
+        scripting_stop(rt->scripting);
+        rt->scripting = NULL;
+    }
+    if (rt->agent_control != NULL) {
+        agent_control_free(rt->agent_control);
+        rt->agent_control = NULL;
+    }
+    if (rt->agent_runs != NULL) {
+        g_hash_table_destroy(rt->agent_runs);
+        rt->agent_runs = NULL;
+    }
+    if (rt->ai_engine != NULL) {
+        ai_engine_free(rt->ai_engine);
+        rt->ai_engine = NULL;
+    }
+}
+
 int main(int argc, char **argv) {
     int desktop_status = desktop_cli_main(argc, argv);
     if (desktop_status >= 0) return desktop_status;
@@ -26451,6 +27559,7 @@ int main(int argc, char **argv) {
         gtk_application_new(DESKTOP_APP_ID, G_APPLICATION_HANDLES_COMMAND_LINE | G_APPLICATION_SEND_ENVIRONMENT);
     g_signal_connect(gapp, "command-line", G_CALLBACK(on_command_line), NULL);
     g_signal_connect(gapp, "activate", G_CALLBACK(on_activate), NULL);
+    g_signal_connect(gapp, "shutdown", G_CALLBACK(on_app_shutdown), NULL);
     int status = g_application_run(G_APPLICATION(gapp), argc, argv);
     g_object_unref(gapp);
     return status;

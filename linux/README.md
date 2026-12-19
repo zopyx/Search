@@ -404,12 +404,43 @@ so the frame is rebuilt in GTK.
   tabs never use AI. A test with `tests/mock_ai.py` checks the prompt,
   streaming/plain responses, redaction and the UI without the external
   network.
+  - **Local engine ("Run on this device")**: Settings › AI can switch from the
+    OpenAI-compatible endpoint to the bundled llama.cpp engine
+    (`Engine/search-ai-engine.cpp`, the same source the Mac app uses),
+    built on Linux with `./engine.sh linux --install` (pinned llama.cpp
+    v0.5.0, CPU only, no code signature or sandbox — see
+    [`../docs/ai-agent-scripting.md`](../docs/ai-agent-scripting.md)). The
+    pinned Qwen3 1.7B model is downloaded on demand from its fixed address
+    and accepted only when its size and SHA-256 match; it is checked again
+    on the very file descriptor the engine gets before every start. The
+    engine is stopped after five idle minutes. Nothing about the page leaves
+    the device and no API key is used.
   - **Local MCP tools** (`linux/search-mcp`, Python stdlib, stdio JSON-RPC):
-    exposes `ai_status`, `ai_ask`, `ai_summarize` and `ai_draft` to MCP
-    clients. It reads endpoint/model/enabled from `settings.ini` and an
-    optional key from `SEARCH_AI_KEY` (never printed or logged) and calls the
-    same OpenAI-compatible endpoint. Unlike the macOS `search-mcp`, it does
-    not yet drive browser tabs (see "Still to port").
+    exposes `ai_status`, `ai_ask`, `ai_summarize` and `ai_draft`, which read
+    endpoint/model/enabled from `settings.ini` (an optional key from
+    `SEARCH_AI_KEY`, never printed or logged) and call the same
+    OpenAI-compatible endpoint. It also carries the coding-agent browser
+    tools (`list_tabs`, `open_tab`, `read_page`, `navigate`, `back`,
+    `forward`, `close_tab`, `disconnect`, `browser_status`) over
+    `Agent/agent.sock` when Settings › Developer › **Let coding agents use
+    Search** is on: the first call puts "<agent> wants to use Search" in the
+    window with Allow / Don't Allow and "Let it see my open tabs"; an agent
+    works in tabs of its own (never selected, never in the session) and
+    reads the person's tabs only when allowed, never private tabs. Read and
+    navigation only: the macOS computer-use verbs (click, type, press,
+    scroll, wait_for, outline, screenshot) are not ported and are refused
+    with `not_ported` — see [`../docs/ai-agent-scripting.md`](../docs/ai-agent-scripting.md).
+  - **Scripting API** (`src/scripting.c`, the Linux counterpart of the
+    read-only AppleScript dictionary in `Scripting.swift`/`Search.sdef`):
+    Settings › Developer › **Scripting API** (off by default) opens a
+    user-only Unix socket `~/.config/search-linux/Script/script.sock` (0700
+    folder, 0600 socket, peer uid checked). JSON lines: `windows`, `tabs`,
+    `profiles`, `current-profile`, `set-current-profile`, `version`; tabs
+    report their URL (never with userinfo) and title, a window its space and
+    profile, and private tabs are never listed (a window with one in front
+    reports no current tab, space or profile). `linux/search-script` is the
+    command-line client (`windows`, `tabs`, `current-tab`, `space`,
+    `profile`, `profiles`, `current-profile`, `set-current-profile`, `--json`).
   - **Zoom** per tab: `Ctrl+=` / `Ctrl+-` / `Ctrl+0` or `Ctrl` + mouse wheel,
     remembered per site in `~/.config/search-linux/zooms.ini` (reset drops the
     site entry).
@@ -1401,7 +1432,7 @@ These are shown as unavailable in Settings › Integration and on
 | Apple Passwords / Keychain shared groups | Not available. Local logins and autofill addresses/cards use the desktop keyring through libsecret (Secret Service); shared groups have no counterpart. Passkeys (WebAuthn) are blocked on WebKitGTK: stable 2.54.5 is built with `ENABLE_WEB_AUTHN=OFF`, 2.55.x has no public GTK/GLib WebAuthn API yet (`docs/webauthn-status.md`); sign in with password, clipboard one-time code or local TOTP code. |
 | App Store, Sparkle/Office Commun auto-updater, notarization | Not available. Updates are manual downloads of the Linux tarball; no update check or update notification. |
 | Safari extensions / Share extension | WebKitGTK has no Safari extension model; there is no share sheet. Use the system file manager and page actions. |
-| System Settings Automation / AppleScript (`Scripting.swift`) | Not available. Settings are edited in Settings › General…Advanced (`settings.ini`); CLI helper options cover desktop install/status. |
+| System Settings Automation / AppleScript (`Scripting.swift`) | AppleScript is not available; the same read-only model (windows, non-private tabs, profiles, switching the profile in front) is a JSON Unix-socket API (`Script/script.sock`, opt-in Settings › Developer › Scripting API) with the `linux/search-script` CLI — see [`../docs/ai-agent-scripting.md`](../docs/ai-agent-scripting.md). Settings are edited in Settings › General…Advanced (`settings.ini`); CLI helper options cover desktop install/status. |
 | HotKey / status-bar menu extra | GTK window menu, shortcuts (`src/shortcuts.c`) and Settings replace global hotkeys/status item. |
 | Default browser / open links from other apps | Implemented with the `.desktop` entry, `xdg-mime`/`xdg-settings`, and single-instance command-line forwarding (above). |
 | Mail web links (`mailto:`) | Not registered by default; opt-in webmail handler is planned (above). |
@@ -2359,14 +2390,24 @@ not exist in `Sources/Search`).
   The Mac four-page welcome wizard is a single Welcome panel plus What's New
   dialog here; default-browser registration is under Settings › Integration and
   e-mail opt-in is not included.
-- AI gaps: the bundled llama.cpp engine (`Engine/search-ai-engine.cpp`,
-  `engine.sh`, model download/pinning) is macOS-only (codesign, Metal); Linux
-  uses a configurable OpenAI-compatible endpoint (local Ollama, LM Studio,
-  llama.cpp server or a remote provider). Anthropic/Gemini wire formats and
-  provider sign-in are not ported. The Linux `search-mcp` exposes AI tools but
-  not yet the macOS AgentControl/agent.sock computer-use tools, trust prompt
-  or scripting AppleScript API. The AI keyring was exercised through the
-  graceful no-keyring path in headless tests, not a live Secret Service.
+- AI gaps: Anthropic/Gemini wire formats and provider sign-in are not
+  ported. The local llama.cpp engine runs the pinned Qwen3 1.7B model on CPU
+  only and is built locally with `./engine.sh linux --install` (no signed
+  Linux feed of engine binaries, no code-signature or sandbox check — Linux
+  has neither); the model is still checked by size and SHA-256 before every
+  start. The coding-agent bridge (`Agent/agent.sock`) ports the consent
+  state machine, the window's Allow / Don't Allow + "see my open tabs"
+  question, agent-owned tabs and the verbs status, tabs, open, go, back,
+  forward, close and read; the macOS computer-use verbs (outline, check,
+  click, type, text, press, scroll, wait_for, shot), per-session pacing and
+  the code-signature "Always allow" trust store (`AgentTrust`) are not
+  ported and are refused with `not_ported`. The scripting API is a read-only
+  JSON-over-Unix-socket service with the same semantics as `Scripting.swift`
+  (windows, non-private tabs, profiles, switching the profile in front),
+  since AppleScript does not exist on Linux. Full matrix and limitations:
+  [`../docs/ai-agent-scripting.md`](../docs/ai-agent-scripting.md). The AI
+  keyring was exercised through the graceful no-keyring path in headless
+  tests, not a live Secret Service.
 
 ## WebKit from source
 

@@ -11,7 +11,7 @@ Tests/SearchTests/AddressDragOutTests.swift	swift	3		macos-only	AppKit/SwiftUI d
 Tests/SearchTests/AddressLineLaunchTests.swift	swift	9		pending	address field launch/focus behavior exists; no matching Linux test
 Tests/SearchTests/AddressTests.swift	swift	10	linux/tests/test_address.c, linux/tests/test_omnibox.c	ported	address parsing/local hosts/IDN/punycode
 Tests/SearchTests/AgentCardTests.swift	swift	2		pending	agent card UI not ported to Linux
-Tests/SearchTests/AgentControlTests.swift	swift	29		pending	AgentControl/agent.sock not ported to Linux (README AI row)
+Tests/SearchTests/AgentControlTests.swift	swift	29		pending	core ported (test_agent.c, ui_agent_xvfb.sh, test_search_mcp.py): socket perms, hello gating, consent state machine, question queue, private tabs, read-only person tabs; computer-use verbs (click/type/press/scroll/outline/screenshot/selectors) not ported
 Tests/SearchTests/AgentQuestionPlaceTests.swift	swift	2		pending	Agent question/place feature (AgentControl) not ported to Linux
 Tests/SearchTests/AgentTrustTests.swift	swift	19		macos-only	agent trust uses macOS code-signing/Keychain checks; agent control not in Linux port
 Tests/SearchTests/AlertCallTests.swift	swift	4		pending	WebKit JS-alert-during-call suppression not ported/tested
@@ -347,8 +347,8 @@ Tests/SearchTests/SavedCardsTests.swift	swift	16		pending	autofill address/card 
 Tests/SearchTests/SceneSlotSizingTests.swift	swift	2		macos-only	SwiftUI window slot sizing is macOS-only
 Tests/SearchTests/ScreenPermissionTests.swift	swift	27		pending	Linux site permission storage covered (test_sites.c); WebKit permission-request card lifecycle (screen/camera/notifications) not covered
 Tests/SearchTests/ScreenshotsTests.swift	swift	4	linux/tests/test_screenshots.c,linux/tests/ui_downloads_xvfb.sh	ported	Naming rules (Mac and desktop names), newest-first listing, open/show/remove actions, empty state and desktop folder updates covered; no macOS xattr mark
-Tests/SearchTests/ScriptLittleWindowTests.swift	swift	1		macos-only	macOS Scripting/AppleScript API and little windows not ported
-Tests/SearchTests/ScriptProfilesTests.swift	swift	3		macos-only	AppleScript scripting profiles
+Tests/SearchTests/ScriptLittleWindowTests.swift	swift	1		macos-only	Linux has no small windows (Little Arc); scripting API core (windows, tabs, profiles) covered by linux/tests/test_scripting.c
+Tests/SearchTests/ScriptProfilesTests.swift	swift	3	linux/tests/test_scripting.c, linux/tests/ui_scripting_xvfb.sh	ported	JSON scripting API (Script/script.sock) covers profiles list with id/name/front, lookup by id or name, set-current-profile switching and unknown profile left unchanged
 Tests/SearchTests/ScrollRelayTests.swift	swift	1		pending	Reading-progress scroll relay setting not ported
 Tests/SearchTests/ScrollbarsTests.swift	swift	3	linux/tests/test_settings.c,linux/tests/ui_polish_xvfb.sh	ported	overlay scrollbar setting/default/CSS and UI covered by test_settings.c and ui_polish_xvfb.sh
 Tests/SearchTests/SecureInputReleaseTests.swift	swift	5	linux/tests/test_secureinput.c, linux/tests/test_login_js.js, linux/tests/ui_secureinput_xvfb.sh	ported	State machine mirrors SecureInput.swift release rules (focus/blur, hidden/detached holder, inactive window, drain, retry); X11 keyboard grab and real page focus reports verified in ui_secureinput_xvfb.sh
@@ -487,13 +487,13 @@ Tests/actual_size_title.py	python	1		pending	no global page-zoom setting in Linu
 Tests/address_at_rest.py	python	1		pending	Tab-row address-at-rest display not ported; no Linux test
 Tests/address_list_over_bar.py	python	1		pending	omnibox and bookmarks bar exist in Linux; dropdown-over-bar layering untested
 Tests/address_placeholder.py	python	1		pending	Placeholder exists in Linux address bar; layout/'Show only the site' placeholder test missing
-Tests/agent_click_redrawn_label.py	python	1		pending	coding-agent browser control (search-mcp control tools) not ported to Linux
-Tests/agent_control.py	python	1		pending	AgentControl/agent.sock coding-agent API not ported (Linux has search-mcp only)
-Tests/agent_lean.py	python	1		pending	Linux search-mcp only exposes AI tools (test_search_mcp.py); page agent tools missing
-Tests/agent_oracle.py	python	1		pending	AgentControl/agent-tokens scripting API not ported to Linux
-Tests/agent_pages.py	python	1		pending	Fixture server for Mac agent token tests; agent/scripting API not ported to Linux
-Tests/agent_tasks.py	python	1		pending	Mac agent/control API not ported; Linux test_search_mcp.py only tests the local MCP server
-Tests/agent_tokens.py	python	1		pending	search-mcp exists (test_search_mcp.py); agent token/round-trip measurement probe not ported
+Tests/agent_click_redrawn_label.py	python	1		pending	needs the agent click verb; Linux agent bridge is read and navigation only (test_agent.c)
+Tests/agent_control.py	python	1		pending	core ported (test_agent.c, ui_agent_xvfb.sh, test_search_mcp.py): consent question, agent tabs, read-only person tabs, Stop/idle; macOS computer-use verbs (click/type/press/scroll/shot), Always allow trust store and Don't Allow All not ported
+Tests/agent_lean.py	python	1		pending	lean tools (outline_page, find_in_page, read_section, fill, actions) not ported; Linux agent bridge is read and navigation only (test_agent.c, ui_agent_xvfb.sh)
+Tests/agent_oracle.py	python	1		pending	selector/word oracles of the computer-use verbs not ported; Linux agent bridge has no click/type/text/selectors (test_agent.c)
+Tests/agent_pages.py	python	1		pending	fixture pages for the agent token measurement tools; Linux agent bridge core is tested in test_agent.c, ui_agent_xvfb.sh
+Tests/agent_tasks.py	python	1		pending	timed fill/lean/run agent tasks not ported (compile/fill/run verbs); Linux read/navigation core in test_agent.c
+Tests/agent_tokens.py	python	1		pending	token/round-trip measurement over outline/fill tools not ported; Linux read/navigation core in test_agent.c
 Tests/apple_open_passwords.py	python	1		macos-only	Apple Passwords app / Apple helper pairing is macOS-only
 Tests/arc_extras.py	python	1		pending	Partially covered: test_devmode.c, test_screenshots.c and ui_downloads_xvfb.sh cover Dev Mode and screenshots in Downloads; pin hover glance is not ported
 Tests/arc_folders.py	python	1		pending	Arc spaces/folders import not implemented in Linux importer
@@ -732,7 +732,7 @@ Tests/link_place.py	python	1		pending	link opening order/group placement behavio
 Tests/little_alone.py	python	1		pending	small link-opened window (Apple Event launch) missing in Linux port
 Tests/little_blank_link.py	python	1		pending	Small windows (Little.swift) not ported to Linux
 Tests/little_close_media.py	python	1		pending	Little/peek window feature missing in Linux port (hover peek popover only); closing stops media untested
-Tests/little_scripting.py	python	1		macos-only	AppleScript scripting dictionary
+Tests/little_scripting.py	python	1		macos-only	AppleScript dictionary and small windows; Linux has no AppleScript or small windows, read-only scripting API covered by linux/tests/test_scripting.c
 Tests/little_switcher.py	python	1		pending	little/small windows and Ctrl+Tab switcher not in Linux port
 Tests/little_window.py	python	1		pending	small link popup windows not implemented in Linux port
 Tests/little_window_close.py	python	1		pending	window.close() of small/popup windows not covered by Linux tests

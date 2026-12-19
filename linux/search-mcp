@@ -23,7 +23,9 @@ import configparser
 import json
 import os
 import random
+import socket
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -226,6 +228,150 @@ def call_ai(read, ask, question):
     return content[:ANSWER_LIMIT]
 
 
+# ── the open browser's agent socket (read and navigation only on Linux) ─────
+
+
+def agent_socket_path():
+    given = flag("--socket")
+    if given:
+        return given
+    root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(root, "search-linux", "Agent", "agent.sock")
+
+
+class AgentClient:
+    """One connection to Search's Agent/agent.sock, opened at the first browser tool call."""
+
+    def __init__(self):
+        self.sock = None
+        self.buf = b""
+        self.n = 0
+        self.client = flag("--client") or "search-mcp"
+
+    def drop(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+        self.sock = None
+        self.buf = b""
+
+    def send(self, request):
+        self.n += 1
+        payload = dict(request, n=self.n)
+        self.sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        return self.n
+
+    def receive(self, number, patience):
+        self.sock.settimeout(patience)
+        deadline = time.time() + patience
+        while time.time() < deadline:
+            while b"\n" in self.buf:
+                line, self.buf = self.buf.split(b"\n", 1)
+                try:
+                    answer = json.loads(line)
+                except ValueError:
+                    continue
+                if answer.get("n") in (number, None):
+                    return answer
+            self.sock.settimeout(max(0.05, deadline - time.time()))
+            try:
+                chunk = self.sock.recv(65536)
+            except socket.timeout:
+                return None
+            except OSError:
+                chunk = b""
+            if not chunk:
+                self.drop()
+                raise ValueError("Search ended the connection (Stop, Don't Allow, or the setting was turned off)")
+            self.buf += chunk
+        return None
+
+    def ask(self, request, patience=30.0):
+        if self.sock is None:
+            path = agent_socket_path()
+            if not os.path.exists(path):
+                raise ValueError("Search isn't open for coding agents: is it running and is "
+                                 "Settings › Developer › \"Let coding agents use Search\" on?")
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                sock.connect(path)
+            except OSError:
+                sock.close()
+                raise ValueError("Search isn't listening for coding agents; is it running?") from None
+            self.sock, self.buf = sock, b""
+            hello_n = self.send({"do": "hello", "client": self.client})
+            hello = self.receive(hello_n, 45.0)
+            if hello is None:
+                raise ValueError("Search is still asking the person whether you may use it; "
+                                 "tell them to look at Search's window, then call again")
+            if "error" in hello:
+                self.drop()
+                raise ValueError(hello["error"].get("message", "You were not allowed to use Search"))
+        answer = self.receive(self.send(request), patience)
+        if answer is None:
+            raise ValueError("%s got no answer within %d s" % (request.get("do"), int(patience)))
+        answer.pop("n", None)
+        if "error" in answer:
+            error = answer["error"]
+            if error.get("code") in ("stopped", "not_allowed", "idle"):
+                self.drop()
+            raise ValueError(error.get("message", error.get("code", "refused")))
+        return answer
+
+
+AGENT = AgentClient()
+
+
+def agent_wait_loaded(page, timeout=15.0):
+    deadline = time.time() + timeout
+    last = {"page": page, "loading": True}
+    while time.time() < deadline:
+        list_answer = AGENT.ask({"do": "tabs"})
+        for tab in list_answer.get("tabs", []):
+            if tab.get("page") == page:
+                last = tab
+                if not tab.get("loading"):
+                    return tab
+        time.sleep(0.15)
+    return last
+
+
+def call_browser_tool(name, args):
+    if name == "browser_status":
+        return json.dumps(AGENT.ask({"do": "status"}), ensure_ascii=False), False
+    if name == "list_tabs":
+        return json.dumps(AGENT.ask({"do": "tabs"}), ensure_ascii=False), False
+    if name == "open_tab":
+        url = args.get("url")
+        if not isinstance(url, str) or not url.strip():
+            return "url is required", True
+        opened = AGENT.ask({"do": "open", "url": url})
+        tab = agent_wait_loaded(opened["page"]) if args.get("wait", True) else opened
+        return json.dumps(tab, ensure_ascii=False), False
+    if name == "read_page":
+        page = args.get("page")
+        if not isinstance(page, str) or not page:
+            return "page is required", True
+        request = {"do": "read", "page": page}
+        if isinstance(args.get("max_text"), int):
+            request["max_text"] = args["max_text"]
+        return json.dumps(AGENT.ask(request, 60.0), ensure_ascii=False), False
+    if name == "navigate":
+        request = {"do": "go", "page": args.get("page", ""), "url": args.get("url", "")}
+        return json.dumps(AGENT.ask(request), ensure_ascii=False), False
+    if name in ("back", "forward"):
+        return json.dumps(AGENT.ask({"do": name, "page": args.get("page", "")}), ensure_ascii=False), False
+    if name == "close_tab":
+        return json.dumps(AGENT.ask({"do": "close", "page": args.get("page", "")}), ensure_ascii=False), False
+    if name == "disconnect":
+        AGENT.ask({"do": "bye"}, 5.0)
+        AGENT.drop()
+        return "Disconnected.", False
+    raise ValueError("Unknown tool: %s" % name)
+
+
 TOOLS = [
     {
         "name": "ai_status",
@@ -275,6 +421,75 @@ TOOLS = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "browser_status",
+        "description": "Ask the person in Search's window whether this agent may use the open browser (Settings › Developer › Let coding agents use Search must be on); returns the consent answer.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "list_tabs",
+        "description": "The agent's own tabs, and the person's tabs read-only if they allowed it. Private tabs are never listed.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "open_tab",
+        "description": "Open an http(s) address in a new tab of the agent's own (never selected, never in the person's session) and wait until it has loaded; returns its page handle, url, title and loading state.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string"},
+                "wait": {"type": "boolean", "description": "Wait until loaded (default true)."},
+            },
+            "required": ["url"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "read_page",
+        "description": "Read the visible text of a page: the agent's own tab, or the person's tab only when they allowed it. Secrets never leave the page.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "page": {"type": "string", "description": "Page handle (p1, p2, …) from open_tab or list_tabs."},
+                "max_text": {"type": "integer", "description": "Most characters of text (default 20000)."},
+            },
+            "required": ["page"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "navigate",
+        "description": "Send a tab of the agent's own to another http(s) address.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"page": {"type": "string"}, "url": {"type": "string"}},
+            "required": ["page", "url"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "back",
+        "description": "Go back in a tab of the agent's own.",
+        "inputSchema": {"type": "object", "properties": {"page": {"type": "string"}}, "required": ["page"],
+                        "additionalProperties": False},
+    },
+    {
+        "name": "forward",
+        "description": "Go forward in a tab of the agent's own.",
+        "inputSchema": {"type": "object", "properties": {"page": {"type": "string"}}, "required": ["page"],
+                        "additionalProperties": False},
+    },
+    {
+        "name": "close_tab",
+        "description": "Close a tab of the agent's own (never the person's).",
+        "inputSchema": {"type": "object", "properties": {"page": {"type": "string"}}, "required": ["page"],
+                        "additionalProperties": False},
+    },
+    {
+        "name": "disconnect",
+        "description": "Let go of Search when done (its own tabs are closed).",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
 ]
 
 
@@ -292,6 +507,12 @@ def call_tool(name, args):
             "key_present": bool(os.environ.get("SEARCH_AI_KEY")),
         }
         return json.dumps(status, ensure_ascii=False), False
+    if name in ("browser_status", "list_tabs", "open_tab", "read_page", "navigate", "back",
+                "forward", "close_tab", "disconnect"):
+        try:
+            return call_browser_tool(name, args)
+        except ValueError as exc:
+            return str(exc), True
     if name not in ("ai_ask", "ai_summarize", "ai_draft"):
         return "Unknown tool: %s" % name, True
     if name == "ai_ask":

@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Ask the running Search about its windows, tabs and profiles.
+
+    search-script [--socket PATH] [--json] windows
+    search-script [--socket PATH] [--json] tabs [--window ID]
+    search-script [--socket PATH] [--json] current-tab [--window ID]
+    search-script [--socket PATH] [--json] space [--window ID]
+    search-script [--socket PATH] [--json] profile [--window ID]
+    search-script [--socket PATH] [--json] profiles
+    search-script [--socket PATH] [--json] current-profile
+    search-script [--socket PATH] [--json] set-current-profile NAME
+
+The Linux counterpart of the AppleScript dictionary (Search.sdef,
+Scripting.swift): read-only except for switching the profile in front.
+Private tabs are never listed; a window whose tab in front is private
+reports no current tab, space or profile ("missing value"). The listener is
+off until Settings › Developer › Scripting API is turned on.
+
+The default socket is $XDG_CONFIG_HOME/search-linux/Script/script.sock
+(~/.config/search-linux/Script/script.sock). Standard library only.
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sys
+
+MISSING = "missing value"
+
+
+def default_socket():
+    root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(root, "search-linux", "Script", "script.sock")
+
+
+def ask(socket_path, request):
+    if not os.path.exists(socket_path):
+        raise SystemExit(
+            "search-script: Search isn't listening for scripting. Is Search running, and is "
+            "Settings › Developer › Scripting API turned on?"
+        )
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.connect(socket_path)
+        sock.sendall((json.dumps(request) + "\n").encode("utf-8"))
+        data = b""
+        while b"\n" not in data:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    except OSError as exc:
+        raise SystemExit("search-script: could not talk to Search: %s" % exc)
+    finally:
+        sock.close()
+    line = data.split(b"\n", 1)[0]
+    try:
+        answer = json.loads(line.decode("utf-8"))
+    except ValueError:
+        raise SystemExit("search-script: Search sent an answer that isn't JSON")
+    if "error" in answer:
+        error = answer["error"]
+        raise SystemExit("search-script: %s" % error.get("message", error.get("code", "error")))
+    return answer
+
+
+def parse_args(argv):
+    opts = {"socket": default_socket(), "json": False, "window": None}
+    rest = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--socket" and i + 1 < len(argv):
+            opts["socket"] = argv[i + 1]
+            i += 2
+        elif arg == "--json":
+            opts["json"] = True
+            i += 1
+        elif arg == "--window" and i + 1 < len(argv):
+            opts["window"] = int(argv[i + 1])
+            i += 2
+        else:
+            rest.append(arg)
+            i += 1
+    return opts, rest
+
+
+def pick_window(answer, windows_key, window_id):
+    windows = answer.get(windows_key, [])
+    if window_id is None:
+        return windows[0] if windows else None
+    for window in windows:
+        if window.get("id") == window_id:
+            return window
+    raise SystemExit("search-script: no window with id %s" % window_id)
+
+
+def print_tabs_lines(tabs, current=None):
+    for index, tab in enumerate(tabs):
+        mark = "*" if current is not None and index == current else " "
+        print("%s%d\t%s\t%s" % (mark, index + 1, tab.get("url", ""), tab.get("name", "")))
+
+
+def main(argv):
+    opts, rest = parse_args(argv)
+    if not rest:
+        print(__doc__.strip())
+        return 2
+    verb = rest[0]
+    argument = rest[1] if len(rest) > 1 else None
+    if verb == "current-tab":
+        windows = ask(opts["socket"], {"n": 1, "do": "windows"}).get("windows", [])
+        window = pick_window({"windows": windows}, "windows", opts["window"])
+        if opts["json"]:
+            print(json.dumps({"current_tab": window.get("current_tab") if window else None,
+                              "tab": (window.get("tabs", [])[window["current_tab"]]
+                                      if window and window.get("current_tab") is not None else None)},
+                             ensure_ascii=False))
+            return 0
+        if window is None or window.get("current_tab") is None:
+            print(MISSING)
+            return 0
+        tab = window.get("tabs", [])[window["current_tab"]]
+        print("%s" % tab.get("url", ""))
+        print("%s" % tab.get("name", ""))
+        return 0
+    request = {"n": 1, "do": verb}
+    if opts["window"] is not None and verb in ("tabs", "space", "profile"):
+        request["window"] = opts["window"]
+    if verb == "set-current-profile":
+        if not argument:
+            raise SystemExit("search-script: set-current-profile needs a profile name or id")
+        request["profile"] = argument
+    answer = ask(opts["socket"], request)
+    if opts["json"]:
+        print(json.dumps(answer, ensure_ascii=False))
+        return 0
+
+    if verb == "windows":
+        for window in answer.get("windows", []):
+            tabs = window.get("tabs", [])
+            current = window.get("current_tab")
+            space = window.get("space")
+            profile = window.get("profile")
+            print("window %s: space %s, profile %s, current tab %s" % (
+                window.get("id"), space if space is not None else MISSING,
+                profile if profile is not None else MISSING,
+                (current + 1) if isinstance(current, int) else MISSING))
+            print_tabs_lines(tabs, current)
+    elif verb == "tabs":
+        tabs = answer.get("tabs", [])
+        if not tabs:
+            print("(no tabs)")
+            return 0
+        print_tabs_lines(tabs)
+    elif verb in ("space", "profile"):
+        windows = ask(opts["socket"], {"n": 2, "do": "windows"}).get("windows", [])
+        window = pick_window({"windows": windows}, "windows", opts["window"])
+        value = window.get(verb) if window is not None else None
+        print(value if value is not None else MISSING)
+    elif verb == "profiles":
+        for profile in answer.get("profiles", []):
+            print("%s\t%s" % (profile.get("id", ""), profile.get("name", "")))
+    elif verb in ("current-profile", "set-current-profile"):
+        profile = answer.get("profile")
+        print(profile.get("name", MISSING) if profile else MISSING)
+    elif verb == "version":
+        print("protocol %s" % answer.get("protocol"))
+    else:
+        print(json.dumps(answer, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

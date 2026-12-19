@@ -500,6 +500,15 @@ row.tab-group > box { padding: 0 8px; }
 .bookmarks-bar { padding: 3px 8px; min-height: 30px; border-bottom: 1px solid transparent; }
 .light .bookmarks-bar { background-color: #ffffff; border-bottom-color: #e8e8e8; }
 .dark .bookmarks-bar { background-color: #1c1c1c; border-bottom-color: #333333; }
+.agent-bar { padding: 4px 10px; border-bottom: 1px solid transparent; }
+.light .agent-bar { background-color: #fff7e6; border-bottom-color: #efdcb4; }
+.dark .agent-bar { background-color: #2b2416; border-bottom-color: #564a2c; }
+.agent-label { font-weight: 600; }
+.light .agent-label { color: #4a3800; }
+.dark .agent-label { color: #f2e0b5; }
+.agent-allow { background-color: #18794e; color: #ffffff; }
+.agent-deny { background-color: transparent; }
+.agent-stop { background-color: #b3261e; color: #ffffff; }
 .bookmarks-bar-item {
   border: none; box-shadow: none; background: transparent;
   min-height: 24px; padding: 2px 8px; border-radius: 6px; font-size: 12px;

@@ -81,6 +81,9 @@ int main(void) {
     EXPECT(s->reader_line_width == 680, "default reader width 680");
     EXPECT(s->reader_theme == READER_THEME_AUTO, "default reader theme auto");
     EXPECT(s->ai_enabled == FALSE, "AI off by default");
+    EXPECT(s->ai_local_engine == FALSE, "local AI engine off by default");
+    EXPECT(s->agent_enabled == FALSE, "coding agents off by default");
+    EXPECT(s->scripting_enabled == FALSE, "scripting API off by default");
     EXPECT(g_strcmp0(s->ai_endpoint, AI_DEFAULT_ENDPOINT) == 0, "default AI endpoint");
     EXPECT(g_strcmp0(s->ai_model, AI_DEFAULT_MODEL) == 0, "default AI model");
     EXPECT(s->check_for_updates == TRUE, "update checks on by default");
@@ -147,6 +150,9 @@ int main(void) {
     s->reader_line_width = 860;
     s->reader_theme = READER_THEME_SEPIA;
     s->ai_enabled = TRUE;
+    s->ai_local_engine = TRUE;
+    s->agent_enabled = TRUE;
+    s->scripting_enabled = TRUE;
     g_free(s->ai_endpoint);
     s->ai_endpoint = g_strdup("https://api.example.com/v1");
     g_free(s->ai_model);
@@ -214,6 +220,9 @@ int main(void) {
     EXPECT(again->reader_line_width == 860, "reader width saved");
     EXPECT(again->reader_theme == READER_THEME_SEPIA, "reader theme saved");
     EXPECT(again->ai_enabled == TRUE, "AI toggle saved");
+    EXPECT(again->ai_local_engine == TRUE, "local AI engine saved");
+    EXPECT(again->agent_enabled == TRUE, "coding agents toggle saved");
+    EXPECT(again->scripting_enabled == TRUE, "scripting API toggle saved");
     EXPECT(g_strcmp0(again->ai_endpoint, "https://api.example.com/v1") == 0, "AI endpoint saved");
     EXPECT(g_strcmp0(again->ai_model, "example-model") == 0, "AI model saved");
     EXPECT(again->check_for_updates == FALSE, "update check setting saved");

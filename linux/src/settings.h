@@ -115,6 +115,13 @@ typedef struct {
     gboolean ai_enabled;
     char *ai_endpoint;          // base URL, e.g. http://127.0.0.1:11434/v1
     char *ai_model;             // model name sent in requests
+    gboolean ai_local_engine;   // run the pinned model on this device (llama.cpp engine)
+    // Coding agents in this browser (AgentControl): opt-in, off by default;
+    // listens on Agent/agent.sock in the config folder, asks in the window.
+    gboolean agent_enabled;
+    // Read-only scripting API (the Linux counterpart of the AppleScript
+    // dictionary): opt-in, off by default; listens on Script/script.sock.
+    gboolean scripting_enabled;
     // Tab memory: inactive tabs unload after the idle time or when more than
     // the limit of tabs are loaded; kept-awake tabs are never unloaded.
     gboolean tab_sleep_enabled;

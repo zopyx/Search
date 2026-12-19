@@ -93,7 +93,9 @@ def main():
         assert by_id[1]["result"]["capabilities"]["tools"] is not None, by_id[1]
         assert by_id[1]["result"]["serverInfo"]["name"] == "search-linux-mcp", by_id[1]
         names = [tool["name"] for tool in by_id[2]["result"]["tools"]]
-        assert names == ["ai_status", "ai_ask", "ai_summarize", "ai_draft"], names
+        expected = ["ai_status", "ai_ask", "ai_summarize", "ai_draft", "browser_status", "list_tabs",
+                    "open_tab", "read_page", "navigate", "back", "forward", "close_tab", "disconnect"]
+        assert names == expected, names
         status = json.loads(by_id[3]["result"]["content"][0]["text"])
         assert status["enabled"] is True and status["model"] == "mock", status
         assert status["local"] is True and status["key_present"] is False, status

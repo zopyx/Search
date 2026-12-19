@@ -357,6 +357,9 @@ static void settings_defaults(Settings *s) {
     s->ai_endpoint = g_strdup(AI_DEFAULT_ENDPOINT);
     g_free(s->ai_model);
     s->ai_model = g_strdup(AI_DEFAULT_MODEL);
+    s->ai_local_engine = FALSE;
+    s->agent_enabled = FALSE;
+    s->scripting_enabled = FALSE;
     s->tab_sleep_enabled = TRUE;
     s->tab_sleep_minutes = 30;
     s->tab_sleep_max_tabs = 12;
@@ -497,6 +500,9 @@ static void settings_apply_file(Settings *s, GKeyFile *file) {
     s->encrypt_at_rest = read_bool(file, "encrypt-at-rest", s->encrypt_at_rest);
     s->translate_enabled = read_bool(file, "translate-enabled", s->translate_enabled);
     s->ai_enabled = read_bool(file, "ai-enabled", s->ai_enabled);
+    s->ai_local_engine = read_bool(file, "ai-local-engine", s->ai_local_engine);
+    s->agent_enabled = read_bool(file, "agent-enabled", s->agent_enabled);
+    s->scripting_enabled = read_bool(file, "scripting-enabled", s->scripting_enabled);
     s->darken_light_pages = read_bool(file, "darken-light-pages", s->darken_light_pages);
     s->standard_menu = read_bool(file, "standard-menu", s->standard_menu);
     s->reduce_motion = read_bool(file, "reduce-motion", s->reduce_motion);
@@ -652,6 +658,9 @@ static void settings_fill_file(const Settings *s, GKeyFile *file) {
     g_key_file_set_string(file, "general", "translate-endpoint",
                           s->translate_endpoint ? s->translate_endpoint : TRANSLATE_DEFAULT_ENDPOINT);
     g_key_file_set_boolean(file, "general", "ai-enabled", s->ai_enabled);
+    g_key_file_set_boolean(file, "general", "ai-local-engine", s->ai_local_engine);
+    g_key_file_set_boolean(file, "general", "agent-enabled", s->agent_enabled);
+    g_key_file_set_boolean(file, "general", "scripting-enabled", s->scripting_enabled);
     g_key_file_set_string(file, "general", "ai-endpoint",
                           s->ai_endpoint ? s->ai_endpoint : AI_DEFAULT_ENDPOINT);
     g_key_file_set_string(file, "general", "ai-model",
