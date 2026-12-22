@@ -16,6 +16,7 @@ final class SettingsIndexTests: XCTestCase {
                            "swipe.history", "tabs.address", "links.show", "float.flicks", "spaces", "pins.list",
                            "newtab.floating", "search.shift", "search.shiftCustom", "tabs.swipeBackCloses",
                            "tabs.memory", "tabs.pullRequestStatus", "fold.loadingLine", "pins.colours", "pins.sameTab",
+                           "passwords.save", "passwords.fill", "passwords.generate",
                            "passwords.apple", "passwords.apple.keep", "passwords.messages", "passwords.apple.save", "window.glass", "layout.cards", "markdown.local",
                            "tabs.closeGroupedTabs", "tabs.copySelectedAddresses", "tabs.groupColourBelow", "find.center",
                            "float.style", YouTubePiPSkip.key, "tabs.keepAwakeRing", "links.peek.mission"]
@@ -327,6 +328,55 @@ final class SettingsIndexTests: XCTestCase {
             XCTAssertTrue(SettingsIndex.applies(row, prefs))
             prefs.sidebar = false
             XCTAssertFalse(SettingsIndex.applies(row, prefs))
+        }
+    }
+
+    func testInWindowFullScreenIsFindableAndOffByDefault() {
+        let key = InWindowFullScreen.key
+        let saved = Store.settings.object(forKey: key)
+        defer {
+            Store.settings.set(saved, forKey: key)
+            InWindowFullScreen.updatePages()
+        }
+        Store.settings.removeObject(forKey: key)
+        let prefs = Preferences()
+        XCTAssertFalse(prefs.fullScreenInWindow)
+        let row = SettingsIndex.find("in-window fullscreen").first { $0.id == key }
+        XCTAssertEqual(row?.within, "fullscreen.extras")
+        XCTAssertEqual(row?.advanced, true)
+        XCTAssertTrue(SettingsIndex.apply(key, true, to: prefs))
+        XCTAssertTrue(Preferences().fullScreenInWindow)
+        XCTAssertTrue(SettingsIndex.apply(key, false, to: prefs))
+        XCTAssertFalse(Preferences().fullScreenInWindow)
+    }
+
+    func testKeepBrowsingOnSeparateDesktopHidesWithInWindowFullScreen() {
+        let prefs = Preferences()
+        let row = SettingsIndex.item("fullscreen.keepsWindow")
+        XCTAssertNotNil(row)
+        prefs.fullScreenInWindow = false
+        if InWindowFullScreen.available {
+            XCTAssertTrue(SettingsIndex.applies(row!, prefs))
+            prefs.fullScreenInWindow = true
+            XCTAssertFalse(SettingsIndex.applies(row!, prefs))
+        }
+    }
+
+    func testStrongPasswordSuggestionsRequireAppleSavingAndFilling() throws {
+        let item = try XCTUnwrap(SettingsIndex.item("passwords.generate"))
+        fresh {
+            let prefs = Preferences()
+            XCTAssertFalse(prefs.generatesPasswords)
+            prefs.applePasswords = true
+            prefs.fillsPasswords = true
+            prefs.savesPasswords = true
+            XCTAssertFalse(SettingsIndex.applies(item, prefs))
+            prefs.savesToApplePasswords = true
+            if #available(macOS 15.4, *) { XCTAssertTrue(SettingsIndex.applies(item, prefs)) }
+            prefs.generatesPasswords = true
+            XCTAssertTrue(Preferences().generatesPasswords)
+            prefs.fillsPasswords = false
+            XCTAssertFalse(SettingsIndex.applies(item, prefs))
         }
     }
 

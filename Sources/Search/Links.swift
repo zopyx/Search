@@ -631,7 +631,7 @@ final class Links: NSObject, NSApplicationDelegate {
             guard let tab = browser.tabs.first(where: { tab in
                 // File URLs delivered by Finder and WebKit can escape the same path differently.
                 if markdown { return tab.showsMarkdown && tab.address?.standardizedFileURL.path == url.standardizedFileURL.path }
-                return !tab.showsMarkdown && Browser.samePage(url, tab.address)
+                return !tab.showsMarkdown && !browser.hides(tab) && Browser.samePage(url, tab.address)
             }) else { continue }
             // Windows a small window's launch kept off screen come back
             // first, all of them, as Open in Search brings them.
@@ -720,6 +720,19 @@ final class Links: NSObject, NSApplicationDelegate {
         // A test run opens no other app (Tests/webmail.py).
         if Store.testing { MainActor.assumeIsolated { Mail.seen.append("feedback: system") }; return }
         NSWorkspace.shared.open(url)
+    }
+
+    /// Search's own site, for Help › Search Website and the About window:
+    /// with more people searching for "Search", a web search no longer
+    /// brings it up first.
+    static let website = URL(string: "https://searchbrowser.app")!
+
+    /// The site in a tab of the window in front, as a link from another app.
+    @MainActor
+    static func openWebsite() {
+        AboutWindow.close()
+        land(website)
+        if !Store.testing { comeForward() }
     }
 
     // MARK: - being the browser

@@ -538,12 +538,25 @@ final class Preferences: ObservableObject {
     @Published var extensionsAtAddress: Bool {
         didSet { store.set(extensionsAtAddress, forKey: "extensions.atAddress") }
     }
+    /// The extensions' puzzle at the far end of the column's top row, beside back, forward and reload,
+    /// leaving the foot to the spaces. Off unless chosen.
+    @Published var extensionsAtTop: Bool {
+        didSet { store.set(extensionsAtTop, forKey: "extensions.atTop") }
+    }
     /// A door right of the window's buttons that folds the column away, as
     /// ⌘S does (see FoldDoor). Only with titles in the column; off unless
     /// asked for.
     @Published var foldButton: Bool {
         didSet { store.set(foldButton, forKey: "sidebar.foldButton") }
     }
+    /// Arc's look in the column with titles: airier pinned squares, the tab
+    /// you're on as a raised card, pin folders with guides down their
+    /// nesting, softer ink on the other rows (#2578). Off unless turned on.
+    @Published var arcSidebar: Bool {
+        didSet { store.set(arcSidebar, forKey: Preferences.arcSidebarKey) }
+    }
+    nonisolated static let arcSidebarKey = "sidebar.arc"
+    var usesArcSidebar: Bool { sidebar && arcSidebar && !iconColumn && !iconsOpened }
     /// The column as icons only: each tab its site's mark, no titles, a
     /// fixed narrow width, and nothing that grows under the pointer (idea
     /// 413). Off unless asked for; Settings › Appearance › Tabs, Icons only.
@@ -573,6 +586,12 @@ final class Preferences: ObservableObject {
     /// Easier to hit with poor eyesight (#1972). Off unless asked for.
     @Published var iconCrossInMiddle: Bool {
         didSet { store.set(iconCrossInMiddle, forKey: "sidebar.icons.crossMiddle") }
+    }
+    /// Icons only: every tab's tile but a pin's shows the × in its corner
+    /// after the dwell, not only the tab you're on, so a tab behind closes
+    /// without being picked first (#2364). Off unless asked for.
+    @Published var iconCrossOnEvery: Bool {
+        didSet { store.set(iconCrossOnEvery, forKey: "sidebar.icons.crossEvery") }
     }
     /// ⌘S makes the column icons only, and gives it its titles back, rather
     /// than folding it away: the tabs stay in sight (idea 620). Off unless
@@ -746,10 +765,29 @@ final class Preferences: ObservableObject {
     @Published var siteOnlyAddress: Bool {
         didSet { store.set(siteOnlyAddress, forKey: "address.siteOnly") }
     }
+    /// The address bar above the page in the page's own colour with the
+    /// whole address shown too, not only with Show only the site. Off unless chosen.
+    @Published var pageColourAddress: Bool {
+        didSet { store.set(pageColourAddress, forKey: "address.pageColour") }
+    }
+    /// The row above the page takes the colour along the page's top.
+    var tintsAddress: Bool { siteOnlyAddress || pageColourAddress }
     /// With the address above the page, each page of a split has a row of
     /// its own, as in Arc, rather than one row for all. Off unless chosen.
     @Published var paneToolbars: Bool {
         didSet { store.set(paneToolbars, forKey: "address.paneToolbars") }
+    }
+    /// With the address above the page, the row above it stops at the Side
+    /// Panel, which rises beside it to the window's top, rather than running
+    /// on over the panel as well. Off unless chosen.
+    @Published var panelToolbarBeside: Bool {
+        didSet { store.set(panelToolbarBeside, forKey: "address.panelBeside") }
+    }
+    /// With the row stopping at the Side Panel, the panel has a toolbar of
+    /// its own at the same height: back, forward and reload for its page,
+    /// and its address (SidePanelToolbar). Off unless chosen.
+    @Published var panelToolbar: Bool {
+        didSet { store.set(panelToolbar, forKey: "address.panelToolbar") }
     }
     /// Where Open Address brings up its field while the bar is on screen.
     @Published var floatingAddressOnCommand: Bool {
@@ -789,6 +827,13 @@ final class Preferences: ObservableObject {
         if toolbar { addressLine = false } else { addressPlace = .page; addressLine = true }
     }
     var extensionsAtAddressShown: Bool { extensionsAtAddress && sidebar && !iconColumn && addressLine && !toolbar }
+    /// Where it can apply: address in the column (not above the page), titles in the column, Buttons at
+    /// the top off (it takes the puzzle up already), the puzzle not hidden, and macOS 15.4 for extensions.
+    var extensionsAtTopOffered: Bool {
+        guard #available(macOS 15.4, *) else { return false }
+        return addressLine && sidebar && !toolbar && !iconColumn && !iconsOpened && !doorsUp && !hidesExtensionsDoor
+    }
+    var extensionsAtTopShown: Bool { extensionsAtTop && extensionsAtTopOffered }
     /// The ground the card and the column sit on as glass: what is behind
     /// the window shows through, blurred (see Glass.swift). Off unless
     /// turned on.
@@ -928,7 +973,7 @@ final class Preferences: ObservableObject {
     var rowHelmDoors: Int { toolbar ? 0 : helmDoors }
     /// The puzzle at the column's foot: not hidden, and not gone up to the
     /// row above the page with the pinned extensions.
-    var footPuzzle: Bool { !hidesExtensionsDoor && !toolbar }
+    var footPuzzle: Bool { !hidesExtensionsDoor && !toolbar && !extensionsAtTopShown }
     /// The buttons at the column's foot (and the strip's end), each hidden on
     /// its own: the extensions' puzzle, bookmarks and the profile (idea 426).
     /// Shown unless hidden. A pinned extension keeps its button.
@@ -957,6 +1002,16 @@ final class Preferences: ObservableObject {
     /// asks on a card, and only what you allow ever reaches the Mac.
     @Published var siteNotifications: Bool {
         didSet { store.set(siteNotifications, forKey: "notifications.ask") }
+    }
+    /// Settings › Privacy › Let sites ask to read a MIDI keyboard (#2704).
+    /// Off unless turned on: off, pages see no Web MIDI at all, and private
+    /// tabs never do.
+    @Published var webMIDI: Bool {
+        didSet {
+            store.set(webMIDI, forKey: WebMIDI.key)
+            // Turned off: every page let in loses it at once.
+            if !webMIDI { WebMIDI.endAll() }
+        }
     }
     @Published var lazyTabs: Bool {
         didSet { store.set(lazyTabs, forKey: "tabs.lazy") }
@@ -1217,6 +1272,12 @@ final class Preferences: ObservableObject {
     @Published var tabClickRenames: Bool {
         didSet { store.set(tabClickRenames, forKey: "tabs.clickRenames") }
     }
+    /// A tab dragged out to a window of its own, or Move to New Window,
+    /// opens a window that leaves its pins out, as in Arc (see
+    /// Pinless.swift). Off unless turned on.
+    @Published var tabsOutPinless: Bool {
+        didSet { store.set(tabsOutPinless, forKey: "tabs.outPinless") }
+    }
     /// A double-click on the empty space beside or below the tabs does what
     /// a title bar's does (System Settings › Desktop & Dock: zoom, minimise
     /// or nothing) instead of opening a new tab (idea 1447). Off unless
@@ -1345,6 +1406,10 @@ final class Preferences: ObservableObject {
     /// Offer to keep a password the first time a site sees it.
     @Published var savesPasswords: Bool {
         didSet { store.set(savesPasswords, forKey: "passwords.save") }
+    }
+    /// Offer a strong password on sign-up and password change forms.
+    @Published var generatesPasswords: Bool {
+        didSet { store.set(generatesPasswords, forKey: "passwords.generate") }
     }
     /// Put a kept name and password into a sign-in as soon as one appears.
     @Published var fillsPasswords: Bool {
@@ -1933,6 +1998,10 @@ final class Preferences: ObservableObject {
     /// adds a command, so there is no switch. Still a property, for the
     /// code that asks and the tests that turn it off; never written.
     @Published var sitesInPanel = true
+    /// Your own websites in View › Side Panel (PanelSites.Own, #2681).
+    @Published var panelOwnSites: [PanelSites.Own] {
+        didSet { store.set(panelOwnSites.map(\.plist), forKey: PanelSites.ownKey) }
+    }
     /// The website last put in the side panel, for View › Side Panel.
     @Published var panelSite: String {
         didSet { store.set(panelSite, forKey: "panel.site") }
@@ -1960,7 +2029,17 @@ final class Preferences: ObservableObject {
     /// Browser.fillsHere). Off unless asked for: the window steps aside
     /// behind the video, as in Safari.
     @Published var keepsWindow: Bool {
-        didSet { store.set(keepsWindow, forKey: "fullscreen.keepsWindow") }
+        didSet {
+            store.set(keepsWindow, forKey: "fullscreen.keepsWindow")
+            if keepsWindow, fullScreenInWindow { fullScreenInWindow = false }
+        }
+    }
+    @Published var fullScreenInWindow: Bool {
+        didSet {
+            store.set(fullScreenInWindow, forKey: InWindowFullScreen.key)
+            if fullScreenInWindow, keepsWindow { keepsWindow = false }
+            InWindowFullScreen.updatePages()
+        }
     }
     /// A newer build is fetched, checked and put in place on its own, as it
     /// always was. Off, Search still looks every hour and says so, and waits
@@ -2346,10 +2425,13 @@ final class Preferences: ObservableObject {
         columnStill = store.bool(forKey: "sidebar.still")
         wheelZoom = store.bool(forKey: "wheel.zoom")
         extensionsAtAddress = store.bool(forKey: "extensions.atAddress")
+        extensionsAtTop = store.bool(forKey: "extensions.atTop")
         foldButton = store.bool(forKey: "sidebar.foldButton")
+        arcSidebar = store.bool(forKey: Preferences.arcSidebarKey)
         sideIcons = store.bool(forKey: "sidebar.icons")
         foldsToIcons = store.bool(forKey: "sidebar.foldIcons")
         iconCrossInMiddle = store.bool(forKey: "sidebar.icons.crossMiddle")
+        iconCrossOnEvery = store.bool(forKey: "sidebar.icons.crossEvery")
         openedIconPills = store.bool(forKey: "sidebar.icons.pills")
         iconsTurnedByFold = store.bool(forKey: "sidebar.foldTurned")
         foldStaysPut = store.bool(forKey: "sidebar.foldStays")
@@ -2371,7 +2453,10 @@ final class Preferences: ObservableObject {
         squareFolded = store.bool(forKey: "window.squareFolded")
         addressLine = store.bool(forKey: "address.shown")
         siteOnlyAddress = store.bool(forKey: "address.siteOnly")
+        pageColourAddress = store.bool(forKey: "address.pageColour")
         paneToolbars = store.bool(forKey: "address.paneToolbars")
+        panelToolbarBeside = store.bool(forKey: "address.panelBeside")
+        panelToolbar = store.bool(forKey: "address.panelToolbar")
         floatingAddressOnCommand = store.bool(forKey: "address.floatingOnCommand")
         floatingAddressOnClick = store.bool(forKey: "address.floatingOnClick")
         let fades = store.bool(forKey: "scrollbars.fade")
@@ -2451,6 +2536,7 @@ final class Preferences: ObservableObject {
         findCenters = store.bool(forKey: Preferences.findCenterKey)
         engineSuggests = store.bool(forKey: "search.suggest")
         siteNotifications = store.object(forKey: "notifications.ask") as? Bool ?? true
+        webMIDI = store.bool(forKey: WebMIDI.key)
         showsTabShortcuts = store.bool(forKey: "tabs.shortcuts")
         copiesSelectedTabAddresses = store.bool(forKey: "tabs.copySelectedAddresses")
         showsPullRequestStatus = store.bool(forKey: "tabs.pullRequestStatus")
@@ -2471,6 +2557,7 @@ final class Preferences: ObservableObject {
         tabClickKeepsName = store.bool(forKey: "tabs.clickKeepsName")
         tidiesTitles = store.bool(forKey: "tabs.tidy")
         tabClickRenames = store.bool(forKey: "tabs.clickRenames")
+        tabsOutPinless = store.bool(forKey: "tabs.outPinless")
         tabRowDoubleClickLikeTitleBar = store.bool(forKey: "tabs.doubleClickTitleBar")
         clearKeepsFront = store.bool(forKey: "tabs.clearKeepsFront")
         shielded = store.object(forKey: "shield") as? Bool ?? true
@@ -2528,6 +2615,7 @@ final class Preferences: ObservableObject {
         remembersDownloadFolder = store.bool(forKey: "downloads.rememberFolder")
         warnsDownloadingTwice = store.object(forKey: "downloads.twice") as? Bool ?? true
         savesPasswords = store.object(forKey: "passwords.save") as? Bool ?? true
+        generatesPasswords = store.bool(forKey: "passwords.generate")
         fillsPasswords = store.object(forKey: "passwords.fill") as? Bool ?? true
         offersMessageCodes = store.object(forKey: "passwords.messages") as? Bool ?? false
         asksBeforeFilling = store.bool(forKey: "passwords.fill.prove")
@@ -2603,6 +2691,7 @@ final class Preferences: ObservableObject {
         floatYouTubeSkipAd = store.bool(forKey: YouTubePiPSkip.key)
         escapeTwice = store.bool(forKey: "fullscreen.escapeTwice")
         keepsWindow = store.bool(forKey: "fullscreen.keepsWindow")
+        fullScreenInWindow = store.bool(forKey: InWindowFullScreen.key)
         waitsForPlay = store.bool(forKey: Preferences.waitsKey)
         playsSound = store.bool(forKey: Preferences.soundKey)
         translateTarget = store.string(forKey: "translate.target") ?? ""
@@ -2644,6 +2733,7 @@ final class Preferences: ObservableObject {
         spreadDoor = store.bool(forKey: Preferences.spreadDoorKey)
         spreadPages = store.bool(forKey: Preferences.spreadPagesKey)
         spaceRoutes = (store.array(forKey: SpaceRoutes.rulesKey) ?? []).compactMap(SpaceRoute.init(plist:))
+        panelOwnSites = (store.array(forKey: PanelSites.ownKey) ?? []).compactMap(PanelSites.Own.init(plist:))
         spaceForOtherLinks = store.string(forKey: SpaceRoutes.otherKey).flatMap(UUID.init)
         asksSpaceForLinks = store.bool(forKey: "links.ask")
         linkChoices = (store.array(forKey: "links.ask.last") ?? []).compactMap(LinkChooser.Choice.init(plist:))
@@ -2802,13 +2892,16 @@ final class Preferences: ObservableObject {
         take(\.columnStill, store.bool(forKey: "sidebar.still"))
         take(\.wheelZoom, store.bool(forKey: "wheel.zoom"))
         take(\.extensionsAtAddress, store.bool(forKey: "extensions.atAddress"))
+        take(\.extensionsAtTop, store.bool(forKey: "extensions.atTop"))
         take(\.foldButton, store.bool(forKey: "sidebar.foldButton"))
+        take(\.arcSidebar, store.bool(forKey: Preferences.arcSidebarKey))
         // Read before sideIcons is taken: a layout taken as chosen clears it.
         let foldTurned = store.bool(forKey: "sidebar.foldTurned")
         take(\.sideIcons, store.bool(forKey: "sidebar.icons"))
         take(\.iconsTurnedByFold, foldTurned)
         take(\.foldsToIcons, store.bool(forKey: "sidebar.foldIcons"))
         take(\.iconCrossInMiddle, store.bool(forKey: "sidebar.icons.crossMiddle"))
+        take(\.iconCrossOnEvery, store.bool(forKey: "sidebar.icons.crossEvery"))
         take(\.openedIconPills, store.bool(forKey: "sidebar.icons.pills"))
         take(\.foldStaysPut, store.bool(forKey: "sidebar.foldStays"))
         take(\.narrowsToIcons, store.object(forKey: "sidebar.narrowIcons") as? Bool ?? true)
@@ -2828,7 +2921,10 @@ final class Preferences: ObservableObject {
         take(\.squareFolded, store.bool(forKey: "window.squareFolded"))
         take(\.addressLine, store.bool(forKey: "address.shown"))
         take(\.siteOnlyAddress, store.bool(forKey: "address.siteOnly"))
+        take(\.pageColourAddress, store.bool(forKey: "address.pageColour"))
         take(\.paneToolbars, store.bool(forKey: "address.paneToolbars"))
+        take(\.panelToolbarBeside, store.bool(forKey: "address.panelBeside"))
+        take(\.panelToolbar, store.bool(forKey: "address.panelToolbar"))
         take(\.floatingAddressOnCommand, store.bool(forKey: "address.floatingOnCommand"))
         take(\.floatingAddressOnClick, store.bool(forKey: "address.floatingOnClick"))
         take(\.scrollbarsFade, store.bool(forKey: "scrollbars.fade"))
@@ -2848,6 +2944,7 @@ final class Preferences: ObservableObject {
         take(\.tabClickAddressOnly, Retired.off("tabs.clickAddressOnly", store))
         take(\.tabClickKeepsName, store.bool(forKey: "tabs.clickKeepsName"))
         take(\.tabClickRenames, store.bool(forKey: "tabs.clickRenames"))
+        take(\.tabsOutPinless, store.bool(forKey: "tabs.outPinless"))
         take(\.tabRowDoubleClickLikeTitleBar, store.bool(forKey: "tabs.doubleClickTitleBar"))
         take(\.clearKeepsFront, store.bool(forKey: "tabs.clearKeepsFront"))
         take(\.instantMotion, store.bool(forKey: Motion.instantKey))

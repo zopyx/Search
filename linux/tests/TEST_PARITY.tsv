@@ -5,7 +5,7 @@ Tests/SearchTests/AccountListKeysTests.swift	swift	14		pending	sign-in account f
 Tests/SearchTests/AccountListRoomTests.swift	swift	7		macos-only	Apple Passwords account list under sign-in box (AppKit/SwiftUI layout); Apple Passwords not on Linux
 Tests/SearchTests/ActiveMarkDarkTests.swift	swift	2		pending	Top-tab active-mark grey in dark windows; Linux top strip has no matching colour/rendering test
 Tests/SearchTests/AdWallsTests.swift	swift	5		pending	AdWalls site stand-in ad-blocker script is not in the Linux port
-Tests/SearchTests/AddressCommandTests.swift	swift	9	linux/tests/test_omnibox.c, linux/tests/ui_omnibox_xvfb.sh	ported	Fuzzy/typo/abbreviation, IDN, email typo, clean link, omnibox commands and completion covered
+Tests/SearchTests/AddressCommandTests.swift	swift	11	linux/tests/test_omnibox.c, linux/tests/ui_omnibox_xvfb.sh	ported	Fuzzy/typo/abbreviation, IDN, email typo, clean link, omnibox commands and completion covered
 Tests/SearchTests/AddressDeleteLineTests.swift	swift	3		pending	address-field editing shortcut; no matching Linux test
 Tests/SearchTests/AddressDragOutTests.swift	swift	3		macos-only	AppKit/SwiftUI drag-out to Finder (.webloc); macOS drag-and-drop only
 Tests/SearchTests/AddressLineLaunchTests.swift	swift	9		pending	address field launch/focus behavior exists; no matching Linux test
@@ -19,10 +19,10 @@ Tests/SearchTests/AllURLsRemovalTests.swift	swift	1		pending	extensions shim exi
 Tests/SearchTests/AppSitesTests.swift	swift	9		pending	always-allow site-to-open-app setting missing in Linux port
 Tests/SearchTests/ApplePasswordsOfferTests.swift	swift	11		macos-only	Apple Passwords integration helper and offer flow (macOS-only service)
 Tests/SearchTests/ApplePasswordsRowTests.swift	swift	5		macos-only	Apple Passwords helper (macOS service)
-Tests/SearchTests/ApplePasswordsTests.swift	swift	81		macos-only	Apple Passwords helper protocol/Keychain integration; macOS-only service
+Tests/SearchTests/ApplePasswordsTests.swift	swift	90		macos-only	Apple Passwords helper protocol/Keychain integration; macOS-only service
 Tests/SearchTests/ApplePasswordsVectors.swift	swift	0		macos-only	Apple Passwords/iCloud Passwords client vectors; not on Linux
 Tests/SearchTests/ArcIconTests.swift	swift	3		pending	Arc space icon mapping not implemented in Linux spaces import
-Tests/SearchTests/ArcToolbarTests.swift	swift	4		pending	Show Toolbar / per-pane toolbar not implemented in Linux port
+Tests/SearchTests/ArcToolbarTests.swift	swift	7		pending	Show Toolbar / per-pane toolbar not implemented in Linux port
 Tests/SearchTests/ArchiveTests.swift	swift	9		pending	recently-closed list exists; month/cap/search closed-tab archive not ported
 Tests/SearchTests/AtRestTests.swift	swift	17		pending	address-at-rest display (registrable domain/punycode lookalike) not in Linux port
 Tests/SearchTests/AutoplayChoiceTests.swift	swift	3		pending	Autoplay choices setting not present in Linux port
@@ -30,7 +30,7 @@ Tests/SearchTests/BackupsWipeStrayTests.swift	swift	1		pending	crash leftover .w
 Tests/SearchTests/BarFolderIconsTests.swift	swift	2		macos-only	AppKit NSMenu macOS 27 image-visibility workaround
 Tests/SearchTests/BenchAuthorizationTests.swift	swift	2		pending	Mac hidden-probe bench token authorization; Linux port has no bench harness
 Tests/SearchTests/BenchOpenStoreTests.swift	swift	1		pending	macOS bench probe harness not present in Linux port
-Tests/SearchTests/BlankAheadTests.swift	swift	4		pending	Space-swipe blank-tab preview not ported
+Tests/SearchTests/BlankAheadTests.swift	swift	7		pending	Space-swipe blank-tab preview not ported
 Tests/SearchTests/BlockedPopupsTests.swift	swift	11		pending	basic popup blocker + click/key-gesture popups covered by ui_popups_xvfb.sh; per-site allow list/private rules missing
 Tests/SearchTests/BookmarkAllTabsTests.swift	swift	2		pending	Bookmark All Tabs action not present in Linux port
 Tests/SearchTests/BookmarkExtensionsDoorTests.swift	swift	3		pending	sidebar buttons exist; right-click/double-click door behaviour untested in Linux
@@ -76,7 +76,7 @@ Tests/SearchTests/DNSRetryTests.swift	swift	14		pending	DNS retry basic run cove
 Tests/SearchTests/DataLossTests.swift	swift	13		pending	file backup/recovery before replace missing in Linux port
 Tests/SearchTests/DataPagesTests.swift	swift	12		pending	JSON/XML/feed tree viewer missing in Linux docview
 Tests/SearchTests/DefaultsOnTests.swift	swift	7		pending	Linux defaults covered by test_settings.c; retired Mac switches/wheel-glide physics test missing
-Tests/SearchTests/DevModeTests.swift	swift	6	linux/tests/test_devmode.c,linux/tests/test_privacy.c	ported	test_devmode.c covers local hosts, per-site choices/defaults, persistence; test_privacy.c private-tab rules
+Tests/SearchTests/DevModeTests.swift	swift	7	linux/tests/test_devmode.c,linux/tests/test_privacy.c	ported	test_devmode.c covers local hosts, per-site choices/defaults, persistence; test_privacy.c private-tab rules
 Tests/SearchTests/DevToolsStageFocusTests.swift	swift	1		pending	DevTools stage focus behavior not replicated/tested on Linux
 Tests/SearchTests/DockMenuTests.swift	swift	1		macos-only	NSApplication Dock menu (macOS Dock integration)
 Tests/SearchTests/DownloadDragOutTests.swift	swift	5		macos-only	AppKit NSURL pasteboard drag-out from the Downloads row to a page; no Linux drag-out counterpart
@@ -92,12 +92,12 @@ Tests/SearchTests/DropTextTests.swift	swift	3		pending	text dropped on tabs sear
 Tests/SearchTests/DuplicateTabHistoryTests.swift	swift	3		pending	Linux duplicate tab reopens the URL in a new tab without copying back/forward history
 Tests/SearchTests/DuskApartTests.swift	swift	1		pending	darken-light-pages exists in Linux, but peek-page handling differs and is untested
 Tests/SearchTests/DuskGoogleEditorsTests.swift	swift	2		pending	Google Docs/Sheets darken exemption not implemented
-Tests/SearchTests/DuskSwitchTests.swift	swift	1		pending	darken-light-pages setting exists; hidden-in-light visibility rule untested
+Tests/SearchTests/DuskSwitchTests.swift	swift	2		pending	darken-light-pages setting exists; hidden-in-light visibility rule untested
 Tests/SearchTests/EmailTypoTests.swift	swift	4	linux/tests/test_omnibox.c, linux/tests/ui_omnibox_xvfb.sh	ported	email-typo completion and UI flow covered
 Tests/SearchTests/EmptyHalfOpenTabsTests.swift	swift	4		pending	empty split pane open-tab completion untested on Linux
 Tests/SearchTests/EngineSuggestTests.swift	swift	15	linux/tests/test_suggest.c	ported	Linux test_suggest.c covers engine endpoints/HTTPS, privacy filter, OpenSearch parse/limit, merge and debounce/cancel
 Tests/SearchTests/EscapeBlankBackTests.swift	swift	2		pending	Escape-on-blank-tab back-target behavior not ported/tested
-Tests/SearchTests/ExtensionClipboardTests.swift	swift	7		pending	extension clipboard fallback untested/not ported on Linux
+Tests/SearchTests/ExtensionClipboardTests.swift	swift	11		pending	extension clipboard fallback untested/not ported on Linux
 Tests/SearchTests/ExtensionDownloadNameTests.swift	swift	3		pending	downloads.download API filename handling not in Linux extension loader
 Tests/SearchTests/ExtensionDownloadPageTests.swift	swift	1		pending	chrome.downloads API not in Linux extension shim; private-tab download routing untested
 Tests/SearchTests/ExtensionErrorsTests.swift	swift	2		pending	extension runtime.lastError/WebKit error bridging not in Linux extension shim
@@ -121,7 +121,7 @@ Tests/SearchTests/ExtensionPopupMultiwindowTests.swift	swift	2		pending	multiwin
 Tests/SearchTests/ExtensionPopupSizingTests.swift	swift	5		pending	action popup covered by ui_extensions_xvfb.sh; popup sizing bounds not covered
 Tests/SearchTests/ExtensionPopupWindowTests.swift	swift	3		pending	Partial: ui_extensions_xvfb.sh opens an action popup; chrome.windows.create popup model/session persistence not in Linux
 Tests/SearchTests/ExtensionPortTests.swift	swift	1		pending	runtime ports/message routing not implemented in Linux extension shim
-Tests/SearchTests/ExtensionProxyTests.swift	swift	29		pending	chrome.proxy.settings/proxy relay not ported
+Tests/SearchTests/ExtensionProxyTests.swift	swift	44		pending	chrome.proxy.settings/proxy relay not ported
 Tests/SearchTests/ExtensionRuleRedirectTests.swift	swift	13		pending	declarativeNetRequest redirect/ruleset translation missing in Linux port
 Tests/SearchTests/ExtensionSandboxTests.swift	swift	5		pending	Extension sandbox page serving/CSP not implemented in Linux shim
 Tests/SearchTests/ExtensionScriptingTests.swift	swift	1		pending	extension scripting/forwarding API not ported
@@ -147,7 +147,7 @@ Tests/SearchTests/FilterRulesWebKitMatchTests.swift	swift	3		pending	WebKit cont
 Tests/SearchTests/FindReturnTests.swift	swift	0		pending	find next/prev wrap covered in test_reading.c; Shift+Return in Find not covered
 Tests/SearchTests/FindStageTests.swift	swift	4		pending	Partial: FindState label/wrap covered by test_reading.c; find-bar focus and split-pane stage behaviour untested
 Tests/SearchTests/FloatDisplaysTests.swift	swift	3		pending	PiP float window exists; multi-display edge clamping untested
-Tests/SearchTests/FloatResizeTests.swift	swift	8		pending	Linux PiP float window exists (ui_pip_xvfb.sh); resize handles, aspect ratio and screen-edge snapping not implemented/tested
+Tests/SearchTests/FloatResizeTests.swift	swift	9		pending	Linux PiP float window exists (ui_pip_xvfb.sh); resize handles, aspect ratio and screen-edge snapping not implemented/tested
 Tests/SearchTests/FloatUnseenTests.swift	swift	7		pending	PiP commands/media covered by test_pip.c/test_pip_js.js/ui_pip_xvfb.sh; unseen/muted auto-float isolation rules not ported/tested
 Tests/SearchTests/FloatingAddressCommandTests.swift	swift	2		pending	floating address option missing in Linux port
 Tests/SearchTests/FloatingSidebarShortcutTests.swift	swift	2		pending	Floating hidden sidebar gesture not in Linux sidebar implementation
@@ -172,7 +172,7 @@ Tests/SearchTests/FullScreenTitleTests.swift	swift	3		macos-only	macOS window se
 Tests/SearchTests/FullScreenTransitionTests.swift	swift	4		macos-only	NSWindow full-screen delegate forwarding
 Tests/SearchTests/GeckoTabsTests.swift	swift	5		pending	Firefox/Zen open-tab and tab-group import is not ported to Linux
 Tests/SearchTests/GlassColumnEdgeTests.swift	swift	5		pending	glass sidebar hairline edge styling not implemented/tested in Linux
-Tests/SearchTests/GlassPanesTests.swift	swift	1		macos-only	AppKit NSVisualEffectView behind-window glass blur; Linux glass is CSS alpha plus in-app CSS backdrop-filter blur on GTK 4.22+, no API to blur the desktop behind the window
+Tests/SearchTests/GlassPanesTests.swift	swift	2		macos-only	AppKit NSVisualEffectView behind-window glass blur; Linux glass is CSS alpha plus in-app CSS backdrop-filter blur on GTK 4.22+, no API to blur the desktop behind the window
 Tests/SearchTests/GroundedMenuTests.swift	swift	7		pending	Per-site PiP grounding / Meet PiP auto-open feature missing in Linux port
 Tests/SearchTests/GroupCommandLinksTests.swift	swift	5		pending	command-click group link behavior untested on Linux
 Tests/SearchTests/GroupCrossClosesTests.swift	swift	1		pending	tab groups covered by test_session.c/ui_tabs_xvfb.sh; group cross/middle-click close not covered
@@ -199,7 +199,7 @@ Tests/SearchTests/HungPageReloadTests.swift	swift	3	linux/tests/ui_hung_page_xvf
 Tests/SearchTests/ICloudSyncTests.swift	swift	94		macos-only	iCloud sync has no Linux counterpart
 Tests/SearchTests/IPhoneAskTests.swift	swift	4		pending	iPhone beta opt-in prompt flow is not in Linux port (no e-mail opt-in)
 Tests/SearchTests/IconBackdropTests.swift	swift	6		pending	pinned icon contrast plate missing in Linux port
-Tests/SearchTests/IconColumnTests.swift	swift	9		pending	Icons-only strip fold and corner close covered by ui_sidebar_xvfb.sh/ui_icons_only_close_xvfb.sh; drag/split gestures untested
+Tests/SearchTests/IconColumnTests.swift	swift	10		pending	Icons-only strip fold and corner close covered by ui_sidebar_xvfb.sh/ui_icons_only_close_xvfb.sh; drag/split gestures untested
 Tests/SearchTests/ImageBackdropTests.swift	swift	2		pending	standalone picture neutral-grey backdrop not tested in Linux
 Tests/SearchTests/ImportFileTests.swift	swift	13		pending	test_migration.c/ui_import_export cover core formats incl. Safari binary plist, Safari History.db/export JSON/CSV history and extension folders; encrypted Chromium, folder scan/progress/merge, Arc, Safari ZIP missing
 Tests/SearchTests/ImportSidebarsTests.swift	swift	5		pending	Arc/Dia/Yab sidebar import not ported (Linux importer handles Netscape/JSON/XML)
@@ -211,7 +211,7 @@ Tests/SearchTests/KeepAwakeTests.swift	swift	5		pending	keep-awake covered by te
 Tests/SearchTests/KeptPictureTests.swift	swift	4		pending	Sleeping-tab kept picture file (KeptPicture) feature missing in Linux port
 Tests/SearchTests/KeyLayoutTests.swift	swift	5		macos-only	macOS keyboard layout lookup/AppKit key codes (Dvorak/Azerty/Cyrillic)
 Tests/SearchTests/KeywordAddressTests.swift	swift	3	linux/tests/test_omnibox.c	ported	keyword template scheme normalization and validation covered by test_keywords
-Tests/SearchTests/LastTabNewTabTests.swift	swift	5		pending	leave-a-new-tab-when-last-tab-closes setting not in Linux port; includes the floating-new-tab placeholder test (upstream #2642, issue #31)
+Tests/SearchTests/LastTabNewTabTests.swift	swift	8		pending	leave-a-new-tab-when-last-tab-closes setting not in Linux port; includes the floating-new-tab placeholder test (upstream #2642, issue #31)
 Tests/SearchTests/LaunchFocusTests.swift	swift	2		pending	page/address focus-on-open rules untested in Linux
 Tests/SearchTests/LauncherTests.swift	swift	11		macos-only	Carbon.HIToolbox global-hotkey launcher; no Linux counterpart
 Tests/SearchTests/LightsTests.swift	swift	5		macos-only	Traffic-light button placement uses AppKit NSWindow buttons
@@ -223,7 +223,7 @@ Tests/SearchTests/ListedPinsTilesTests.swift	swift	5		pending	Listed pins as til
 Tests/SearchTests/LittleKeepTests.swift	swift	1		pending	kept small-window page handoff has no Linux counterpart/implementation
 Tests/SearchTests/LittleLinksDefaultTests.swift	swift	4		pending	Small-windows-for-links preference default/migration not ported
 Tests/SearchTests/LittleTitleBarTests.swift	swift	2		macos-only	macOS small-window title-bar double-click/full-screen (NSWindow)
-Tests/SearchTests/LittleWindowCommandsTests.swift	swift	4		pending	Small window (Little Arc) not ported to Linux; includes the ⇧⌘O other-spaces list shortcut (upstream #2641, issue #30)
+Tests/SearchTests/LittleWindowCommandsTests.swift	swift	5		pending	Small window (Little Arc) not ported to Linux; includes the ⇧⌘O other-spaces list shortcut (upstream #2641, issue #30)
 Tests/SearchTests/LittleWindowFrameTests.swift	swift	12		pending	Little/peek window frame positioning feature missing in Linux port
 Tests/SearchTests/LiveFoldersTests.swift	swift	19		pending	Live folders (RSS/Atom feeds) feature missing in Linux port
 Tests/SearchTests/LiveIconTests.swift	swift	3		pending	per-tab favicon updates exist; live-icon isolation test missing
@@ -249,7 +249,7 @@ Tests/SearchTests/NarrowStripTests.swift	swift	6		pending	Partial: ui_sidebar_xv
 Tests/SearchTests/NativePiPTests.swift	swift	9		pending	Linux PiP float window covered by test_pip.c/ui_pip_xvfb.sh; native PiP delegate/other-space handling is Mac-specific and untested
 Tests/SearchTests/NewTabAfterCurrentTests.swift	swift	9		pending	New-tab-position setting not implemented in Linux
 Tests/SearchTests/NewTabAndEscapeTests.swift	swift	5		pending	Linux has Ctrl+T new tab and Escape handling; keep-typed-words in new tab and Escape-stops-loading settings/behaviour not implemented/tested
-Tests/SearchTests/NewTabFieldFocusTests.swift	swift	8		pending	new-tab entry focus exists; focus-reclaim/yield matrix test missing
+Tests/SearchTests/NewTabFieldFocusTests.swift	swift	14		pending	new-tab entry focus exists; focus-reclaim/yield matrix test missing
 Tests/SearchTests/NewTabsPrivateTests.swift	swift	9		pending	new tabs open private setting not implemented in Linux
 Tests/SearchTests/NoWindowsTests.swift	swift	1		macos-only	AppKit NSWindow/NSPanel and CGWindowList transparency for the test harness; no Linux equivalent
 Tests/SearchTests/NoisyRehomeTests.swift	swift	3		pending	sleeping tab audio-state reset untested on Linux
@@ -280,7 +280,7 @@ Tests/SearchTests/PasskeyAttestationTests.swift	swift	2		macos-only	Apple Passwo
 Tests/SearchTests/PasskeyDelegationTests.swift	swift	3		pending	passkeys/WebAuthn not supported in Linux port
 Tests/SearchTests/PasskeyPageOriginTests.swift	swift	5		macos-only	Apple Passwords/passkeys; WebKitGTK has no WebAuthn (README)
 Tests/SearchTests/PasskeysOfferedTests.swift	swift	1		macos-only	passkeys/Apple Passwords unavailable (WebAuthn off in WebKitGTK)
-Tests/SearchTests/PasswordOfferShapesTests.swift	swift	20		pending	Basic login.js submit/focus hardening tested (test_login_js.js); sign-in offer shapes, click-then-swap forms and accents preservation not covered
+Tests/SearchTests/PasswordOfferShapesTests.swift	swift	26		pending	Basic login.js submit/focus hardening tested (test_login_js.js); sign-in offer shapes, click-then-swap forms and accents preservation not covered
 Tests/SearchTests/PasteAndGoTests.swift	swift	6		pending	Paste and Go menu item exists/tested in test_menu.c; native field-editor/clipboard behavior untested
 Tests/SearchTests/PeekAddressTests.swift	swift	12		pending	address field over peek preview untested on Linux
 Tests/SearchTests/PeekBeyondTests.swift	swift	2		pending	cross-profile swipe peek pictures not in Linux port
@@ -296,7 +296,7 @@ Tests/SearchTests/PinCrossTests.swift	swift	3		pending	pin identity across exten
 Tests/SearchTests/PinDoubleTests.swift	swift	5		pending	Pin double-click behaviour (AppKit clickCount) not in Linux pin implementation
 Tests/SearchTests/PinDragTests.swift	swift	17		pending	pin drag/reorder slots/grid logic not implemented/tested in Linux
 Tests/SearchTests/PinFolderColumnTests.swift	swift	12		pending	Pin folders covered by ui_tabs_xvfb.sh/test_session.c; order/colours/nested-delete details untested
-Tests/SearchTests/PinFoldersTests.swift	swift	42		pending	pin folder persistence tested (test_session.c); folder model/drag/nesting/Arc rules untested
+Tests/SearchTests/PinFoldersTests.swift	swift	44		pending	pin folder persistence tested (test_session.c); folder model/drag/nesting/Arc rules untested
 Tests/SearchTests/PinKeyTests.swift	swift	3		pending	Pin Tab / Pin Tab as Row keyboard commands not in Linux menu/shortcuts (no pinned rows; issue #32)
 Tests/SearchTests/PinLinkWayTests.swift	swift	5		pending	Setting for pinned-tab links opening in new tabs (target=_blank/window.open/redirect) missing in Linux port
 Tests/SearchTests/PinLoadingCloseTests.swift	swift	3		pending	pin close/sleep exists; loading-spinner regression test missing
@@ -322,7 +322,7 @@ Tests/SearchTests/PrintOriginTests.swift	swift	1		pending	print exists via WebKi
 Tests/SearchTests/PrivacyPermissionListTests.swift	swift	1		pending	Per-host permission reset covered by test_sites.c; origin/port spelling boundaries untested
 Tests/SearchTests/PrivateVeilTests.swift	swift	1		pending	private-tab hide rules exist; end-with-document test missing
 Tests/SearchTests/PrivateWindowTests.swift	swift	5		pending	private tabs exist; separate private window setting not implemented
-Tests/SearchTests/ProfileSwapFrameTests.swift	swift	2		pending	one-window profile swap/frame preservation not ported
+Tests/SearchTests/ProfileSwapFrameTests.swift	swift	4		pending	one-window profile swap/frame preservation not ported
 Tests/SearchTests/ProfilesTests.swift	swift	12		pending	Profile dirs/add/rename/delete/keyring and separate window covered (test_profiles.c, ui_windows_profiles_xvfb.sh); per-profile spaces/pins/history separation and home-space ordering not covered
 Tests/SearchTests/ProxyTests.swift	swift	13		pending	proxy setting exists in Linux; validation/keyring/stores tests missing
 Tests/SearchTests/PullRequestStatusTests.swift	swift	6		pending	GitHub PR status badge/tab glyphs not in Linux port
@@ -356,7 +356,7 @@ Tests/SearchTests/SelectedAddressTests.swift	swift	7	linux/tests/test_gotoselect
 Tests/SearchTests/SessionCookiesTests.swift	swift	19		pending	session cookie persistence/restore/backoff not implemented or untested in Linux
 Tests/SearchTests/SessionImportTests.swift	swift	11		pending	Chromium session-file tab/group parser ported (migration_tabs_chromium_session, test_migration.c); encrypted sessions, caps UI and Arc/other session formats not in Linux
 Tests/SearchTests/SettingsFindTimingTests.swift	swift	3		pending	Settings index search covered by test_settings_index.c; per-key timing assertion missing
-Tests/SearchTests/SettingsIndexTests.swift	swift	45	linux/tests/test_settings_index.c, linux/tests/test_settings.c	ported	Settings index rows/pages/keyword search and defaults/partial-file behaviour covered
+Tests/SearchTests/SettingsIndexTests.swift	swift	48	linux/tests/test_settings_index.c, linux/tests/test_settings.c	ported	Settings index rows/pages/keyword search and defaults/partial-file behaviour covered
 Tests/SearchTests/SettingsScrollKeptTests.swift	swift	3		pending	Linux Settings is a dialog; settings-tab scroll memory not ported
 Tests/SearchTests/SettingsTransferTests.swift	swift	6		pending	test_settings_transfer.c covers INI round-trip/rejection; JSON/size/version/subscription/protection cases missing
 Tests/SearchTests/SharedPinReuseTests.swift	swift	3		pending	Same-tab-across-spaces shared pin with playing video is not in Linux
@@ -373,10 +373,10 @@ Tests/SearchTests/SidePanelPrivacyTests.swift	swift	8		pending	extension side pa
 Tests/SearchTests/SidePanelRetirementTests.swift	swift	2		macos-only	AppKit NSWindow/SwiftUI side-panel retirement and binding lifecycle; no Linux equivalent
 Tests/SearchTests/SidebarDefaultTests.swift	swift	8		pending	Linux defaults to sidebar (test_settings.c); existing-install migration untested
 Tests/SearchTests/SidebarMergeTests.swift	swift	10		pending	split view exists; drag-tab merge/side-by-side settings untested in Linux
-Tests/SearchTests/SidebarPressTests.swift	swift	16		pending	GTK sidebar press/drag/edit gesture parity untested in Linux UI tests
+Tests/SearchTests/SidebarPressTests.swift	swift	18		pending	GTK sidebar press/drag/edit gesture parity untested in Linux UI tests
 Tests/SearchTests/SidebarSplitDragTests.swift	swift	7		pending	Drag tab from column onto page to split (AppKit drag gesture) not implemented/tested in Linux port (row drag only reorders)
 Tests/SearchTests/SignedScrollTests.swift	swift	1		pending	scroll restore exists in Linux; signed/negative-offset restores untested
-Tests/SearchTests/SiteCardPlacementTests.swift	swift	4		pending	site card exists in Linux; placement aligned under address bar not covered
+Tests/SearchTests/SiteCardPlacementTests.swift	swift	5		pending	site card exists in Linux; placement aligned under address bar not covered
 Tests/SearchTests/SiteDataReloadTests.swift	swift	4		pending	Linux site-card Clear Site Data exists but cancel/reload and cookie-only isolation untested (privacy clearing covered by test_privacy.c)
 Tests/SearchTests/SiteInteractionTests.swift	swift	1		pending	Linux uses WebKitGTK ITP; Search-control site-interaction accounting untested
 Tests/SearchTests/SiteSearchTests.swift	swift	4		pending	Keyword expansion covered by test_omnibox.c; site path search not ported/tested
@@ -422,7 +422,7 @@ Tests/SearchTests/SuggestionRowWordsTests.swift	swift	5		pending	Suggestion row 
 Tests/SearchTests/SummonHeldTests.swift	swift	2		pending	Linux Ctrl+K tab switcher exists (main.c); held-Ctrl+K walking vs fresh press behaviour not tested
 Tests/SearchTests/SwipeBackClosesTests.swift	swift	7		pending	swipe-back gesture/link-tab disarming not implemented in Linux
 Tests/SearchTests/SyncDefaultTests.swift	swift	14		macos-only	iCloud/Handoff (no Linux counterpart)
-Tests/SearchTests/SyncTests.swift	swift	37		pending	shared-folder sync merge not implemented in Linux port
+Tests/SearchTests/SyncTests.swift	swift	38		pending	shared-folder sync merge not implemented in Linux port
 Tests/SearchTests/TabBarCrossTests.swift	swift	2		pending	top tabs exist; narrow-tab hover cross behaviour missing/untested in Linux
 Tests/SearchTests/TabCaptureTests.swift	swift	11		pending	Linux site permissions covered by test_sites.c; per-tab capture lifetime/Meet grant rules not ported
 Tests/SearchTests/TabCloseTests.swift	swift	14		pending	Tab close-neighbour/close-goes-back setting and sleeping-tab wake selection not implemented/tested in Linux port
@@ -434,7 +434,7 @@ Tests/SearchTests/TabJumpsTests.swift	swift	7		pending	Previous/Next Visited Tab
 Tests/SearchTests/TabKeysPinsTests.swift	swift	2		pending	pin-aware Next/Previous/1-9 tab keys not implemented in Linux
 Tests/SearchTests/TabLinksTests.swift	swift	3		pending	Tab-highlights-page-items setting not ported/tested
 Tests/SearchTests/TabListeningTests.swift	swift	2		macos-only	Mac Combine tab-observer bookkeeping (no Linux equivalent)
-Tests/SearchTests/TabNavigationTests.swift	swift	4		pending	Tab navigation publishing/back-forward history behaviour untested in Linux
+Tests/SearchTests/TabNavigationTests.swift	swift	5		pending	Tab navigation publishing/back-forward history behaviour untested in Linux
 Tests/SearchTests/TabRenameTests.swift	swift	1		pending	User tab rename feature (inline vs sheet) missing in Linux port
 Tests/SearchTests/TabRunWheelTests.swift	swift	4		pending	top tab strip covered by ui_sidebar_xvfb.sh; wheel-scroll model test missing
 Tests/SearchTests/TabSelectionTests.swift	swift	8		pending	multi-tab selection/Cmd-Shift/drag selection not implemented/tested in Linux port
@@ -460,7 +460,7 @@ Tests/SearchTests/UnpackedIDTests.swift	swift	6	linux/tests/test_extensions.c	po
 Tests/SearchTests/UnreadTests.swift	swift	3		pending	Linux unread badge counts title changes (test_tabsleep.c); parsing bracketed counts from page title for pin badges not implemented/tested
 Tests/SearchTests/UpdateNoticeTests.swift	swift	4		pending	update banner/toggle covered by ui_updater_xvfb.sh/test_updater.c; column/strip notice rendering test missing
 Tests/SearchTests/UpdateQuitTabsTests.swift	swift	4		pending	session persistence covered by test_session.c; multi-space quit/parked-row restore untested
-Tests/SearchTests/UpdaterPostQuantumTests.swift	swift	10		pending	ML-DSA appcast feed signature not ported; Linux signs the .sha256 asset with Ed25519 and enforces the signature policy (test_updater.c)
+Tests/SearchTests/UpdaterPostQuantumTests.swift	swift	15		pending	ML-DSA appcast feed signature not ported; Linux signs the .sha256 asset with Ed25519 and enforces the signature policy (test_updater.c)
 Tests/SearchTests/UserScriptsTests.swift	swift	11		pending	User Scripts feature not implemented in Linux port
 Tests/SearchTests/VaultAndUpdaterTests.swift	swift	19		pending	test_password_tools.c/test_updater.c cover parts; CSV export, min-OS and ML-DSA feed checks not ported; signed-checksum policy covered
 Tests/SearchTests/VaultMatchingTests.swift	swift	1		macos-only	macOS Keychain Vault account matching
@@ -476,7 +476,7 @@ Tests/SearchTests/WindowCornersTests.swift	swift	4		macos-only	macOS NSWindow co
 Tests/SearchTests/WindowFieldColumnTests.swift	swift	4		pending	Address field centering beside column layout untested in Linux (no layout test)
 Tests/SearchTests/WindowMoveDraftTests.swift	swift	5		pending	Moving tabs between windows with WebKit editable drafts/prompts not implemented/tested in Linux port (issue #32)
 Tests/SearchTests/WindowTitleTests.swift	swift	4		pending	private/window-title rules partly in test_privacy.c; title-debounce test missing
-Tests/SearchTests/YouTubeAdsTests.swift	swift	23		pending	YouTube anti-ad JS script/rules missing in Linux port
+Tests/SearchTests/YouTubeAdsTests.swift	swift	24		pending	YouTube anti-ad JS script/rules missing in Linux port
 Tests/SearchTests/YouTubeAmbientTests.swift	swift	11		pending	YouTube ambient-mode cookie preference rewriting not implemented/tested in Linux
 Tests/SearchTests/YouTubePiPSkipTests.swift	swift	3		pending	Linux PiP skip-ad via floating window covered (test_pip_js.js); in-page access-key arming of skip button not implemented
 Tests/SearchTests/ZenImportTests.swift	swift	10		pending	Zen session/MozLz4 import not implemented in Linux port
@@ -987,3 +987,49 @@ Tests/zen_open_tabs.py	python	1		pending	Zen profile spaces/open-tabs import not
 Tests/zen_spaces.py	python	1		pending	Zen profile/spaces import (zen-sessions.jsonlz4) not implemented in Linux importer
 Tests/zoom_swipe.py	python	1		pending	per-site zoom covered by test_zoom.c; pinch-zoom/trackpad swipe gesture not in Linux port
 Tests/zoom_swipe_back.py	python	1		pending	Pinch-zoom plus swipe-back gesture handling not ported to Linux
+Tests/SearchTests/ArcAddressPillTests.swift	swift	3		pending	
+Tests/SearchTests/ArcSidebarTests.swift	swift	3		pending	
+Tests/SearchTests/ClosedTabQuestionTests.swift	swift	1		pending	
+Tests/SearchTests/ClosedWindowsHistoryTests.swift	swift	8		pending	
+Tests/SearchTests/ColumnWindowTests.swift	swift	4		pending	
+Tests/SearchTests/CutShortTests.swift	swift	3		pending	
+Tests/SearchTests/ExtensionPACTests.swift	swift	11		pending	
+Tests/SearchTests/ExtensionWorkerRestartsTests.swift	swift	9		pending	
+Tests/SearchTests/ExtensionsAtTopTests.swift	swift	7		pending	
+Tests/SearchTests/FileChoiceTests.swift	swift	2		pending	
+Tests/SearchTests/GroupHeadingDropTests.swift	swift	4		pending	
+Tests/SearchTests/GroupWindowTests.swift	swift	4		pending	
+Tests/SearchTests/HTTPSGuessTests.swift	swift	2		pending	
+Tests/SearchTests/HistoryBatchRemovalTests.swift	swift	2		pending	
+Tests/SearchTests/HistoryMultiSelectTests.swift	swift	4		pending	
+Tests/SearchTests/HistoryRemovalSuggestionTests.swift	swift	5		pending	
+Tests/SearchTests/InWindowFullScreenTests.swift	swift	2		pending	
+Tests/SearchTests/LocalServersTests.swift	swift	6		pending	
+Tests/SearchTests/MoveToSpaceFollowsTests.swift	swift	1		pending	
+Tests/SearchTests/OwnPageMetricsTests.swift	swift	2		pending	
+Tests/SearchTests/OwnPageZoomTests.swift	swift	2		pending	
+Tests/SearchTests/PanelOwnSitesTests.swift	swift	5		pending	
+Tests/SearchTests/PinlessWindowTests.swift	swift	4		pending	
+Tests/SearchTests/SearchWebsiteTests.swift	swift	2		pending	
+Tests/SearchTests/SessionSnapshotTests.swift	swift	2		pending	
+Tests/SearchTests/SharedPinSplitTests.swift	swift	19		pending	
+Tests/SearchTests/SidePanelShieldTests.swift	swift	2		pending	
+Tests/SearchTests/SidePanelToolbarTests.swift	swift	4		pending	
+Tests/SearchTests/SitePanelFrameRateTests.swift	swift	1		pending	
+Tests/SearchTests/SitePanelPrivacySignalTests.swift	swift	1		pending	
+Tests/SearchTests/SitePanelScriptsTests.swift	swift	1		pending	
+Tests/SearchTests/SitePanelStylesTests.swift	swift	1		pending	
+Tests/SearchTests/SwipeVerticalScrollTests.swift	swift	4		pending	
+Tests/SearchTests/TabEditObserverTests.swift	swift	1		pending	
+Tests/SearchTests/WebFontPreferencesTests.swift	swift	1		pending	
+Tests/SearchTests/WebMIDIInputTests.swift	swift	3		pending	
+Tests/SearchTests/WindowRoomTests.swift	swift	1		pending	
+Tests/address_arc_pill.py	python	1		pending	
+Tests/local_servers.py	python	1		pending	
+Tests/name_group_far_down.py	python	1		pending	
+Tests/page_number_keys.py	python	1		pending	
+Tests/side_panel_own_sites.py	python	1		pending	
+Tests/side_panel_shield.py	python	1		pending	
+Tests/space_folder_convert.py	python	1		pending	
+Tests/spread_menu.py	python	1		pending	
+Tests/swipe_grid_vertical.py	python	1		pending	

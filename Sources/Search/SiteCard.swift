@@ -86,7 +86,13 @@ enum SiteCardPanel {
         /// A pinned row rather than a square.
         var row = false
         @State private var me = UUID()
-        @State private var frame = CGRect.zero
+        @State private var registered: Tab.ID?
+
+        // A space can put a different tab at exactly the same place.
+        private struct Position: Equatable {
+            let id: Tab.ID
+            let frame: CGRect
+        }
 
         private func put(_ id: Tab.ID, _ place: (frame: CGRect, owner: UUID)?) {
             if row { rows[id] = place } else { squares[id] = place }
@@ -96,23 +102,22 @@ enum SiteCardPanel {
             row ? rows[id] : squares[id]
         }
 
+        private func update(_ position: Position?) {
+            if registered != position?.id {
+                if let registered, placed(registered)?.owner == me { put(registered, nil) }
+                registered = position?.id
+            }
+            if let position { put(position.id, (position.frame, me)) }
+        }
+
         func body(content: Content) -> some View {
             content
-                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { now in
-                    frame = now
-                    if on { put(id, (now, me)) }
-                }
-                .onChange(of: on) { _, on in
-                    if on { put(id, (frame, me)) } else if placed(id)?.owner == me { put(id, nil) }
-                }
-                // Another tab come into this square (Browser.rowKey).
-                .onChange(of: id) { was, now in
-                    if on, let seen = placed(was), seen.owner == me {
-                        put(was, nil)
-                        put(now, seen)
-                    }
-                }
-                .onDisappear { if placed(id)?.owner == me { put(id, nil) } }
+                // With tab previews off, a loose row has no card. Reading
+                // its global frame would track every step of the scroll.
+                .onGeometryChange(for: Position?.self) { [on, id] proxy in
+                    on ? Position(id: id, frame: proxy.frame(in: .global)) : nil
+                } action: { update($0) }
+                .onDisappear { update(nil) }
         }
     }
 
@@ -154,15 +159,13 @@ enum SiteCardPanel {
     /// the browser's edit rather than any one field, and stands under the one
     /// with the caret.
     private static weak var anchor: NSView?
-    private static var watching: [ObjectIdentifier: AnyCancellable] = [:]
     /// The address as the edit began with it.
     private static var original: String?
 
     static func follow(_ browser: Browser, anchor field: NSView) {
         anchor = field
-        let key = ObjectIdentifier(browser)
-        guard watching[key] == nil else { return }
-        watching[key] = browser.$editingTab.combineLatest(browser.$tabDraft)
+        guard browser.siteCardWatch == nil else { return }
+        browser.siteCardWatch = browser.$editingTab.combineLatest(browser.$tabDraft)
             .receive(on: DispatchQueue.main)
             .sink { [weak browser] editing, draft in
                 MainActor.assumeIsolated {
@@ -793,6 +796,27 @@ struct SiteCard: View {
         @ObservedObject private var mode = DevMode.shared
 
         var body: some View {
+            developer
+            if mode.offersReach(tab.pageAddress, shy: tab.shy) { reach }
+        }
+
+        /// The site's requests to a server on this Mac (LocalServers.swift).
+        private var reach: some View {
+            HStack(spacing: 0) {
+                Text("Reach Servers on This Mac")
+                    .font(MenuMetrics.font)
+                    .foregroundStyle(Color(nsColor: .labelColor))
+                    .fixedSize()
+                Spacer(minLength: 24)
+                Switch(on: Binding(get: { mode.reachesLocal(tab.pageAddress, shy: tab.shy) }, set: { mode.setReachesLocal($0, for: tab) }))
+            }
+            .padding(.leading, MenuMetrics.text)
+            .padding(.trailing, MenuMetrics.trailing)
+            .frame(height: MenuMetrics.row)
+            .help("Lets this site talk to servers running on your Mac, at localhost or 127.0.0.1. Turn it on only for a site you trust; the page reloads")
+        }
+
+        private var developer: some View {
             HStack(spacing: 0) {
                 Text("Developer Mode")
                     .font(MenuMetrics.font)

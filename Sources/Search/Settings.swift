@@ -134,7 +134,7 @@ struct SettingsPanel: View {
     }
 
     private static let rail: CGFloat = 196
-    private static let column: CGFloat = 600
+    private static let column: CGFloat = OwnPageMetrics.settingsColumn
     private static let width: CGFloat = 720
     private static let height: CGFloat = 540
     /// Where a row's words start, past its icon. What goes under a row's
@@ -199,7 +199,7 @@ struct SettingsPanel: View {
         HStack(spacing: 0) {
             pages
             Rectangle().fill(Palette.hairline).frame(width: 1)
-            content
+            tabContent
                 .padding(.top, 26)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
@@ -222,7 +222,7 @@ struct SettingsPanel: View {
         HStack(spacing: 0) {
             pages
             Rectangle().fill(Palette.hairline).frame(width: 1)
-            content
+            settingsScroll(columnWidth: .infinity)
         }
         .frame(width: SettingsPanel.width, height: SettingsPanel.height)
         .background(Palette.ground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -442,8 +442,17 @@ struct SettingsPanel: View {
 
     // MARK: - the page
 
-    private var content: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private var tabContent: some View {
+        GeometryReader { geometry in
+            settingsScroll(columnWidth: OwnPageMetrics.settingsWidth(in: geometry.size.width))
+                .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+        }
+    }
+
+    private func settingsScroll(columnWidth: CGFloat) -> some View {
+        let rowsWide = asTab ? columnWidth : CGFloat.infinity
+        let rowAlign: Alignment = .top
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 if !searching {
                     Image(systemName: page.icon)
@@ -461,8 +470,8 @@ struct SettingsPanel: View {
             }
             .padding(.bottom, 18)
             .padding(.horizontal, 24)
-            .frame(maxWidth: asTab ? SettingsPanel.column : .infinity)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: rowsWide)
+            .frame(maxWidth: .infinity, alignment: rowAlign)
 
             ScrollViewReader { reader in
                 ScrollView {
@@ -474,8 +483,8 @@ struct SettingsPanel: View {
                     // Keep the rows narrow, not the scroll view: the empty
                     // space beside them must receive scrolling too.
                     .padding(.horizontal, 24)
-                    .frame(maxWidth: asTab ? SettingsPanel.column : .infinity)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: rowsWide)
+                    .frame(maxWidth: .infinity, alignment: rowAlign)
                     // A Settings tab gone back to opens as far down as it
                     // was read, its own for each section (not the find
                     // field's results, nor a row gone to from them).
@@ -489,7 +498,7 @@ struct SettingsPanel: View {
         }
         .padding(.top, 18)
         .padding(.bottom, 0)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     @ViewBuilder
@@ -662,7 +671,9 @@ struct SettingsPanel: View {
     }
 
     /// In its section, a dependent row is there only while it counts.
-    private func shown(_ item: SettingsItem) -> Bool { SettingsIndex.applies(item, prefs) }
+    private func shown(_ item: SettingsItem) -> Bool {
+        SettingsIndex.applies(item, prefs) || SettingsIndex.staysDimmed.contains(item.id)
+    }
 
     private func rows(_ items: [SettingsItem], searched: Bool) -> some View {
         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
@@ -1018,6 +1029,7 @@ struct SettingsPanel: View {
         case "sidebar.foldIcons": Switch(on: $prefs.foldsToIcons)
         case "sidebar.icons.pills": Switch(on: $prefs.openedIconPills)
         case "sidebar.icons.crossMiddle": Switch(on: $prefs.iconCrossInMiddle)
+        case "sidebar.icons.crossEvery": Switch(on: $prefs.iconCrossOnEvery)
         case "sidebar.foldStays": Switch(on: $prefs.foldStaysPut)
         case "fold.saysOpenedBehind": Switch(on: $prefs.saysOpenedBehind)
         case "layout.cards":
@@ -1034,7 +1046,10 @@ struct SettingsPanel: View {
         case "window.squareFolded": Switch(on: $prefs.squareFolded)
         case "address.shown": Switch(on: $prefs.addressLine)
         case "address.siteOnly": Switch(on: $prefs.siteOnlyAddress)
+        case "address.pageColour": Switch(on: $prefs.pageColourAddress)
         case "address.paneToolbars": Switch(on: $prefs.paneToolbars)
+        case "address.panelBeside": Switch(on: $prefs.panelToolbarBeside)
+        case "address.panelToolbar": Switch(on: $prefs.panelToolbar)
         case "address.floatingOnCommand": Switch(on: $prefs.floatingAddressOnCommand)
         case "address.floatingOnClick": Switch(on: $prefs.floatingAddressOnClick)
         case "fold.loadingLine": Switch(on: $prefs.showsLoadingLine)
@@ -1075,6 +1090,11 @@ struct SettingsPanel: View {
                       selection: Binding(get: { prefs.pinSize },
                                          set: { size in withAnimation(Motion.quick) { prefs.pinSize = size } }))
         case "sidebar.foldButton": Switch(on: $prefs.foldButton)
+        case "sidebar.arc":
+            Switch(on: Binding(
+                get: { prefs.arcSidebar },
+                set: { on in withAnimation(Motion.glide) { prefs.arcSidebar = on } }
+            ))
         case "sidebar.narrowIcons":
             Switch(on: Binding(
                 get: { prefs.narrowsToIcons },
@@ -1100,6 +1120,11 @@ struct SettingsPanel: View {
             Switch(on: Binding(
                 get: { prefs.extensionsAtAddress },
                 set: { on in withAnimation(Motion.glide) { prefs.extensionsAtAddress = on } }
+            ))
+        case "extensions.atTop":
+            Switch(on: Binding(
+                get: { prefs.extensionsAtTop },
+                set: { on in withAnimation(Motion.glide) { prefs.extensionsAtTop = on } }
             ))
         case "helm.shown":
             Ticks(items: [("Back", Binding(get: { !prefs.hidesBack }, set: { on in withAnimation(Motion.glide) { prefs.hidesBack = !on } })),
@@ -1162,6 +1187,7 @@ struct SettingsPanel: View {
             .labelsHidden()
             .pickerStyle(.menu)
             .fixedSize()
+        case "tabs.outPinless": Switch(on: $prefs.tabsOutPinless)
         case "tabs.mirror": Switch(on: $prefs.mirrorsTabs)
         case "tabs.livePages": Switch(on: $prefs.movesLivePages)
         case "tabs.lazy": Switch(on: $prefs.lazyTabs)
@@ -1261,6 +1287,9 @@ struct SettingsPanel: View {
             .fixedSize()
         case "fullscreen.escapeTwice": Switch(on: $prefs.escapeTwice)
         case "fullscreen.keepsWindow": Switch(on: $prefs.keepsWindow)
+        case InWindowFullScreen.key:
+            if InWindowFullScreen.available { Switch(on: $prefs.fullScreenInWindow) }
+            else { Text("Unavailable on this Mac").foregroundStyle(Palette.muted) }
         case "translate.target":
             if PageTranslator.available { TranslateTargetPicker(prefs: prefs) }
             else { Text("Requires macOS 15").foregroundStyle(Palette.muted) }
@@ -1345,6 +1374,7 @@ struct SettingsPanel: View {
         switch id {
         case "passwords.open": Pill("Open…") { browser.lead(to: InternalPage(.passwords)) }
         case "passwords.save": Switch(on: $prefs.savesPasswords)
+        case "passwords.generate": Switch(on: $prefs.generatesPasswords)
         case "passwords.fill": Switch(on: $prefs.fillsPasswords)
         case "passwords.messages": Switch(on: $prefs.offersMessageCodes)
         case "passwords.fill.prove": Switch(on: $prefs.asksBeforeFilling)
@@ -1390,6 +1420,7 @@ struct SettingsPanel: View {
                 if HTTPSFirst.possible { LabelledSwitch(title: "HTTPS first", on: $prefs.triesHTTPSFirst) }
             }
         case "notifications.ask": Switch(on: $prefs.siteNotifications)
+        case WebMIDI.key: Switch(on: $prefs.webMIDI)
         case "privacy.forget": Pill("Forget choices") { browser.forgetCaptureChoices() }
         case "clear.history":
             HStack(spacing: 8) {
@@ -1731,7 +1762,7 @@ struct SettingsPanel: View {
             return "\(name) does the saving; it asked Search not to offer"
         }
         if prefs.applePasswords, prefs.savesToApplePasswords {
-            return "New accounts go to Apple Passwords after you confirm"
+            return "Save or update in Apple Passwords after you confirm"
         }
         return "Asked once per site, never again for a site you refuse"
     }

@@ -359,6 +359,30 @@ enum Metrics {
     static let sideMax: CGFloat = 440
 }
 
+/// How wide Search's own pages are in a tab of their own (Plate, Settings):
+/// centred as the card is, a little wider on a large window, never past
+/// a margin on a narrow one (#2654).
+enum OwnPageMetrics {
+    static let edgeMargin: CGFloat = 28
+    static let listTabCap: CGFloat = 680
+    static let settingsTabCap: CGFloat = 680
+    static let settingsColumn: CGFloat = 600
+    static let listTabLift: CGFloat = 64
+
+    static func listWidth(card: CGFloat, in total: CGFloat) -> CGFloat {
+        let target = min(listTabCap, card + listTabLift)
+        let room = max(0, total - edgeMargin * 2)
+        guard room > 0 else { return card }
+        return min(target, room)
+    }
+
+    static func settingsWidth(in pane: CGFloat) -> CGFloat {
+        let room = max(0, pane - edgeMargin * 2)
+        guard room > 0 else { return settingsColumn }
+        return min(settingsTabCap, max(settingsColumn, min(room, settingsTabCap)))
+    }
+}
+
 /// The handle on an edge that pulls: the column's, the side panel's and the
 /// one between two pages in Split View. Not a line the edge's whole height —
 /// a short pill in the middle of it, as macOS and iPadOS draw theirs, that
@@ -405,6 +429,9 @@ struct CursorGround: NSViewRepresentable {
 }
 
 final class CursorGroundView: NSView {
+    private var lastCursorBounds: NSRect = .zero
+    private var cursorResetTicket = 0
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func resetCursorRects() {
@@ -436,12 +463,24 @@ final class CursorGroundView: NSView {
     // appeared. Without this the arrow only shows after a twitch.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        lastCursorBounds = bounds
         window?.invalidateCursorRects(for: self)
     }
 
     override func layout() {
         super.layout()
-        window?.invalidateCursorRects(for: self)
+        guard bounds != lastCursorBounds else { return }
+        lastCursorBounds = bounds
+        if window?.inLiveResize == true {
+            cursorResetTicket += 1
+            let ticket = cursorResetTicket
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                guard let self, ticket == self.cursorResetTicket, let window = self.window else { return }
+                window.invalidateCursorRects(for: self)
+            }
+        } else {
+            window?.invalidateCursorRects(for: self)
+        }
     }
 }
 
@@ -733,6 +772,7 @@ enum Motion {
 
     /// That fade's length.
     static let fade: TimeInterval = 0.2
+    static let spaceFade: TimeInterval = 0.15
 }
 
 /// Search's mark — Drice's Subtract.svg, a pill with an S cut out of it,

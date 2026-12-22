@@ -219,8 +219,9 @@ final class History: ObservableObject {
         Disk.remove(file)
     }
 
-    /// URL identity ignores fragments, normalizes only the scheme and host,
-    /// and keeps the spelling and encoding of the path and query intact.
+    /// URL identity ignores fragments and a path's trailing slashes, as
+    /// popularity does (`trail`), normalizes the scheme and host, and keeps
+    /// the rest of the path and the query as spelled.
     nonisolated static func identity(for url: URL) -> String {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return url.absoluteString
@@ -230,8 +231,8 @@ final class History: ObservableObject {
         parts.user = nil
         parts.password = nil
         parts.fragment = nil
-        // An absent path and a lone slash have always meant the same home page.
-        if parts.percentEncodedPath.isEmpty { parts.percentEncodedPath = "/" }
+        // x.com and x.com/, team/api and team/api/: one page each.
+        while parts.percentEncodedPath.hasSuffix("/") { parts.percentEncodedPath.removeLast() }
         return parts.string ?? url.absoluteString
     }
 
@@ -545,10 +546,26 @@ final class History: ObservableObject {
             return
         }
         if loading != nil { duringLoad.append { $0.forget(since: cutoff) } }
-        let doomed = visits.values.filter { $0.last >= cutoff }
+        removeVisits(visits.values.filter { $0.last >= cutoff })
+    }
+
+    /// A selection and a time range both remove a batch. Keep a single
+    /// removal cheap, and publish once after all the indexes agree.
+    /// `iconless` are hidden homes taken along: a site's "/" icon also
+    /// stands for the whole site (imported, or kept from before pages),
+    /// and bookmarks wear it, so it stays.
+    private func removeVisits(_ doomed: [Visit], iconless: Set<String> = []) {
         guard !doomed.isEmpty else { return }
+        if doomed.count == 1 {
+            let visit = doomed[0]
+            if !iconless.contains(visit.key), let url = URL(string: visit.url) { Favicons.shared.forget(url) }
+            forgetText(for: visit.key)
+            visits[visit.key] = nil
+            save()
+            return
+        }
         for visit in doomed {
-            if let url = URL(string: visit.url) { Favicons.shared.forget(url) }
+            if !iconless.contains(visit.key), let url = URL(string: visit.url) { Favicons.shared.forget(url) }
             if let old = pageText.removeValue(forKey: visit.key) { credit(old, by: -old.weight) }
         }
         // As in prune(), rebuild the host set once. Publish the completed change
@@ -603,12 +620,43 @@ final class History: ObservableObject {
     }
 
     func forget(_ key: String) {
-        if loading != nil { duringLoad.append { $0.forget(key) } }
-        // Its page's icon is a trace of the visit too.
-        if let url = visits[key].flatMap({ URL(string: $0.url) }) { Favicons.shared.forget(url) }
-        visits[key] = nil
-        forgetText(for: key)
-        save()
+        forget(keys: [key])
+    }
+
+    /// A deep page also gave its home a visit that the History list hides.
+    /// Remove that credit with the last page that could have earned it.
+    /// A named home is a visit of its own. Use the full home key here:
+    /// the host shown in the field folds www, schemes and ports together.
+    private func unreferencedHomes(removing keys: Set<String>) -> Set<String> {
+        func homeKey(_ key: String) -> String? {
+            guard let url = URL(string: key), let home = History.homepage(of: url) else { return nil }
+            return History.identity(for: home)
+        }
+
+        var candidates = Set<String>()
+        var hosts = Set<String>()
+        for key in keys {
+            guard let text = pageText[key], !text.homepage, let home = homeKey(key),
+                  visits[home]?.title.isEmpty == true else { continue }
+            candidates.insert(home)
+            hosts.insert(text.host)
+        }
+        guard !candidates.isEmpty else { return [] }
+        for (key, text) in pageText where !text.homepage && hosts.contains(text.host) && !keys.contains(key) {
+            if let home = homeKey(key) { candidates.remove(home) }
+            if candidates.isEmpty { break }
+        }
+        return candidates
+    }
+
+    func forget(keys selected: Set<String>) {
+        // Replay the original selection against the full history. A page
+        // still on disk might be keeping the same home in the field.
+        let homes = loading == nil ? unreferencedHomes(removing: selected).subtracting(selected) : []
+        let keys = selected.union(homes)
+        if keys.isEmpty { return }
+        if loading != nil { duringLoad.append { $0.forget(keys: keys) } }
+        removeVisits(keys.compactMap { visits[$0] }, iconless: homes)
     }
 
     /// The last eight places, newest first; worked out again only once the
@@ -688,9 +736,10 @@ final class History: ObservableObject {
             known(site, fit)
         }
 
-        // Room left: a typo (#762), fit 1. Slowest, so only then, from three letters.
-        guard best.count < limit, needle.count >= 3 else { return best.map(\.0) }
+        // Room left: a typo (#762), fit 1. Only words of four or more letters can slip.
+        guard best.count < limit, needle.count >= 4 else { return best.map(\.0) }
         let fuzzy = words.map(Fuzzy.Word.init)
+        guard fuzzy.contains(where: \.allowsTypo) else { return best.map(\.0) }
         for (key, text) in pageText {
             guard Fuzzy.match(fuzzy, in: text.findable) == 0, let visit = visits[key] else { continue }
             visited(visit, text, 1)
@@ -912,13 +961,16 @@ final class History: ObservableObject {
     nonisolated private static func rehomeCredits(_ visits: inout [String: Visit], mostVisits: Int) {
         // Visits per front door, by host without www, from the deeper pages.
         var doors: [String: [String: Int]] = [:]
+        var homes: [String: URL] = [:]
         for visit in visits.values {
             guard let url = URL(string: visit.url), let host = url.host()?.lowercased(),
                   !(url.path().isEmpty || url.path() == "/"),
                   let home = homepage(of: url)
             else { continue }
             let bare = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
-            doors[bare, default: [:]][identity(for: home), default: 0] += visit.count
+            let door = identity(for: home)
+            doors[bare, default: [:]][door, default: 0] += visit.count
+            homes[door] = home
         }
         for (key, credit) in visits {
             guard credit.title.isEmpty,
@@ -928,7 +980,7 @@ final class History: ObservableObject {
                   let host = url.host()?.lowercased(), !host.hasPrefix("www."),
                   let used = doors[host], used[key] == nil,
                   let door = used.max(by: { $0.value == $1.value ? $0.key > $1.key : $0.value < $1.value })?.key,
-                  let doorURL = URL(string: door)
+                  let doorURL = homes[door]
             else { continue }
             visits[key] = nil
             let moved = Visit(url: doorURL.absoluteString, key: door, title: "", count: credit.count, last: credit.last)
